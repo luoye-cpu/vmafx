@@ -26,8 +26,17 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from markdown_it import MarkdownIt
-from markdown_it.token import Token
+try:
+    from markdown_it import MarkdownIt
+    from markdown_it.token import Token
+except ImportError:
+    # Token is needed only for the mark_block annotation and MarkdownIt only
+    # for the _markdown() return annotation; both are never evaluated at
+    # runtime under `from __future__ import annotations`. The parser itself
+    # is loaded lazily by _markdown(), which names the missing package
+    # instead of tracebacking (issue #3684 review).
+    MarkdownIt = None  # type: ignore[assignment,misc]
+    Token = None  # type: ignore[assignment,misc]
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 safe_subprocess = importlib.import_module("scripts.lib.safe_subprocess")
@@ -51,6 +60,7 @@ UPDATE = re.compile(r"^Status update \d{4}-\d{2}-\d{2}(?:\b|$)")
 QUOTE = re.compile(r" {0,3}>[ ]?")
 SUCCESSOR = re.compile(r"> Superseded by \[ADR-([0-9]{4})\]\((\1-[a-z0-9]+(?:-[a-z0-9]+)*\.md)\)")
 DEPRECATION = re.compile(r"> Deprecated: [^.!?\s][^.!?]*[.!?]")
+LIST_MARKER = re.compile(r"^ {0,3}(?:[-*+]|\d+[.)])\s")
 DIRECTIVE = re.compile(
     r"^<!--\s*markdownlint-"
     r"(?:disable|enable|disable-line|disable-next-line|capture|restore)\b[^>]*-->\s*$"
@@ -61,7 +71,27 @@ LINK_TITLE = (
 LINK_END = re.compile(LINK_TITLE + r"\)")
 DEFINITION_END = re.compile(LINK_TITLE + r"$")
 DEFINITION = re.compile(r"^ {0,3}\[(?:\\.|[^\]\\])+\]:[ \t]*")
-MARKDOWN = MarkdownIt("commonmark")
+_MARKDOWN: dict[str, "MarkdownIt"] = {}
+
+
+def _markdown() -> "MarkdownIt":
+    """Build the parser once, refusing with a named error when the package is missing.
+
+    The checker runs under a bare ``python3`` at three places that do not
+    install markdown-it-py (the workflow step, the local hooks); the import
+    is guarded so a missing package reports instead of tracebacking (issue
+    #3684 review).
+    """
+    if "md" not in _MARKDOWN:
+        try:
+            markdown_it = importlib.import_module("markdown_it")
+        except ImportError:
+            print("error: python package markdown-it-py is required", file=sys.stderr)
+            raise SystemExit(2) from None
+        _MARKDOWN["md"] = markdown_it.MarkdownIt("commonmark")
+    return _MARKDOWN["md"]
+
+
 MAP_ENDS = 2
 MESSAGE = (
     "body of an Accepted, Superseded or Deprecated ADR is frozen (docs/adr/_index_fragments/_header.md); "
@@ -105,6 +135,7 @@ class Line:
     references: bool = False
     definition: bool = False
     literal: list[tuple[int, int]] = field(default_factory=list)
+    html_first: bool = False
 
     @property
     def update(self) -> bool:
@@ -136,7 +167,9 @@ def mark_heading(line: Line, level: int, title: str) -> None:
     line.title = title
 
 
-def mark_block(lines: list[Line], tokens: list[Token], index: int, token: Token) -> None:
+def mark_block(
+    lines: list[Line], tokens: list[Token], index: int, token: Token, *, list_depth: int = 0
+) -> None:
     """Copy one Markdown block token's line classification onto its lines."""
     mapping = token.map
     if not mapping:
@@ -147,18 +180,34 @@ def mark_block(lines: list[Line], tokens: list[Token], index: int, token: Token)
         return
     block_type = token.type
     if block_type == "heading_open":
+        # Headings nested in a list item are prose to the section walker: a
+        # `- ### Status update ...` line must not open an update section and
+        # a `- ## References` line inside a list must not unfreeze the lines
+        # after it (issue #3684 review).
+        if list_depth:
+            return
         level = int(token.tag[1:])
         title = tokens[index + 1].content if index + 1 < len(tokens) else ""
         for line in lines[start:stop]:
             mark_heading(line, level, title)
     elif block_type in {"fence", "code_block", "html_block"}:
+        if block_type == "html_block":
+            # Only the first line of the block may carry an ignorable
+            # directive: a comment inside a multi-line <pre> ... </pre> block
+            # is rendered content, not a directive (issue #3684 review).
+            lines[start].html_first = True
         for line in lines[start:stop]:
             if line.kind == "prose":
                 line.kind = block_type
 
 
 def mark_references(lines: list[Line], env: dict[str, object]) -> None:
-    """Copy CommonMark's reference-definition maps onto their source lines."""
+    """Copy CommonMark's reference-definition maps onto their source lines.
+
+    A label defined twice lives in ``duplicate_refs`` rather than
+    ``references`` in markdown-it-py 4.2.0, so those lines are marked from
+    their own text too (issue #3684 review).
+    """
     references = env.get("references")
     if not isinstance(references, dict):
         return
@@ -171,23 +220,37 @@ def mark_references(lines: list[Line], env: dict[str, object]) -> None:
         start, stop = int(span[0]), min(int(span[1]), len(lines))
         for line in lines[start:stop]:
             line.definition = True
+    duplicate = env.get("duplicate_refs")
+    if isinstance(duplicate, (set, list, tuple)):
+        for line in lines:
+            match = DEFINITION.match(line.text)
+            if match is not None and match.group(1) in duplicate:
+                line.definition = True
 
 
 def classify(text: str) -> list[Line]:
     """Map every source line to the CommonMark block that owns it."""
-    source = text.removesuffix("\n").split("\n") if text else []
+    # Split on CR, CRLF and LF alike: markdown-it normalises them before it
+    # computes token.map, so splitting the source with the same rule keeps
+    # the two numberings aligned (issue #3684 review).
+    source = re.split(r"\r\n?|\n", text.removesuffix("\n")) if text else []
     lines: list[Line] = []
     for raw in source:
-        line_text = raw.removesuffix("\r")
+        line_text = raw
         depth, _ = container(line_text, len(line_text))
         lines.append(Line(line_text, depth))
     env: dict[str, object] = {}
-    tokens = MARKDOWN.parse(text, env)
+    tokens = _markdown().parse(text, env)
+    list_depth = 0
     for index, token in enumerate(tokens):
-        mark_block(lines, tokens, index, token)
+        if token.type in {"bullet_list_open", "ordered_list_open"}:
+            list_depth += 1
+        elif token.type in {"bullet_list_close", "ordered_list_close"}:
+            list_depth = max(0, list_depth - 1)
+        mark_block(lines, tokens, index, token, list_depth=list_depth)
     mark_references(lines, env)
     for line in lines:
-        if line.kind == "html_block" and DIRECTIVE.fullmatch(line.text):
+        if line.kind == "html_block" and line.html_first and DIRECTIVE.fullmatch(line.text):
             line.kind = "prose"
     annotate(lines)
     return lines
@@ -297,6 +360,25 @@ def parsed_link(text: str, start: int, target: int, suffix: re.Pattern[str]) -> 
     return Link(start, match.end(), target, target_end) if match else None
 
 
+def _bracket_links(text: str, syntax: str) -> Iterator[Link]:
+    """Yield the [label](target) links the masked syntax carries."""
+    stack: list[int] = []
+    consumed = 0
+    for match in re.finditer(r"\[|\](?:\([ \t]*)?", syntax):
+        if match.start() < consumed or escaped(text, match.start()):
+            continue
+        if match[0] == "[":
+            stack.append(match.start())
+        elif stack:
+            start = stack.pop()
+            if match[0] != "]":
+                link = parsed_link(text, start, match.end(), LINK_END)
+                if link:
+                    yield link
+                    consumed = link.end
+                    stack.clear()
+
+
 def links(line: Line) -> Iterator[Link]:
     if line.kind in {"fence", "code_block", "html_block"}:
         return
@@ -313,21 +395,7 @@ def links(line: Line) -> Iterator[Link]:
         if link and link.target < link.target_end:
             yield link
             return
-    stack: list[int] = []
-    consumed = 0
-    for match in re.finditer(r"\[|\](?:\([ \t]*)?", syntax):
-        if match.start() < consumed or escaped(text, match.start()):
-            continue
-        if match[0] == "[":
-            stack.append(match.start())
-        elif stack:
-            start = stack.pop()
-            if match[0] != "]":
-                link = parsed_link(text, start, match.end(), LINK_END)
-                if link:
-                    yield link
-                    consumed = link.end
-                    stack.clear()
+    yield from _bracket_links(text, syntax)
 
 
 def repair_key(line: Line, *, retained: bool = False) -> tuple[str, ...]:
@@ -365,8 +433,25 @@ def words(lines: list[Line]) -> list[tuple[str, str]]:
     return result
 
 
+def definition_flags(lines: list[Line]) -> tuple[bool, ...]:
+    """Whether each line is a reference definition, so reflows cannot move one."""
+    return tuple(line.definition for line in lines)
+
+
 def formatting(before: list[Line], after: list[Line]) -> bool:
-    if all(line.kind == "prose" for line in before + after) and words(before) == words(after):
+    # A word-level reflow must not move a reference definition: a visible
+    # line of prose must not become a hidden definition, and a hidden title
+    # must not become visible prose (issue #3684 review). Only reflows that
+    # touch a definition are constrained: a definition involved on either
+    # side may only stay exactly where it was.
+    if (
+        all(line.kind == "prose" for line in before + after)
+        and words(before) == words(after)
+        and (
+            not any(definition_flags(before) + definition_flags(after))
+            or definition_flags(before) == definition_flags(after)
+        )
+    ):
         return True
     return len(before) == len(after) and all(
         a.kind == b.kind
@@ -421,7 +506,10 @@ def updates(lines: list[Line]) -> bool:
 
 
 def reference(line: Line) -> bool:
-    return line.references and not line.level
+    # A line inside a list item is content, not a reference entry: a
+    # `- ### Status update ...` line appended inside the References section
+    # must not count as one (issue #3684 review).
+    return line.references and not line.level and not LIST_MARKER.match(line.text)
 
 
 def retained_prefix(old: list[Line], new: list[Line], update: int) -> bool:
@@ -452,6 +540,11 @@ def permitted(old: list[Line], new: list[Line], a: int, b: int, c: int, d: int) 
         all(reference(line) for line in before) if before else bool(a and old[a - 1].references)
     )
     if ref_edit and all(reference(line) for line in after):
+        # A reference definition may be replaced by another definition, but
+        # never flip into visible prose: a hidden title becoming visible text
+        # must be refused (issue #3684 review).
+        if any(line.definition for line in before) or any(line.definition for line in after):
+            return definition_flags(before) == definition_flags(after)
         return True
     if (before and not ref_edit) or any(not line.ignored for line in old[b:]):
         return False

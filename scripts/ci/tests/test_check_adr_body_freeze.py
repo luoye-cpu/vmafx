@@ -223,6 +223,43 @@ class FreezeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertNotIn("frozen", result.stdout)
 
+    def test_nested_list_heading_cannot_open_an_update_section(self) -> None:
+        """Negative: a heading inside a list item is prose to the section walker."""
+        self.check_change(BASE + "\n- ### Status update 2026-11-20\n    New policy.\n", 1)
+
+    def test_list_heading_inside_context_cannot_unfreeze(self) -> None:
+        """Negative: a list-item ## References inside ## Context keeps the body frozen."""
+        self.check_change(
+            BASE.replace("## Context\nOld context.", "## Context\n- ## References\nOld context."), 1
+        )
+
+    def test_prose_line_cannot_become_a_definition(self) -> None:
+        """Negative: a visible line of prose must not become a hidden definition."""
+        self.check_change(
+            BASE.replace(
+                "## Context\nOld context.\n",
+                "## Context\nOld context.\n\n[ref]:\n    old.md\n",
+            ),
+            1,
+        )
+
+    def test_definition_cannot_split_into_visible_prose(self) -> None:
+        """Negative: a hidden title must not become visible prose."""
+        self.write(ADR, BASE.replace("[Source](old.md)\n", '[ref]: old.md\n    "Title"\n'))
+        self.commit()
+        self.base = self.git("rev-parse", "HEAD").strip()
+        self.check_change(BASE.replace("[Source](old.md)\n", '[ref]: old.md\n\n"Title"\n'), 1)
+
+    def test_directive_inside_pre_block_is_content(self) -> None:
+        """Negative: a comment inside a multi-line pre block is rendered content."""
+        self.check_change(
+            BASE.replace(
+                "## Context\nOld context.\n",
+                "## Context\n<pre>\n<!-- markdownlint-disable MD013 -->\nOld context.\n</pre>\n",
+            ),
+            1,
+        )
+
     def reflow(self, changed: bool) -> TextCommandResult:
         self.write(ADR, BASE.replace("Old context.", "One two three\nfour five six."))
         self.commit()
