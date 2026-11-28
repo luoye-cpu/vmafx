@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -24,12 +26,15 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 
 from scripts.ci import suite_registry  # noqa: E402
+from scripts.lib.safe_subprocess import run as run_command  # noqa: E402
 
 CHECKER_PATH = ROOT / "scripts/ci/check-workflow-versions.py"
 spec = importlib.util.spec_from_file_location("check_workflow_versions", CHECKER_PATH)
 assert spec is not None and spec.loader is not None
 checker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(checker)
+
+GIT = shutil.which("git") or "/usr/bin/git"
 
 
 class RegistryDefault(unittest.TestCase):
@@ -79,6 +84,16 @@ class RegistryDefault(unittest.TestCase):
             suite_registry.load_registry(self.root)
         self.assertEqual(default.call_count, 1)
 
+    def test_config_without_the_pin_is_refused(self) -> None:
+        (self.root / "build-config.env").write_text('NODE_VERSION="24"\n', encoding="utf-8")
+        with self.assertRaisesRegex(suite_registry.RegistryError, "defines no PYTHON_CI_VERSION"):
+            suite_registry.default_python(self.root)
+
+    def test_missing_config_is_refused(self) -> None:
+        (self.root / "build-config.env").unlink()
+        with self.assertRaisesRegex(suite_registry.RegistryError, "cannot read build-config.env"):
+            suite_registry.default_python(self.root)
+
 
 class CheckerDefault(unittest.TestCase):
     def setUp(self) -> None:
@@ -86,11 +101,31 @@ class CheckerDefault(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
         (self.root / ".github").mkdir()
+        self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        self.env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
 
     def write(self, suites: list[dict[str, object]]) -> None:
         (self.root / ".github" / "test-suites.json").write_text(
             json.dumps({"suites": suites}), encoding="utf-8"
         )
+
+    def prepare_repo(self) -> None:
+        """Make the scratch repo a git checkout with the pinned files the other checks need."""
+        run_command(
+            [GIT, "init", "-q", str(self.root)],
+            allowed_executables=(GIT,),
+            check=True,
+            env=self.env,
+        )
+        for name in (
+            "build-config.env",
+            ".node-version",
+            "rust-toolchain.toml",
+            "Cargo.toml",
+            "core/src/rust/Cargo.toml",
+        ):
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text((ROOT / name).read_text(), encoding="utf-8")
 
     def test_inherited_default_is_clean(self) -> None:
         self.write([{"name": "pkg", "install": {"locks": ["lock.txt"]}}])
@@ -116,6 +151,23 @@ class CheckerDefault(unittest.TestCase):
         self.write([{"name": "pkg", "install": {"python": "3.13", "locks": ["x"]}}])
         problems = checker.check_suite_registry_python(self.root, "3.14.10")
         self.assertIn("no suite install inherits", problems[0])
+
+    def test_workflow_checker_entrypoint_retains_suite_registry_validation(self) -> None:
+        self.prepare_repo()
+        good = [{"name": "pkg", "install": {"locks": ["lock.txt"]}}]
+        drifted = [{"name": "pkg", "install": {"python": "3.14.10", "locks": ["x"]}}]
+        for suites, status in ((good, 0), (drifted, 1)):
+            with self.subTest(status=status):
+                self.write(suites)
+                result = run_command(
+                    [sys.executable, str(ROOT / "scripts/ci/check-workflow-versions.py")],
+                    allowed_executables=(sys.executable,),
+                    cwd=self.root,
+                    env=self.env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, status, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

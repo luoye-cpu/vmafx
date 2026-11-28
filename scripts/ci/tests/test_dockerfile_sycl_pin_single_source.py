@@ -16,18 +16,28 @@ so it deliberately does not follow ONEAPI_VERSION.
 from __future__ import annotations
 
 import importlib.util
+import os
+import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from typing import Protocol, cast
 
 ROOT = Path(__file__).resolve().parents[3]
+
+sys.path.insert(0, str(ROOT))
+
+from scripts.lib.safe_subprocess import run as run_command  # noqa: E402
+
 SPEC = importlib.util.spec_from_file_location(
     "workflow_versions", ROOT / "scripts/ci/check-workflow-versions.py"
 )
 assert SPEC is not None and SPEC.loader is not None
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
+
+GIT = shutil.which("git") or "/usr/bin/git"
 
 
 class DockerfileSyclPinGate(Protocol):
@@ -64,10 +74,30 @@ class DockerfileSyclPinSingleSource(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.repo = Path(temporary.name)
+        self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        self.env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
         self.write(DOCKERFILE)
 
     def write(self, text: str) -> None:
         (self.repo / "Dockerfile").write_text(text, encoding="utf-8")
+
+    def prepare_repo(self) -> None:
+        """Make the scratch repo a git checkout with the pinned files the other checks need."""
+        run_command(
+            [GIT, "init", "-q", str(self.repo)],
+            allowed_executables=(GIT,),
+            check=True,
+            env=self.env,
+        )
+        for name in (
+            "build-config.env",
+            ".node-version",
+            "rust-toolchain.toml",
+            "Cargo.toml",
+            "core/src/rust/Cargo.toml",
+        ):
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text((ROOT / name).read_text(), encoding="utf-8")
 
     def test_sourced_pin_passes(self) -> None:
         self.assertEqual(GATE.check_dockerfile_sycl_pin(self.repo, WANT), [])
@@ -112,6 +142,28 @@ class DockerfileSyclPinSingleSource(unittest.TestCase):
         # carry root Dockerfiles that are not this image.
         self.write("FROM ubuntu:26.04\nARG ENABLE_SYCL=false\n")
         self.assertEqual(GATE.check_dockerfile_sycl_pin(self.repo, WANT), [])
+
+    def test_workflow_checker_entrypoint_retains_sycl_pin_validation(self) -> None:
+        self.prepare_repo()
+        drifted = DOCKERFILE.replace(
+            '"intel-oneapi-compiler-dpcpp-cpp-${DOCKERFILE_SYCL_ONEAPI_VERSION}"',
+            "intel-oneapi-compiler-dpcpp-cpp-2025.3",
+        ).replace(
+            '"intel-oneapi-runtime-libs-${DOCKERFILE_SYCL_ONEAPI_VERSION}"',
+            "intel-oneapi-runtime-libs-2025.3",
+        )
+        for text, status in ((DOCKERFILE, 0), (drifted, 1)):
+            with self.subTest(status=status):
+                (self.repo / "Dockerfile").write_text(text, encoding="utf-8")
+                result = run_command(
+                    [sys.executable, str(ROOT / "scripts/ci/check-workflow-versions.py")],
+                    allowed_executables=(sys.executable,),
+                    cwd=self.repo,
+                    env=self.env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, status, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

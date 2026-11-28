@@ -73,8 +73,8 @@ Clang major (#3102): `CLANG_MAJOR` in `build-config.env` owns the LLVM major
 the Linux CI legs build with. Mirrors are literals on purpose -- the matrix
 `CC:` entries, the sanitizer env and the `install-llvm.sh` calls keep their
 explicit compiler roles because YAML cannot source the config at parse time,
-the same mirror shape a `python-version:` pin uses -- and the two
-`.github/apt/*.txt` package lists repeat it in package names and comments.
+the same mirror shape a `python-version:` pin uses -- and the `.github/apt/*.txt`
+package lists repeat it in package names and comments.
 `check_clang_major()` refuses any workflow or apt-list literal naming another
 major, and refuses no literal at all (the pin would be orphaned). Fixture:
 `tests/test_clang_major_single_source.py`.
