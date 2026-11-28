@@ -12,6 +12,8 @@ without a Linux toolchain, e.g. the Windows development checkout).
 
 from __future__ import annotations
 
+import ast
+import configparser
 import shutil
 import subprocess  # nosec B404 -- argv-list calls to the host compiler and readelf only
 from collections.abc import Callable
@@ -49,14 +51,25 @@ int main(void) {
 #endif
 """
 
-HARDEN_FLAGS = [
-    "-O2",
-    "-D_FORTIFY_SOURCE=3",
-    "-fstack-protector-strong",
-    "-fPIE",
-    "-pie",
-    "-Wl,-z,relro,-z,now",
-]
+def _profile_flags() -> list[str]:
+    """The release profile's flags, read from core/native/release-hardening.ini.
+
+    A change to the profile file fails a test here instead of silently
+    leaving the compiled fixture behind it (issue 2748 review); the file
+    carries Python-literal lists.
+    """
+    ini = Path(__file__).resolve().parents[3] / "core/native/release-hardening.ini"
+    config = configparser.ConfigParser()
+    config.read(ini, encoding="utf-8")
+    section = config["built-in options"]
+    return [*ast.literal_eval(section["c_args"]), *ast.literal_eval(section["c_link_args"])]
+
+
+# The profile carries fortify, stack protector and full RELRO (read above, so
+# a profile change fails a test instead of leaving the fixture behind it);
+# the compiled fixture adds the optimization level fortify needs and the PIE
+# flags the meson executable target sets for the real `vmaf` build itself.
+HARDEN_FLAGS = ["-O2", *_profile_flags(), "-fPIE", "-pie"]
 
 
 def _fake_readelf(
@@ -268,6 +281,24 @@ def test_main_passes_a_fully_hardened_file(
     assert f"OK: {binary}: PIE, full RELRO (BIND_NOW)" in capsys.readouterr().out
 
 
+def test_main_names_a_passing_shared_library_a_shared_object(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The log must not report PIE for a shared library, which has no
+    # DF_1_PIE flag and carries a SONAME instead (issue 2748 review).
+    binary = tmp_path / "libvmaf.so.3.0.0"
+    with patch.object(shutil, "which", return_value="/usr/bin/readelf"):
+        with patch.object(
+            check_release_hardening,
+            "run_command",
+            _stub(elf_type="DYN", soname="libvmaf.so.3", runpath="$ORIGIN"),
+        ):
+            assert check_release_hardening.main([str(binary)]) == 0
+    out = capsys.readouterr().out
+    assert f"OK: {binary}: shared object, full RELRO (BIND_NOW)" in out
+    assert "PIE" not in out
+
+
 def test_main_fails_a_file_lacking_the_properties(tmp_path: Path) -> None:
     binary = tmp_path / "vmaf"
     with patch.object(shutil, "which", return_value="/usr/bin/readelf"):
@@ -322,7 +353,16 @@ def test_compiled_unhardened_executable_is_rejected(tmp_path: Path) -> None:
     assert check_release_hardening.main([str(binary)]) == 1
 
 
-def test_compiled_unhardened_library_is_rejected(tmp_path: Path) -> None:
+def test_compiled_unhardened_library_is_rejected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     _require_linux_tools()
-    binary = _compile(tmp_path, "libplain.so", ["-O2", "-fPIC", "-shared"])
+    # The SONAME keeps the library out of the PIE rejection, so the refusal
+    # must come from the first check the library actually lacks: full RELRO
+    # (issue 2748 review). Without it the file was refused earlier and the
+    # RELRO/stack-protector/fortify path was never exercised.
+    binary = _compile(
+        tmp_path, "libplain.so", ["-O2", "-fPIC", "-shared", "-Wl,-soname,libplain.so.1"]
+    )
     assert check_release_hardening.main([str(binary)]) == 1
+    assert "no PT_GNU_RELRO segment" in capsys.readouterr().err

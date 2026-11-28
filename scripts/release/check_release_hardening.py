@@ -91,13 +91,18 @@ def _undefined_symbols(dynsyms: str) -> list[str]:
     return names
 
 
+def _is_shared_object(dynamic: str) -> bool:
+    """A shared object declares a SONAME; an executable does not."""
+    return bool(_dynamic_value(dynamic, "SONAME"))
+
+
 def _check_pie(elf_type: str, dynamic: str) -> str | None:
     """PIE: an executable is ET_DYN with the DF_1_PIE flag."""
     if elf_type not in ("DYN", "EXEC"):
         return f"unexpected ELF type {elf_type}"
     if elf_type == "EXEC":
         return "ELF type EXEC: not a position-independent executable"
-    shared_object = bool(_dynamic_value(dynamic, "SONAME"))
+    shared_object = _is_shared_object(dynamic)
     pie_flagged = _dynamic_flag(dynamic, "FLAGS_1") and bool(
         re.search(r"FLAGS_1[^\n]*\bPIE\b", dynamic)
     )
@@ -145,19 +150,25 @@ def _check_runpaths(dynamic: str) -> str | None:
     return None
 
 
-def check_file(readelf: str, binary: Path) -> str | None:
-    """Report the first hardening property the file lacks, or None."""
+def _check_properties(readelf: str, binary: Path) -> tuple[str | None, bool]:
+    """Report the first hardening property the file lacks.
+
+    Returns the problem (None when the file carries every property) and
+    whether the file is a shared object (a SONAME is present), so the log can
+    name it accurately instead of reporting PIE for a shared library (issue
+    2748 review).
+    """
     try:
         header = _readelf(readelf, binary, ["-h"])
         segments = _readelf(readelf, binary, ["-l", "-W"])
         dynamic = _readelf(readelf, binary, ["-d", "-W"])
         dynsyms = _readelf(readelf, binary, ["-W", "--dyn-syms"])
     except (OSError, CommandFailed, CommandOutputLimitExceeded, CommandTimedOut) as error:
-        return f"readelf failed: {error}"
+        return f"readelf failed: {error}", False
 
     match = re.search(r"^\s*Type:\s+(\S+)", header, re.MULTILINE)
     if match is None:
-        return "not an ELF file (no header type)"
+        return "not an ELF file (no header type)", False
 
     for problem in (
         _check_pie(match.group(1), dynamic),
@@ -166,8 +177,13 @@ def check_file(readelf: str, binary: Path) -> str | None:
         _check_runpaths(dynamic),
     ):
         if problem is not None:
-            return problem
-    return None
+            return problem, _is_shared_object(dynamic)
+    return None, _is_shared_object(dynamic)
+
+
+def check_file(readelf: str, binary: Path) -> str | None:
+    """Report the first hardening property the file lacks, or None."""
+    return _check_properties(readelf, binary)[0]
 
 
 def main(argv: list[str]) -> int:
@@ -181,13 +197,14 @@ def main(argv: list[str]) -> int:
         return 1
     failed = False
     for binary in args.files:
-        problem = check_file(readelf, binary)
+        problem, shared = _check_properties(readelf, binary)
         if problem:
             print(f"ERROR: {binary}: {problem}", file=sys.stderr)
             failed = True
         else:
+            label = "shared object" if shared else "PIE"
             print(
-                f"OK: {binary}: PIE, full RELRO (BIND_NOW), stack protector, "
+                f"OK: {binary}: {label}, full RELRO (BIND_NOW), stack protector, "
                 "fortified, no build-tree run path"
             )
     return int(failed)

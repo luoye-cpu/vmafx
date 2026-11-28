@@ -49,14 +49,19 @@ flags plus one audit goal:
 
 | Goal | Flag | Where it lands |
 | --- | --- | --- |
-| Fortify | `-D_FORTIFY_SOURCE=3` | `c_args`/`cpp_args` |
-| Stack protector | `-fstack-protector-strong` | `c_args`/`cpp_args` |
-| PIE | `-fPIE` compile, `-pie` link | `c_args`/`cpp_args` + `c_link_args`/`cpp_link_args` |
-| RELRO + BIND_NOW | `-Wl,-z,relro,-z,now` | `c_link_args`/`cpp_link_args` |
+| Fortify | `-D_FORTIFY_SOURCE=3` | `c_args`/`cpp_args` in the native file |
+| Stack protector | `-fstack-protector-strong` | `c_args`/`cpp_args` in the native file |
+| PIE | `-fPIE` compile, `-pie` link | `pie : true` on the `executable('vmaf')` target in `core/tools/meson.build` |
+| RELRO + BIND_NOW | `-Wl,-z,relro,-z,now` | `c_link_args`/`cpp_link_args` in the native file |
 | valgrind memcheck | audit workflow, not a flag | out of this change (named in the PR body) |
 
 PIE is set explicitly rather than left to toolchain defaults so the property
-no longer depends on the base image's gcc configuration.
+no longer depends on the base image's gcc configuration, but it sits on the
+`vmaf` executable target rather than in the native file: a `-pie` in the
+native link arguments lands after Meson's own `-shared` on shared-library
+links, where GCC links an executable instead. The native file keeps the
+compile-time-free goals; the target carries PIE (see the nvcc and b_pie
+note below).
 
 ## Decision 2 — one Meson native file inside `core/`
 
@@ -83,7 +88,9 @@ Candidates considered:
    `core/` (Dockerfile.node and Dockerfile.controller deliberately keep
    their contexts closed over configure-time inputs); the bundle script and
    the wheel script resolve it from the repository root. Development and CI
-   test builds do not pass the file and stay byte-identical.
+   test builds do not pass the file and stay byte-identical (PIE is the one
+   exception: it sits on the `vmaf` executable target in
+   `core/tools/meson.build`, so it applies in every build type).
 
 The location `core/native/` (not `core/build-aux/`) avoids the
 `.dockerignore` `core/build-*/` exclusion, which exists to keep build trees
@@ -95,13 +102,14 @@ out of the context.
 `get_pie_args()`, which raises `EnvironmentException` ("Language cuda does not
 support position-independent executable"), so the GPU release legs
 (Dockerfile.production-gpu `builder-cuda13`, the tester CUDA leg) would fail
-at configure time. The explicit `-fPIE`/`-pie` pair never reaches nvcc
-(Meson configures CUDA through its own `cuda_args`/`cuda_link_args`). For
-shared libraries GCC emits `-shared` without `-pie` (its LINK_SPEC nests
-`-pie` inside `%{!shared:}`), and the clang driver (icx, hipcc) likewise
-suppresses `-pie` for shared outputs, so the link flag is safe to pass
-globally; Meson adds `-fPIC` after `-fPIE` for shared objects, keeping the
-chain PIC.
+at configure time. PIE therefore sits on the `vmaf` executable target
+(`pie : true`), which Meson reads before `b_pie` and applies to that
+executable alone: the flag never reaches nvcc (Meson configures CUDA through
+its own `cuda_args`/`cuda_link_args`), and shared libraries keep Meson's own
+PIC chain with no `-pie` after `-shared` (where GCC would link an
+executable). For the same reason the explicit `-pie` cannot be added to the
+native file's link arguments: it would land after Meson's `-shared` on every
+shared-library link.
 
 ### The fortify level is the builder's glibc's
 
