@@ -63,7 +63,7 @@ jobs:
       # ADR-1151 / ADR-1388: exempt the machine-generated release PR. The
       # predicate and its rationale live in the shared composite action
       # (.github/actions/release-pr-exempt) and scripts/ci/release-pr-exempt.sh;
-      # the six gates below keep their step-level `if:`.
+      # the gated steps in this job keep their step-level `if:`.
       - name: Detect a machine-generated release PR
         id: release_pr
         uses: ./.github/actions/release-pr-exempt
@@ -161,7 +161,7 @@ jobs:
       # ADR-1151 / ADR-1388: exempt the machine-generated release PR. The
       # predicate and its rationale live in the shared composite action
       # (.github/actions/release-pr-exempt) and scripts/ci/release-pr-exempt.sh;
-      # the six gates below keep their step-level `if:`.
+      # the gated steps in this job keep their step-level `if:`.
       - name: Detect a machine-generated release PR
         id: release_pr
         uses: ./.github/actions/release-pr-exempt
@@ -329,7 +329,7 @@ jobs:
       # ADR-1151 / ADR-1388: exempt the machine-generated release PR. The
       # predicate and its rationale live in the shared composite action
       # (.github/actions/release-pr-exempt) and scripts/ci/release-pr-exempt.sh;
-      # the six gates below keep their step-level `if:`.
+      # the gated steps in this job keep their step-level `if:`.
       - name: Detect a machine-generated release PR
         id: release_pr
         uses: ./.github/actions/release-pr-exempt
@@ -374,7 +374,7 @@ jobs:
       # ADR-1151 / ADR-1388: exempt the machine-generated release PR. The
       # predicate and its rationale live in the shared composite action
       # (.github/actions/release-pr-exempt) and scripts/ci/release-pr-exempt.sh;
-      # the six gates below keep their step-level `if:`.
+      # the gated steps in this job keep their step-level `if:`.
       - name: Detect a machine-generated release PR
         id: release_pr
         uses: ./.github/actions/release-pr-exempt
@@ -439,7 +439,7 @@ jobs:
       # ADR-1151 / ADR-1388: exempt the machine-generated release PR. The
       # predicate and its rationale live in the shared composite action
       # (.github/actions/release-pr-exempt) and scripts/ci/release-pr-exempt.sh;
-      # the gates below keep their step-level `if:`.
+      # the gated steps in this job keep their step-level `if:`.
       - name: Detect a machine-generated release PR
         id: release_pr
         uses: ./.github/actions/release-pr-exempt
@@ -530,7 +530,7 @@ jobs:
       # ADR-1151 / ADR-1388: exempt the machine-generated release PR. The
       # predicate and its rationale live in the shared composite action
       # (.github/actions/release-pr-exempt) and scripts/ci/release-pr-exempt.sh;
-      # the six gates below keep their step-level `if:`.
+      # the gated steps in this job keep their step-level `if:`.
       - name: Detect a machine-generated release PR
         id: release_pr
         uses: ./.github/actions/release-pr-exempt

@@ -116,8 +116,11 @@ endif
 # /std:clatest, so the probes are correct even on a Meson that keeps project
 # arguments out of them.
 if cc.get_id() == 'msvc'
-    add_project_arguments('/experimental:c11atomics', language: ['c', 'cpp'])
+    add_project_arguments('/experimental:c11atomics', language: 'c')
     test_args += '/experimental:c11atomics'
+endif
+if cxx.get_id() == 'msvc'
+    add_project_arguments('/experimental:c11atomics', language: 'cpp')
 endif
 if host_machine.system() == 'linux'
     test_args += '-D_GNU_SOURCE'
