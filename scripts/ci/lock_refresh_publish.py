@@ -27,13 +27,16 @@ refuses (exit 1) when anything outside ``PATH`` changed or is untracked -- the
 stray refusal the publish job cannot make, because it sees a fresh checkout --
 then copies each changed ``PATH`` below ``--artifact-dir`` under its
 repository-relative path beside ``head.txt`` (the refreshed HEAD) and
-``changed.txt`` (the changed paths, possibly empty).  ``restore`` runs in the
-repository root of the publish job and copies each listed staged path back into
-the work tree, refusing (exit 1) a listed path that is not one of the ``PATH``
-entries -- the allow-list --, when the branch head moved while the locks were
-regenerated, or when a listed work-tree target is itself a symbolic link, and
-refusing (exit 2) a listed path that is not a literal repository-relative file
-or that the artifact does not carry as a regular file.  Every staged entry is
+``changed.txt`` (the changed paths, possibly empty), refusing (exit 2) a
+changed source that resolves outside the work tree through a linked parent
+directory.  ``restore`` runs in the repository root of the publish job and
+copies each listed staged path back into the work tree, refusing (exit 1) a
+listed path that is not one of the ``PATH`` entries -- the allow-list --, when
+the branch head moved while the locks were regenerated, or when a listed
+work-tree target is itself a symbolic link or resolves outside the checkout,
+and refusing (exit 2) a listed path that is not a literal repository-relative
+file, that the artifact does not carry as a regular file, or whose staged copy
+resolves outside the staged ``repo/`` directory.  Every staged entry is
 validated before the first copy, so a refusal leaves the work tree untouched.
 
 ``publish`` runs in the repository root after the refresh.  It refuses a non-Renovate
@@ -171,8 +174,20 @@ def stray_paths(cwd: Path, allowed: list[str]) -> list[str]:
     return status_paths(cwd, [".", *excludes])
 
 
+def check_stage_source(label: str, source: Path, path: str, work_tree: Path) -> None:
+    """Refuse a changed source that is not a regular file or resolves outside the work tree."""
+    if not source.is_file():
+        raise PublishError(f"{label}: changed path is not a regular file: {path!r}")
+    if not source.resolve().is_relative_to(work_tree):
+        raise PublishError(f"{label}: changed path resolves outside the work tree: {path!r}")
+
+
 def stage(args: argparse.Namespace, cwd: Path) -> int:
-    """Stage the changed allowed paths for the publish job; needs no secret."""
+    """Stage the changed allowed paths for the publish job; needs no secret.
+
+    A changed path that resolves outside the work tree through a linked
+    parent directory is refused instead of copied out of the tree.
+    """
     label = args.label
     validate_paths(label, args.paths, cwd)
     changed = status_paths(cwd, [literal(path) for path in args.paths])
@@ -181,13 +196,12 @@ def stage(args: argparse.Namespace, cwd: Path) -> int:
         listing = "\n".join(stray)
         raise Refusal(f"{label}: refresh wrote outside the allowed paths:\n{listing}")
     repo_dir = args.artifact_dir / STAGED_REPO
+    work_tree = cwd.resolve()
     for path in changed:
-        source = cwd / path
-        if not source.is_file():
-            raise PublishError(f"{label}: changed path is not a regular file: {path!r}")
+        check_stage_source(label, cwd / path, path, work_tree)
         target = repo_dir / path
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, target)
+        shutil.copyfile(cwd / path, target)
     args.artifact_dir.mkdir(parents=True, exist_ok=True)
     (args.artifact_dir / STAGED_HEAD).write_text(
         git(["rev-parse", "HEAD"], cwd).strip() + "\n", encoding="utf-8"
@@ -199,12 +213,29 @@ def stage(args: argparse.Namespace, cwd: Path) -> int:
     return EXIT_OK
 
 
+def check_staged_source(label: str, source: Path, path: str, staged_root: Path) -> None:
+    """Refuse a staged copy that is not a regular file or resolves outside ``repo/``."""
+    if not source.is_file() or source.is_symlink():
+        raise PublishError(f"{label}: the artifact does not carry {path!r} as a regular file")
+    if not source.resolve().is_relative_to(staged_root):
+        raise PublishError(f"{label}: the staged copy resolves outside the artifact repo: {path!r}")
+
+
+def check_restore_target(label: str, target: Path, path: str, work_tree: Path) -> None:
+    """Refuse a work-tree target that is a link or resolves outside the checkout."""
+    if target.is_symlink():
+        raise Refusal(f"{label}: refusing to restore over a link: {path!r}")
+    if not target.resolve().is_relative_to(work_tree):
+        raise Refusal(f"{label}: refusing to restore a path outside the checkout: {path!r}")
+
+
 def restore(args: argparse.Namespace, cwd: Path) -> int:
     """Copy the staged paths back under the allow-list; needs no secret.
 
     Every staged entry is validated before anything is copied, so a refusal
     leaves the work tree untouched, and a link that survived the artifact
-    transfer is refused instead of dereferenced.
+    transfer -- in the artifact, in the work tree, or as a linked parent
+    directory -- is refused instead of dereferenced.
     """
     label = args.label
     validate_paths(label, args.paths, cwd)
@@ -213,18 +244,17 @@ def restore(args: argparse.Namespace, cwd: Path) -> int:
         raise Refusal(f"{label}: the branch moved while the locks were regenerated; rerun")
     listing = (args.artifact_dir / STAGED_LIST).read_text(encoding="utf-8")
     staged = [line for line in listing.splitlines() if line]
+    staged_root = (args.artifact_dir / STAGED_REPO).resolve()
+    work_tree = cwd.resolve()
     for path in staged:
         validate_paths(label, [path], cwd)
         if path not in args.paths:
             raise Refusal(f"{label}: staged path is not in the allow-list: {path!r}")
-        source = args.artifact_dir / STAGED_REPO / path
-        if not source.is_file() or source.is_symlink():
-            raise PublishError(f"{label}: the artifact does not carry {path!r} as a regular file")
+        check_staged_source(label, args.artifact_dir / STAGED_REPO / path, path, staged_root)
+        check_restore_target(label, cwd / path, path, work_tree)
     for path in staged:
         source = args.artifact_dir / STAGED_REPO / path
         target = cwd / path
-        if target.is_symlink():
-            raise Refusal(f"{label}: refusing to restore over a link: {path!r}")
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
     print(f"{label}: restored {len(staged)} staged path(s) under the allow-list")

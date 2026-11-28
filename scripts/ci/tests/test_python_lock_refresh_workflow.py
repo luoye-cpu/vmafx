@@ -86,14 +86,23 @@ def run_texts(workflow: dict[str, Any]) -> list[str]:
     return [step["run"] for _, step in all_steps(workflow) if "run" in step]
 
 
+MAX_SECRET_SCAN_NODES = 4096
+
+
 def references_secret(value: Any) -> bool:
     """Whether any scalar of the value tree reads ``secrets.``.
 
     The walk uses an explicit bounded stack instead of a recursive scan, so a
-    deeply nested value cannot exhaust the interpreter stack (HISS-01).
+    deeply nested value cannot exhaust the interpreter stack (HISS-01).  The
+    bound is a node count: PyYAML anchors can build a value that refers to
+    itself, and a walk without a cap would never end on such a value, so the
+    walk raises once the bound is exhausted instead of hanging or silently
+    stopping before a later secret is read.
     """
     pending = [value]
-    while pending:
+    for _ in range(MAX_SECRET_SCAN_NODES):
+        if not pending:
+            return False
         current = pending.pop()
         if isinstance(current, str):
             if "secrets." in current:
@@ -102,6 +111,11 @@ def references_secret(value: Any) -> bool:
             pending.extend(current.values())
         elif isinstance(current, list):
             pending.extend(current)
+    if pending:
+        raise ValueError(
+            f"secret scan exceeded the node bound of {MAX_SECRET_SCAN_NODES}; the value is "
+            "too deep or self-referential"
+        )
     return False
 
 
@@ -298,6 +312,35 @@ def guard_order_findings(workflow: dict[str, Any]) -> list[str]:
         if not unconditional_refresh_command(step, line, marker, install):
             return [REQUIRED_STEP_FINDING]
     return []
+
+
+class ReferencesSecretBoundTest(unittest.TestCase):
+    """The bounded walk of ``references_secret``: a hang becomes a raised error."""
+
+    def test_self_referential_value_raises_instead_of_hanging(self) -> None:
+        """Negative: a PyYAML anchor that refers to itself exhausts the node bound."""
+        value = yaml.safe_load("a: &x {b: *x}")
+        with self.assertRaises(ValueError):
+            references_secret(value)
+
+    def test_deeper_than_the_bound_raises_instead_of_stopping_early(self) -> None:
+        """Negative: a nesting past the bound raises; it never stops short of the last node."""
+        value: Any = []
+        for _ in range(MAX_SECRET_SCAN_NODES + 1):
+            value = [value]
+        with self.assertRaises(ValueError):
+            references_secret(value)
+
+    def test_value_within_the_bound_still_reads_the_deepest_scalar(self) -> None:
+        """Positive: a value under the bound scans fully, a secret at the innermost level included."""
+        value: Any = []
+        innermost = value
+        for _ in range(MAX_SECRET_SCAN_NODES - 2):
+            child: list[Any] = []
+            innermost.append(child)
+            innermost = child
+        innermost.append("${{ secrets.RELEASE_BOT_APP_ID }}")
+        self.assertTrue(references_secret(value))
 
 
 class PythonLockRefreshWorkflowTest(unittest.TestCase):

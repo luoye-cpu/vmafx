@@ -14,9 +14,11 @@ puts the staged content back (#3702).
 Negative: a non-Renovate ref, a stray path outside the allowed list, an app slug that is not
 the release-bot, and a remote that moved meanwhile each refuse, leave the remote untouched
 and (but for the moved remote) leave no commit behind; ``stage`` refuses a stray or a
-deleted lock, and ``restore`` refuses a listed path outside the allow-list, a listed path
-that is not a literal repository-relative file, a missing or linked artifact copy, a
-work-tree link in place of a restored path, a branch that moved while the locks were
+deleted lock and a changed path that resolves outside the work tree through a linked
+parent directory, and ``restore`` refuses a listed path outside the allow-list, a listed
+path that is not a literal repository-relative file, a missing or linked artifact copy, a
+work-tree link in place of a restored path, a restore target that resolves outside the
+checkout through a linked parent directory, a branch that moved while the locks were
 regenerated, and -- before copying anything -- any bad entry among the staged paths.
 Boundary: a path next to an allowed path (``.bak``, another directory), a directory, a
 pattern and a path with pathspec magic never widen the allowed set; an unchanged lock is rc 0
@@ -27,6 +29,7 @@ environment variable at all.
 from __future__ import annotations
 
 import secrets
+import shutil
 import sys
 import tempfile
 import unittest
@@ -35,6 +38,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 
+from scripts.ci import lock_refresh_publish as publish  # noqa: E402
 from scripts.ci.tests import check_dco_fixture as fx  # noqa: E402
 from scripts.ci.tests import symlink_test_support as links  # noqa: E402
 from scripts.lib.safe_subprocess import TextCommandResult, run  # noqa: E402
@@ -631,6 +635,56 @@ class StageRestoreTest(PublishTestCase):
         self.assertIn("not in the allow-list", res.stderr)
         self.assertEqual((self.repo.path / LOCK_A).read_text(encoding="utf-8"), "first\n")
         self.assertFalse((self.repo.path / evil).exists())
+
+    def test_restore_over_a_link_in_a_later_entry_does_not_copy_the_earlier_one(self) -> None:
+        """Negative: the work-tree link check runs for every entry before the first copy."""
+        links.skip_without_symlinks(self.repo.path)
+        self.edit(LOCK_A)
+        self.edit(LOCK_B)
+        res = self.stage()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.run_git_at(self.repo.path, ["checkout", "-q", "--", LOCK_A, LOCK_B])
+        work_link = self.repo.path / LOCK_B
+        work_link.unlink()
+        work_link.symlink_to(LOCK_A)
+        listing = self.artifact() / "changed.txt"
+        listing.write_text(f"{LOCK_A}\n{LOCK_B}\n", encoding="utf-8")
+        res = self.restore()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("refusing to restore over a link", res.stderr)
+        self.assertEqual((self.repo.path / LOCK_A).read_text(encoding="utf-8"), "first\n")
+        self.assertTrue((self.repo.path / LOCK_B).is_symlink())
+
+    def test_stage_refuses_a_source_resolving_outside_through_a_linked_parent(self) -> None:
+        """Negative: a changed source that resolves outside the work tree is not staged."""
+        links.skip_without_symlinks(self.repo.path)
+        outside = self.base / "outside-locks"
+        outside.mkdir()
+        outside_file = outside / "a.txt"
+        outside_file.write_text("outside\n", encoding="utf-8")
+        linked_dir = self.repo.path / "requirements" / "locks"
+        shutil.rmtree(linked_dir)
+        linked_dir.symlink_to(outside)
+        with self.assertRaises(publish.PublishError) as caught:
+            publish.check_stage_source(
+                "label", self.repo.path / LOCK_A, LOCK_A, self.repo.path.resolve()
+            )
+        self.assertIn("resolves outside the work tree", str(caught.exception))
+
+    def test_restore_refuses_a_target_through_a_linked_parent(self) -> None:
+        """Negative: a linked parent that resolves outside the checkout is refused."""
+        links.skip_without_symlinks(self.repo.path)
+        self.stage_changed()
+        self.run_git_at(self.repo.path, ["checkout", "-q", "--", LOCK_A])
+        outside = self.base / "outside-locks"
+        outside.mkdir(exist_ok=True)
+        linked_dir = self.repo.path / "requirements" / "locks"
+        shutil.rmtree(linked_dir)
+        linked_dir.symlink_to(outside)
+        res = self.restore()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("outside the checkout", res.stderr)
+        self.assertFalse((outside / "a.txt").exists())
 
     def test_restore_refuses_when_the_branch_moved(self) -> None:
         """Negative: locks regenerated for an older head are not restored."""
