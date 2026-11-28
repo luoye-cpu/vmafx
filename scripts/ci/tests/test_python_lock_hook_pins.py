@@ -120,16 +120,54 @@ class ToolingHookPinTest(unittest.TestCase):
 
     def test_block_list_pin_moves(self) -> None:
         """The block-list spelling is the same dependency, not a comment."""
+        text = hook_config("\n" "          - pytest==9.2.0\n" "          - zopfli==0.4.3")
+        updated, changes = locks.sync_tooling_hook_pins(
+            text, self.lock_with("pytest", "9.2.0", "9.2.1")
+        )
+        self.assertEqual(len(changes), 1)
+        self.assertIn("          - pytest==9.2.1\n", updated)
+
+    def test_block_list_comment_at_column_zero_is_skipped(self) -> None:
+        """A comment before a stale block item does not end the list."""
         text = hook_config(
-            "\n"
-            "          - pytest==9.2.0\n"
-            "          - zopfli==0.4.3"
+            "\n" "# column zero comment\n" "          - pytest==9.2.0\n" "          - zopfli==0.4.3"
         )
         updated, changes = locks.sync_tooling_hook_pins(
             text, self.lock_with("pytest", "9.2.0", "9.2.1")
         )
         self.assertEqual(len(changes), 1)
         self.assertIn("          - pytest==9.2.1\n", updated)
+
+    def test_flow_mapping_hook_pin_moves(self) -> None:
+        """A hook written as a flow mapping carries its own id and pin."""
+        text = (
+            "repos:\n"
+            "  - repo: local\n"
+            "    hooks:\n"
+            "      - {id: flow-probe, name: flow, entry: flow, language: python,\n"
+            "        additional_dependencies: [pytest==9.2.0]}\n"
+        )
+        updated, changes = locks.sync_tooling_hook_pins(
+            text, self.lock_with("pytest", "9.2.0", "9.2.1")
+        )
+        self.assertEqual(len(changes), 1)
+        self.assertIn("pytest==9.2.1", updated)
+        entries = locks.hook_dependency_entries(text)
+        self.assertEqual([entry.hook_id for entry in entries], ["flow-probe"])
+
+    def test_yaml_scanner_mismatch_is_refused(self) -> None:
+        """A text reader that misses a safe_load pin fails closed."""
+        text = hook_config("[pytest==9.2.0]")
+        planted = self.lock_with("pytest", "9.2.0", "9.2.1")
+        with mock.patch.object(
+            locks,
+            "_yaml_lock_tied_pins",
+            return_value={("probe", "pytest", "==", "9.2.1")},
+        ):
+            with self.assertRaisesRegex(
+                locks.ContractError, "scanned additional_dependencies do not match YAML"
+            ):
+                locks.sync_tooling_hook_pins(text, planted)
 
     def test_spaced_exact_pin_is_accepted(self) -> None:
         """Spaces around ``==`` do not turn an exact pin into a range."""
@@ -142,11 +180,9 @@ class ToolingHookPinTest(unittest.TestCase):
 
     def test_non_exact_lock_tied_pins_are_refused(self) -> None:
         """Bare names, ranges and extras are refused, never guessed."""
-        for value in ("[pytest]", "[pytest>=9.2.0]", "[pytest[psutil]~=9.2.0]"):
+        for value in ("[pytest]", "[pytest>=9.2.0]", "['pytest[psutil]~=9.2.0']"):
             with self.subTest(value=value):
-                with self.assertRaisesRegex(
-                    locks.ContractError, "not an exact '==' lock pin"
-                ):
+                with self.assertRaisesRegex(locks.ContractError, "not an exact '==' lock pin"):
                     locks.sync_tooling_hook_pins(hook_config(value), self.lock)
 
     def test_dependency_only_in_the_lock_is_tied(self) -> None:
@@ -209,11 +245,6 @@ class ToolingHookPinTest(unittest.TestCase):
 
     def test_shared_package_list_matches_the_renovate_skip_rule(self) -> None:
         """The lock reader and the Renovate rule name the same packages."""
-        lock_pins = locks.read_lock_pins(self.lock)
-        self.assertEqual(config_pin_keys() & set(lock_pins), renovate_skip_names())
-
-    def test_config_pins_cover_exactly_the_shared_packages(self) -> None:
-        """A new lock-tied pin requires a config entry, not silent drift."""
         lock_pins = locks.read_lock_pins(self.lock)
         self.assertEqual(config_pin_keys() & set(lock_pins), renovate_skip_names())
 

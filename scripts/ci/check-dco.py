@@ -379,6 +379,9 @@ def is_exempt_opener_commit(
     paths = commit_changed_paths(sha)
     if not paths:
         return False
+    precommit = check_python_dependency_locks.PRE_COMMIT_CONFIG.as_posix()
+    if precommit in paths and not precommit_hook_pins_only(sha):
+        return False
     if not lint_exceptions.still_read(BOT_OPENER_EXCEPTION_RULE, paths, root):
         return True
     return subject == PYTHON_LOCK_SUBJECT and not lint_exceptions.still_read(
@@ -686,15 +689,13 @@ def manifest_uv_version_only(sha: str) -> bool:
     )
 
 
-def precommit_hook_pins_only(sha: str, root: Path) -> bool:
+def precommit_hook_pins_only(sha: str) -> bool:
     """Prove the parent-to-squash config diff changes only tooling-lock pin versions."""
     config = check_python_dependency_locks.PRE_COMMIT_CONFIG.as_posix()
     lock = check_python_dependency_locks.TOOLING_HOOK_LOCK.as_posix()
 
     def blob(rev: str, path: str) -> str:
-        return run_git(
-            ["-C", str(root), "--no-lazy-fetch", "cat-file", "--", "blob", f"{rev}:{path}"]
-        )
+        return run_git(["--no-lazy-fetch", "cat-file", "--", "blob", f"{rev}:{path}"])
 
     before = blob(f"{sha}^", config)
     after = blob(sha, config)
@@ -706,10 +707,32 @@ def precommit_hook_pins_only(sha: str, root: Path) -> bool:
         before, lock_pins
     ) != check_python_dependency_locks._mask_hook_versions(after, lock_pins):
         return False
-    updated, changes = check_python_dependency_locks.sync_tooling_hook_pins(
-        after, lock_text
-    )
+    updated, changes = check_python_dependency_locks.sync_tooling_hook_pins(after, lock_text)
     return not changes and updated == after
+
+
+def _manifest_grant_holds(sha: str, ungranted: set[str]) -> bool:
+    """The manifest path, when ungranted, must be a uv-version-only diff."""
+    manifest = check_python_dependency_locks.MANIFEST_PATH.as_posix()
+    if manifest not in ungranted:
+        return True
+    if not manifest_uv_version_only(sha):
+        return False
+    ungranted.remove(manifest)
+    return True
+
+
+def _precommit_grant_holds(sha: str, paths: list[str], ungranted: set[str]) -> bool:
+    """The config path, when changed, must be a proved pin-only diff and granted."""
+    precommit = check_python_dependency_locks.PRE_COMMIT_CONFIG.as_posix()
+    if precommit not in paths:
+        return True
+    if not precommit_hook_pins_only(sha):
+        return False
+    if precommit in ungranted:
+        return False
+    ungranted.discard(precommit)
+    return True
 
 
 def python_lock_landed_exemption(
@@ -720,16 +743,10 @@ def python_lock_landed_exemption(
         ungranted = set(lint_exceptions.still_read(PYTHON_LOCK_EXCEPTION_RULE, paths, root))
         if ungranted == set(paths):
             return False
-        manifest = check_python_dependency_locks.MANIFEST_PATH.as_posix()
-        if manifest in ungranted:
-            if not manifest_uv_version_only(sha):
-                return False
-            ungranted.remove(manifest)
-        precommit = check_python_dependency_locks.PRE_COMMIT_CONFIG.as_posix()
-        if precommit in ungranted:
-            if not precommit_hook_pins_only(sha, root):
-                return False
-            ungranted.remove(precommit)
+        if not _manifest_grant_holds(sha, ungranted):
+            return False
+        if not _precommit_grant_holds(sha, paths, ungranted):
+            return False
         if ungranted and not ungranted.issubset(
             check_python_dependency_locks.manifest_inputs(root)
         ):

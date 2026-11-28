@@ -1121,6 +1121,7 @@ def lock_tied_hook_pins(
     if len(dependencies) > MAX_HOOK_DEPS * MAX_TOTAL_HOOKS:
         return None
     tied: set[str] = set()
+    mismatched = False
     for dependency in dependencies:
         key = package_key(dependency.name)
         lock_version = pins.get(key)
@@ -1131,11 +1132,13 @@ def lock_tied_hook_pins(
         if dependency.version != lock_version:
             if mismatches is not None:
                 mismatches.append(
-                    f"{dependency.name}=={dependency.version} != {lock_version}"
+                    f"{dependency.hook_id or '?'}: {dependency.name}=="
+                    f"{dependency.version} != {lock_version}"
                 )
-            return None
+            mismatched = True
+            continue
         tied.add(key)
-    return tied
+    return None if mismatched else tied
 
 
 def renovate_package_rules(renovate: str) -> list[dict[str, object]] | None:
