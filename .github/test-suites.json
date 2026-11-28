@@ -102,7 +102,7 @@
       "checks": ["Python Package Tests (vmaf-roi-score)"],
       "source_paths": ["tools/vmaf-roi-score/"],
       "install": {"locks": ["requirements/locks/package-build.txt", "tools/vmaf-roi-score/requirements-dev-lock.txt"], "editable": ["tools/vmaf-roi-score"]},
-      "runs": "pytest tools/vmaf-roi-score/tests with tools/vmaf-roi-score/requirements-dev-lock.txt on Python 3.12"
+      "runs": "pytest tools/vmaf-roi-score/tests with tools/vmaf-roi-score/requirements-dev-lock.txt"
     },
     {
       "name": "go",

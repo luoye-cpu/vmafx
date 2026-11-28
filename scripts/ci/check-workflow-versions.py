@@ -673,18 +673,21 @@ def check_intel_neo_lock(root: Path, neo_want: str | None, lz_want: str | None) 
     return problems
 
 
-# A versioned clang/LLVM literal: `clang-22`, `clang++-22`, `clang-tools-22`,
-# `lld-22`, `libclang-rt-22-dev`, `libomp-22-dev`, or the `install-llvm.sh 22`
-# invocation. The `clang++-` alternative comes first so `clang++-22` is not
-# also matched by its `clang-` prefix.
+# A versioned clang/LLVM literal: `clang-22`, `clang++-22`, `clang-tidy-22`,
+# `clang-tools-22`, `lld-22`, `libclang-rt-22-dev`, `libomp-22-dev`, the
+# `install-llvm.sh 22` invocation, or the `LLVM version 22.` guard the
+# clang-tidy jobs grep for. The `clang++-` alternative comes first so `clang++-22`
+# is not also matched by its `clang-` prefix.
 CLANG_MAJOR_RE = re.compile(
     r"clang\+\+-([0-9]+)\b"
     r"|clang-([0-9]+)\b"
+    r"|clang-tidy-([0-9]+)\b"
     r"|clang-tools-([0-9]+)\b"
     r"|lld-([0-9]+)\b"
     r"|libclang-rt-([0-9]+)\b"
     r"|libomp-([0-9]+)\b"
     r"|install-llvm\.sh\s+([0-9]+)\b"
+    r"|LLVM version ([0-9]+)\."
 )
 
 # The root Dockerfile's optional SYCL layer copies and sources build-config.env
@@ -702,11 +705,11 @@ def check_clang_major(root: Path, want: str | None) -> list[str]:
 
     The workflows keep their explicit compiler roles -- the matrix `CC:` entries
     and the sanitizer jobs' env repeat the number as literals, the same mirror
-    shape a `python-version:` pin uses for PYTHON_CI_VERSION, because YAML
-    cannot source build-config.env at parse time. What this rejects is a literal
-    that names another major: bumping CLANG_MAJOR then forces every mirror --
-    the six workflows and the two .github/apt/*.txt package lists, comments
-    included -- to move in the same pull request.
+    shape a `python-version:` pin uses -- and the `.github/apt/*.txt` package
+    lists repeat it in package names and comments, because YAML cannot source
+    build-config.env at parse time. What this rejects is a literal that names
+    another major: bumping CLANG_MAJOR then forces every mirror to move in the
+    same pull request.
 
     A repository with no `.github/workflows` directory has nothing to check
     (the single-source fixtures), so the scan is skipped there.
