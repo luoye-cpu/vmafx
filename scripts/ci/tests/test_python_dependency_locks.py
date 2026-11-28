@@ -2277,10 +2277,10 @@ class BoundedReadTests(unittest.TestCase):
         # once with limit + 1, and never to EOF.
         path = self.write("data.txt", 10)
         real_open = Path.open
-        read_sizes: list[int] = []
+        read_sizes: list[int | None] = []
 
         class Recording(io.BytesIO):
-            def read(self, size: int = -1) -> bytes:
+            def read(self, size: int | None = -1) -> bytes:
                 read_sizes.append(size)
                 return super().read(size)
 
@@ -2413,6 +2413,11 @@ class BoundedReadTests(unittest.TestCase):
         )
         with (
             mock.patch.object(self.checker, "MAX_READ_SIZE_BYTES", 100),
+            # Pins that the rejected file stays out of the aggregate: with the
+            # aggregate cap at 100 too, adding the 101-byte file's bytes before
+            # the `continue` would cross the cap and stop the scan before
+            # zz-other.sh is reached (issue #3688 review, optional item).
+            mock.patch.object(self.checker, "MAX_AGGREGATE_CONSUMER_BYTES", 100),
             redirect_stderr(stderr := io.StringIO()),
         ):
             self.assertEqual(self.checker.check(self.root), 1)
