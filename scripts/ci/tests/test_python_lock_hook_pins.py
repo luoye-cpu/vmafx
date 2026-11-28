@@ -155,6 +155,24 @@ class ToolingHookPinTest(unittest.TestCase):
         entries = locks.hook_dependency_entries(text)
         self.assertEqual([entry.hook_id for entry in entries], ["flow-probe"])
 
+    def test_flow_mapping_before_block_list_keeps_hook_ids(self) -> None:
+        """A closed flow mapping does not lend its id to a later block hook."""
+        text = (
+            "repos:\n"
+            "  - repo: local\n"
+            "    hooks:\n"
+            "      - {id: flow-probe, name: flow, entry: flow, language: python,\n"
+            "        additional_dependencies: [pytest==9.2.0]}\n"
+            "      - id: block-probe\n"
+            "        name: block\n"
+            "        entry: block\n"
+            "        language: python\n"
+            "        additional_dependencies:\n"
+            "          - pytest==9.2.0\n"
+        )
+        entries = locks.hook_dependency_entries(text)
+        self.assertEqual([entry.hook_id for entry in entries], ["flow-probe", "block-probe"])
+
     def test_yaml_scanner_mismatch_is_refused(self) -> None:
         """A text reader that misses a safe_load pin fails closed."""
         text = hook_config("[pytest==9.2.0]")

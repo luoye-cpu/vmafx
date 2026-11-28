@@ -651,10 +651,9 @@ def _nearest_hook_id(text: str, position: int) -> str:
 def _hook_id_at(text: str, position: int) -> str:
     """The id of the block or flow-mapping hook that carries the position."""
     brace = text.rfind("{", 0, position)
-    if brace >= 0:
+    if brace >= 0 and "}" not in text[brace:position]:
         inline = _FLOW_HOOK_ID.search(text, brace, position)
-        if inline is not None:
-            return inline.group(1)
+        return inline.group(1) if inline is not None else ""
     return _nearest_hook_id(text, position)
 
 
