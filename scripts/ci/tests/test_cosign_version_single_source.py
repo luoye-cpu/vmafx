@@ -22,6 +22,7 @@ SPEC.loader.exec_module(MODULE)
 
 CHECK = MODULE.check_cosign_pins
 WANT = "3.1.4"
+COSIGN_ANY_RE = re.compile(r"cosign-release:")
 
 
 class CosignVersionSingleSource(unittest.TestCase):
@@ -54,7 +55,7 @@ class CosignVersionSingleSource(unittest.TestCase):
         want = MODULE.load_config(ROOT).get("COSIGN_VERSION")
         self.assertEqual(CHECK(ROOT, want), [])
         count = sum(
-            len(MODULE.COSIGN_ANY_RE.findall(path.read_text(encoding="utf-8")))
+            len(COSIGN_ANY_RE.findall(path.read_text(encoding="utf-8")))
             for path in sorted((ROOT / ".github/workflows").glob("*.yml"))
         )
         self.assertEqual(count, 25)
@@ -98,6 +99,18 @@ class CosignVersionSingleSource(unittest.TestCase):
         )
         self.assertIn(
             "sign.yml must declare COSIGN_VERSION exactly once",
+            "\n".join(CHECK(self.root, WANT)),
+        )
+
+    def test_a_github_env_write_shadows_the_mirror(self) -> None:
+        self.write(
+            self.fixture().replace(
+                "    steps:\n",
+                '    steps:\n      - run: echo "COSIGN_VERSION=2.0.0" >> "$GITHUB_ENV"\n',
+            )
+        )
+        self.assertIn(
+            "COSIGN_VERSION is set below the top level",
             "\n".join(CHECK(self.root, WANT)),
         )
 

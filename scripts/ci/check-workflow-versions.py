@@ -506,8 +506,8 @@ def check_rust_pins(root: Path, rust_want: str | None) -> list[str]:
 
 
 NODE_VERSION_RE = re.compile(r"node-version:[ \t]*['\"]?([0-9][0-9.]*)['\"]?")
-COSIGN_ANY_RE = re.compile(r"cosign-release:")
 COSIGN_RELEASE_EXPRESSION_RE = re.compile(r"v\$\{\{\s*env\.COSIGN_VERSION\s*\}\}")
+COSIGN_ENV_WRITE_RE = re.compile(r"\bCOSIGN_VERSION=")
 NODE_PRECOMMIT_RE = re.compile(
     r"^default_language_version:[ \t]*\n(?:[ \t]+.*\n)*?[ \t]+node:[ \t]*['\"]?([^'\"\s]+)['\"]?",
     re.MULTILINE,
@@ -593,45 +593,49 @@ def _cosign_mirror_count(text: str) -> int:
     return 0
 
 
+def _overrides_mirror(node: dict[object, object]) -> bool:
+    """A job/step env key, or a run step writing it to $GITHUB_ENV, shadows the mirror."""
+    env = node.get("env")
+    if isinstance(env, dict) and "COSIGN_VERSION" in env:
+        return True
+    run = node.get("run")
+    return isinstance(run, str) and "GITHUB_ENV" in run and bool(COSIGN_ENV_WRITE_RE.search(run))
+
+
+def _is_cosign_installer(step: dict[object, object]) -> bool:
+    uses = step.get("uses")
+    return isinstance(uses, str) and uses.strip().lower().startswith("sigstore/cosign-installer")
+
+
+def _derives_release(step: dict[object, object]) -> bool:
+    with_ = step.get("with")
+    release = with_.get("cosign-release") if isinstance(with_, dict) else None
+    return isinstance(release, str) and bool(
+        COSIGN_RELEASE_EXPRESSION_RE.fullmatch(release.strip())
+    )
+
+
 def _cosign_workflow_shape(document: object) -> tuple[int, int, bool]:
     """Return installer count, bad inputs and any job/step mirror override."""
     installers = 0
     bad_inputs = 0
     nested = False
-    if not isinstance(document, dict):
-        return installers, bad_inputs, nested
-    jobs = document.get("jobs")
+    jobs = document.get("jobs") if isinstance(document, dict) else None
     if not isinstance(jobs, dict):
         return installers, bad_inputs, nested
     for job in jobs.values():
         if not isinstance(job, dict):
             continue
-        job_env = job.get("env")
-        if isinstance(job_env, dict) and "COSIGN_VERSION" in job_env:
-            nested = True
+        nested = nested or _overrides_mirror(job)
         steps = job.get("steps")
-        if not isinstance(steps, list):
-            continue
-        for step in steps:
+        for step in steps if isinstance(steps, list) else []:
             if not isinstance(step, dict):
                 continue
-            step_env = step.get("env")
-            if isinstance(step_env, dict) and "COSIGN_VERSION" in step_env:
-                nested = True
-            uses = step.get("uses")
-            if not isinstance(uses, str) or not uses.strip().lower().startswith(
-                "sigstore/cosign-installer"
-            ):
+            nested = nested or _overrides_mirror(step)
+            if not _is_cosign_installer(step):
                 continue
             installers += 1
-            with_ = step.get("with")
-            if not isinstance(with_, dict):
-                bad_inputs += 1
-                continue
-            release = with_.get("cosign-release")
-            if not isinstance(release, str) or not COSIGN_RELEASE_EXPRESSION_RE.fullmatch(
-                release.strip()
-            ):
+            if not _derives_release(step):
                 bad_inputs += 1
     return installers, bad_inputs, nested
 
@@ -642,8 +646,9 @@ def check_cosign_pins(root: Path, cosign_want: str | None) -> list[str]:
     `with:` inputs cannot source build-config.env at parse time, so each
     workflow carries one top-level `COSIGN_VERSION` mirror and every
     `cosign-release:` input must be `v${{ env.COSIGN_VERSION }}`. The workflow
-    is parsed as YAML so flow mappings, quoted keys, duplicate keys and a
-    trailing comment on a literal input resolve the way GitHub reads them.
+    is parsed as YAML so flow mappings, quoted keys and a trailing comment on a
+    literal input resolve the way GitHub reads them. Duplicate top-level keys
+    are actionlint's job; this scan covers `.github/workflows/*.yml` only.
     """
     if not cosign_want:
         return ["build-config.env defines no COSIGN_VERSION"]
