@@ -375,6 +375,7 @@
       "own_paths_only": true,
       "patterns": [
         "Dockerfile",
+        "Makefile",
         ".dockerignore",
         "python/requirements-lock.txt",
         "python/requirements.txt",

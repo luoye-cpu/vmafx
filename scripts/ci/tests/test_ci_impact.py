@@ -314,8 +314,11 @@ class RoutingContract(unittest.TestCase):
                 plan = _plan_for([path])
                 self.assertTrue(plan.selectors["docker_image"])
                 self.assertTrue(plan.selectors["docker_image_inputs"])
-
-    def test_docs_only_change_is_impact_mode_with_no_c_lane(self) -> None:
+        self.assertFalse(_plan_for(["docs/usage/cli.md"]).selectors["docker_image_inputs"])
+        self.assertIn("Makefile", narrow)
+        makefile = _plan_for(["Makefile"])
+        self.assertTrue(makefile.selectors["docker_image"])
+        self.assertTrue(makefile.selectors["docker_image_inputs"])
         plan = _plan_for(["docs/usage/cli.md", "changelog.d/fixed/x.md"])
         self.assertEqual(plan.mode, "impact")
         self.assertTrue(plan.selectors["docs"])

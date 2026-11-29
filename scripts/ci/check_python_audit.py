@@ -24,6 +24,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from scripts.lib.safe_subprocess import (  # noqa: E402
+    CommandOutputLimitExceeded,
+    CommandValidationError,
+)
 from scripts.lib.safe_subprocess import run as run_command  # noqa: E402
 
 MANIFEST = REPO_ROOT / "requirements" / "locks" / "manifest.json"
@@ -121,6 +125,8 @@ def run_audit(root: Path, requirement: Path) -> dict[str, object]:
         )
     except TimeoutError as exc:
         raise AuditError(f"pip-audit timed out on {requirement}") from exc
+    except (CommandValidationError, CommandOutputLimitExceeded) as exc:
+        raise AuditError(f"pip-audit could not run on {requirement}: {exc}") from exc
     if completed.returncode not in (0, 1):
         detail = completed.stderr.strip() or completed.stdout.strip()
         raise AuditError(f"pip-audit exited {completed.returncode} on {requirement}: {detail}")

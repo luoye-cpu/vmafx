@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import shutil
 import sys
@@ -346,11 +347,16 @@ class SelfTest(unittest.TestCase):
                     }
                 return {"dependencies": [{"name": "example", "version": "1.0", "vulns": []}]}
 
-            with mock.patch.object(check_python_audit, "run_audit", side_effect=report):
+            stderr = io.StringIO()
+            with (
+                mock.patch.object(check_python_audit, "run_audit", side_effect=report),
+                mock.patch("sys.stderr", new=stderr),
+            ):
                 result = check_python_audit.main(
                     ["--root", str(root), "--ignore", str(ignore), "--fixture", str(fixture)]
                 )
             self.assertEqual(result, 1)
+            self.assertIn("exception matches no finding", stderr.getvalue())
 
     def test_a_self_test_without_the_advisory_stops_before_the_locks(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

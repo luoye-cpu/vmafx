@@ -125,7 +125,7 @@ area: gates
   `docker_image` on the full tier and narrow `docker_image_inputs`
   (`own_paths_only`) on the light tier. `docker_image_inputs` is defined and
   tested in `.github/ci-impact.json` / `tests/test_ci_impact.py`. Inputs: root
-  `Dockerfile`, `.dockerignore`, `.trivyignore.yaml`, `build-config.env`,
+  `Dockerfile`, `Makefile`, `.dockerignore`, `.trivyignore.yaml`, `build-config.env`,
   `requirements/locks/build.txt` and `package-build.txt`, Python packaging
   metadata, planted Trivy fixtures and policy, `docker-image.yml`,
   `install-cuda-toolkit.sh`, `docker-hub-mirror.sh`, `ffmpeg-shared-series.sh`,
