@@ -825,6 +825,21 @@ jobs:
         output = stdout.getvalue()
         self.assertRegex(output, re.escape(str(bad)) + r":\d+:\d+: invalid YAML")
 
+    def test_write_skips_malformed_yaml_and_continues(self) -> None:
+        module = load_checker_module()
+        bad = self.path
+        bad.write_text(
+            "name: Bad\njobs:\n  build:\n    runs-on: [ubuntu-latest\n",
+            encoding="utf-8",
+        )
+        good = self.path.parent / "good.yml"
+        good.write_text(textwrap.dedent(UNGUARDED), encoding="utf-8")
+        stdout = io.StringIO()
+        with mock.patch("sys.stdout", new=stdout):
+            self.assertEqual(module.main(["--write", str(bad), str(good)]), 1)
+        self.assertRegex(stdout.getvalue(), re.escape(str(bad)) + r":\d+:\d+: invalid YAML")
+        self.assertEqual(module.check_file(good), [])
+
     def test_twin_comparison_keeps_yaml_1_2_yes_as_a_string(self) -> None:
         text = UNGUARDED.replace(
             "          path: build/log.txt",

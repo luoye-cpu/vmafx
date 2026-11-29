@@ -469,7 +469,10 @@ def _prepare_write(path: Path) -> tuple[str, str, YAML, Any] | None:
     text = path.read_text(encoding="utf-8")
     prefix, body = _document_prefix(text)
     yaml = _yaml(round_trip=True, explicit_start=body.startswith("---"))
-    doc = yaml.load(body)
+    try:
+        doc = yaml.load(body)
+    except YAMLError:
+        return None  # check_file already reports the parse error with its location
     baseline = io.StringIO()
     yaml.dump(doc, baseline)
     if prefix + baseline.getvalue() != text:
