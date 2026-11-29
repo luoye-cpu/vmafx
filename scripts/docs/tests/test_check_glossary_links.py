@@ -263,6 +263,64 @@ def test_wrong_anchor_prefix_does_not_count(
     assert main([]) == EXIT_FAILURE
 
 
+def test_reference_forms_and_label_bounds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Full, collapsed and case-insensitive reference links count; bad line numbers do not."""
+    assert checker._reference_label("a\nb", 0) is None
+    assert checker._reference_label("a\nb", 3) is None
+    assert checker._reference_label("[NEG]: ../reference/glossary.md#neg", 1) == "NEG"
+
+    _make_tree(
+        tmp_path,
+        monkeypatch,
+        "metrics/widget.md",
+        "# Widget\n\n"
+        "[NEG]: ../reference/glossary.md#neg\n"
+        "[glossary]: ../reference/glossary.md\n\n"
+        "The [noise\nvariant][neg] is penalised. See [glossary][].\n",
+    )
+    assert main([]) == EXIT_SUCCESS
+
+
+def test_mailto_and_comment_inside_code_span(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """mailto links do not count, and a code-span <!-- does not mask the prose after it."""
+    page = _make_tree(
+        tmp_path,
+        monkeypatch,
+        "metrics/widget.md",
+        "# Widget\n\nThe [NEG](mailto:neg@example.com) variant. "
+        "See the [glossary](../reference/glossary.md).\n",
+    )
+    assert main([]) == EXIT_FAILURE
+
+    page.write_text(
+        "# Widget\n\n`<!--` The [NEG](../reference/glossary.md#neg) variant is penalised. "
+        "See the [glossary](../reference/glossary.md).\n<!-- -->\n",
+        encoding="utf-8",
+    )
+    assert main([]) == EXIT_SUCCESS
+
+
+def test_missing_glossary_or_metrics_dir_is_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A missing glossary or metric directory exits 2 instead of reporting zero pages."""
+    _make_tree(
+        tmp_path,
+        monkeypatch,
+        "metrics/widget.md",
+        "# Widget\n\nThe [NEG](../reference/glossary.md#neg) variant.\n",
+    )
+    glossary = tmp_path / "reference" / "glossary.md"
+    monkeypatch.setattr(checker, "GLOSSARY", tmp_path / "reference" / "missing.md")
+    assert main([]) == EXIT_UNREADABLE
+
+    monkeypatch.setattr(checker, "GLOSSARY", glossary)
+    monkeypatch.setattr(checker, "METRICS_DIR", tmp_path / "missing-metrics")
+    assert main([]) == EXIT_UNREADABLE
+
+
 def test_invalid_utf8_page_is_unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A page that is not valid UTF-8 exits 2 instead of raising."""
     page = _make_tree(

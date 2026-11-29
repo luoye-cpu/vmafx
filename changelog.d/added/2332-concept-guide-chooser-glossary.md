@@ -16,4 +16,6 @@
   `make docs-fragments-check`) fails when a known term has no glossary
   entry, when a metric page uses a term without linking its entry, and when
   a metric page does not link the glossary; all 28 metric pages now carry
-  the link.
+  the link. It masks fenced blocks, inline code and HTML comments before
+  parsing, accepts full and reference-style links, and exits 2 on unreadable
+  input.

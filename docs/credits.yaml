@@ -144,7 +144,7 @@ entries:
   - scripts/docs/tests/test_check_glossary_links.py
   evidence:
   - scripts/docs/check_glossary_links.py
-  note: luoye-cpu wrote the docs check that holds the metric pages to the glossary, in the concept-guide work for #2332.
+  note: "luoye-cpu wrote the docs check that holds the metric pages to the glossary, in the concept-guide work for #2332."
 - id: libsvm
   name: libsvm
   url: https://github.com/cjlin1/libsvm
