@@ -51,6 +51,7 @@ int main(void) {
 #endif
 """
 
+
 def _profile_flags() -> list[str]:
     """The release profile's flags, read from core/native/release-hardening.ini.
 
@@ -65,11 +66,21 @@ def _profile_flags() -> list[str]:
     return [*ast.literal_eval(section["c_args"]), *ast.literal_eval(section["c_link_args"])]
 
 
-# The profile carries fortify, stack protector and full RELRO (read above, so
-# a profile change fails a test instead of leaving the fixture behind it);
-# the compiled fixture adds the optimization level fortify needs and the PIE
-# flags the meson executable target sets for the real `vmaf` build itself.
-HARDEN_FLAGS = ["-O2", *_profile_flags(), "-fPIE", "-pie"]
+# The profile carries fortify, stack protector and full RELRO (read above).
+# The compiled fixture first switches those properties off, because the host
+# compiler may enable some of them by default (a GCC built with
+# --enable-default-ssp adds the stack protector on its own); the profile flags
+# then turn them back on, so dropping one from the profile fails
+# test_compiled_hardened_fixture_is_accepted. The fixture also adds the
+# optimization level fortify needs and the PIE flags the meson executable
+# target sets for the real `vmaf` build itself.
+DEFAULTS_OFF = [
+    "-U_FORTIFY_SOURCE",
+    "-fno-stack-protector",
+    "-Wl,-z,norelro",
+    "-Wl,-z,lazy",
+]
+HARDEN_FLAGS = ["-O2", *DEFAULTS_OFF, *_profile_flags(), "-fPIE", "-pie"]
 
 
 def _fake_readelf(
@@ -361,8 +372,12 @@ def test_compiled_unhardened_library_is_rejected(
     # must come from the first check the library actually lacks: full RELRO
     # (issue 2748 review). Without it the file was refused earlier and the
     # RELRO/stack-protector/fortify path was never exercised.
+    # DEFAULTS_OFF also drops the linker's default RELRO, so the first refusal
+    # is the same on every host.
     binary = _compile(
-        tmp_path, "libplain.so", ["-O2", "-fPIC", "-shared", "-Wl,-soname,libplain.so.1"]
+        tmp_path,
+        "libplain.so",
+        ["-O2", "-fPIC", "-shared", "-Wl,-soname,libplain.so.1", *DEFAULTS_OFF],
     )
     assert check_release_hardening.main([str(binary)]) == 1
     assert "no PT_GNU_RELRO segment" in capsys.readouterr().err
