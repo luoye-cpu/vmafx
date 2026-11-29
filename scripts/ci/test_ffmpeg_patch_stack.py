@@ -1325,7 +1325,7 @@ class SharedSeriesReplay(RealReplay):
         makes `sha256sum` print the escaped `\\<digest>` form; `sha256_of`'s
         strip keeps the comparison equal (issue #3675 review, HISS-15).
         """
-        cache_home = self.root / "cache" + chr(92) + "home"
+        cache_home = self.root / ("cache" + chr(92) + "home")
         with patch.dict(os.environ, {"XDG_CACHE_HOME": str(cache_home)}):
             result = STACK.maintain(self.repo, self.output, True, False)
         self.assertEqual(result["shared_patch_count"], 1)
