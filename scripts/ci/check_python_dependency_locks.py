@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, NamedTuple, cast
@@ -510,8 +511,10 @@ _DEPENDENCY_KEY = re.compile(r"(?m)^(?P<indent>[ \t]*)additional_dependencies[ \
 _INLINE_DEPENDENCY_KEY = re.compile(r"additional_dependencies[ \t]*:[ \t]*")
 _DEPENDENCY_NAME = re.compile(r"([A-Za-z0-9_.-]+)((?:\[[^\]]*\])?)(.*)")
 _DEPENDENCY_OPERATOR = re.compile(r"(===|==|>=|<=|~=|!=|<|>)")
-_HOOK_ID = re.compile(r"(?m)^[ \t]*-[ \t]+id:[ \t]+([^\s#]+)")
+_HOOK_ID = re.compile(r"(?m)^[ \t]*(?:-[ \t]+)?id[ \t]*:[ \t]*([^\n#]*)")
+_HOOK_ITEM = re.compile(r"(?m)^(?P<indent>[ \t]*)-[ \t]")
 _FLOW_HOOK_ID = re.compile(r"(?:^|[{,])[ \t]*id[ \t]*:[ \t]*([^\s,}]+)")
+_FLOW_MAPPING_START = re.compile(r"\{\s*[A-Za-z_][A-Za-z0-9_-]*\s*:")
 
 
 def _strip_dependency_comment(text: str, start: int, end: int) -> int:
@@ -529,6 +532,21 @@ def _strip_dependency_comment(text: str, start: int, end: int) -> int:
                 end -= 1
             return end
     return end
+
+
+def _commented_between(text: str, start: int, end: int) -> bool:
+    """True when an unquoted ``#`` comment starts between start and end."""
+    quote = ""
+    for index in range(start, end):
+        char = text[index]
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+        elif char == "#" and (index == start or text[index - 1] in " \t"):
+            return True
+    return False
 
 
 def _trim_dependency_span(text: str, start: int, end: int) -> tuple[int, int]:
@@ -640,30 +658,53 @@ def _block_dependency_items(
         line_start = line_end + 1
 
 
+def _unquote_scalar(value: str) -> str:
+    """Strip spaces, quotes and a trailing comment from one YAML scalar."""
+    value = value.strip()
+    if "#" in value:
+        value = value.split("#", 1)[0].strip()
+    quote = value[:1]
+    if quote in ("'", '"') and value[-1:] == quote:
+        return value[1:-1]
+    return value
+
+
+def _flow_brace_at(text: str, position: int) -> int:
+    """The opening brace of an unclosed flow mapping around position, or -1."""
+    brace = text.rfind("{", 0, position)
+    if brace < 0 or "}" in text[brace:position]:
+        return -1
+    line_start = text.rfind("\n", 0, brace) + 1
+    if _commented_between(text, line_start, brace):
+        return -1
+    return brace if _FLOW_MAPPING_START.match(text, brace) else -1
+
+
 def _nearest_hook_id(text: str, position: int) -> str:
-    """The id of the hook block that carries the position, if any."""
+    """The id of the block hook that encloses the position, if any."""
     last: re.Match[str] | None = None
     for match in _HOOK_ID.finditer(text, 0, position):
         last = match
-    return last.group(1) if last is not None else ""
+    if last is None:
+        return ""
+    id_indent = len(last.group(0)) - len(last.group(0).lstrip(" "))
+    for item in _HOOK_ITEM.finditer(text, last.end(), position):
+        if len(item.group("indent")) <= id_indent:
+            return ""  # a new hook item starts before the position
+    return _unquote_scalar(last.group(1))
 
 
 def _hook_id_at(text: str, position: int) -> str:
     """The id of the block or flow-mapping hook that carries the position."""
-    brace = text.rfind("{", 0, position)
-    if brace >= 0 and "}" not in text[brace:position]:
+    brace = _flow_brace_at(text, position)
+    if brace >= 0:
         inline = _FLOW_HOOK_ID.search(text, brace, position)
-        return inline.group(1) if inline is not None else ""
+        return _unquote_scalar(inline.group(1)) if inline is not None else ""
     return _nearest_hook_id(text, position)
 
 
-def hook_dependency_entries(config_text: str) -> list[HookDependency]:
-    """Read every additional_dependencies value, flow or block, comments ignored.
-
-    A key may sit at the start of a line (flow list or block list) or inside
-    a flow mapping (``- {id: ..., additional_dependencies: [pkg==x]}``); each
-    entry carries the id of the hook it belongs to.
-    """
+def _dependency_keys(config_text: str) -> list[tuple[int, int, bool]]:
+    """Every ``additional_dependencies`` key: end offset, indent, line-start flag."""
     keys: list[tuple[int, int, bool]] = []
     seen_line_starts: set[int] = set()
     for match in _DEPENDENCY_KEY.finditer(config_text):
@@ -673,9 +714,21 @@ def hook_dependency_entries(config_text: str) -> list[HookDependency]:
         line_start = config_text.rfind("\n", 0, match.start()) + 1
         if line_start in seen_line_starts:
             continue  # already counted as the line-start key
+        if _commented_between(config_text, line_start, match.start()):
+            continue  # a commented-out hook is not a live hook
         keys.append((match.end(), -1, False))
+    return keys
+
+
+def hook_dependency_entries(config_text: str) -> list[HookDependency]:
+    """Read every additional_dependencies value, flow or block, comments ignored.
+
+    A key may sit at the start of a line (flow list or block list) or inside
+    a flow mapping (``- {id: ..., additional_dependencies: [pkg==x]}``); each
+    entry carries the id of the hook it belongs to.
+    """
     entries: list[HookDependency] = []
-    for key_start, key_indent, is_block_key in keys:
+    for key_start, key_indent, is_block_key in _dependency_keys(config_text):
         value_start = key_start
         while value_start < len(config_text) and config_text[value_start] in " \t":
             value_start += 1
@@ -696,36 +749,34 @@ def hook_dependency_entries(config_text: str) -> list[HookDependency]:
     return entries
 
 
+def _hooks_of(mapping: object) -> Iterator[dict[object, object]]:
+    """Yield the hook mappings of one ``hooks:`` list, if any."""
+    if not isinstance(mapping, dict):
+        return
+    hooks = mapping.get("hooks")
+    if not isinstance(hooks, list):
+        return
+    for hook in hooks:
+        if isinstance(hook, dict):
+            yield hook
+
+
 def _yaml_hook_dicts(doc: object) -> Iterator[dict[object, object]]:
     """Yield hook mappings from either a top-level or repo-nested config."""
-    if not isinstance(doc, dict):
-        return
-    top = doc.get("hooks")
-    if isinstance(top, list):
-        for hook in top:
-            if isinstance(hook, dict):
-                yield hook
-    repos = doc.get("repos")
-    if not isinstance(repos, list):
-        return
-    for repo in repos:
-        if not isinstance(repo, dict):
-            continue
-        hooks = repo.get("hooks")
-        if isinstance(hooks, list):
-            for hook in hooks:
-                if isinstance(hook, dict):
-                    yield hook
+    yield from _hooks_of(doc)
+    repos = doc.get("repos") if isinstance(doc, dict) else None
+    if isinstance(repos, list):
+        for repo in repos:
+            yield from _hooks_of(repo)
 
 
-def _yaml_lock_tied_pins(doc: object, lock_pins: dict[str, str]) -> set[tuple[str, str, str, str]]:
-    """The lock-tied dependencies a safe_load carries, with hook ids."""
-    pins: set[tuple[str, str, str, str]] = set()
+def _yaml_lock_tied_pins(doc: object, lock_pins: dict[str, str]) -> Counter[tuple[str, str, str]]:
+    """The lock-tied dependencies a safe_load carries, as a multiset."""
+    pins: Counter[tuple[str, str, str]] = Counter()
     for hook in _yaml_hook_dicts(doc):
         dependencies = hook.get("additional_dependencies")
         if not isinstance(dependencies, list):
             continue
-        hook_id = str(hook.get("id", ""))
         for dependency in dependencies:
             if not isinstance(dependency, str):
                 continue
@@ -734,28 +785,24 @@ def _yaml_lock_tied_pins(doc: object, lock_pins: dict[str, str]) -> set[tuple[st
                 continue
             key = _package_key(parsed.name)
             if key in lock_pins:
-                pins.add((hook_id, key, parsed.operator, parsed.version))
+                pins[(key, parsed.operator, parsed.version)] += 1
     return pins
 
 
 def _assert_scanned_pins_match_yaml(config_text: str, lock_pins: dict[str, str]) -> None:
     """Refuse when the text reader misses a pin that safe_load can see."""
+    if yaml is None:
+        raise ContractError(f"{PRE_COMMIT_CONFIG}: PyYAML is required to cross-check hook pins")
     try:
         doc = yaml.safe_load(config_text)
     except yaml.YAMLError as error:
         raise ContractError(f"{PRE_COMMIT_CONFIG}: invalid YAML: {error}") from error
-    scanned = {
-        (
-            dependency.hook_id,
-            _package_key(dependency.name),
-            dependency.operator,
-            dependency.version,
-        )
+    scanned: Counter[tuple[str, str, str]] = Counter(
+        (_package_key(dependency.name), dependency.operator, dependency.version)
         for dependency in hook_dependency_entries(config_text)
         if _package_key(dependency.name) in lock_pins
-    }
-    parsed = _yaml_lock_tied_pins(doc, lock_pins)
-    if scanned != parsed:
+    )
+    if scanned != _yaml_lock_tied_pins(doc, lock_pins):
         raise ContractError(
             f"{PRE_COMMIT_CONFIG}: scanned additional_dependencies do not match YAML"
         )

@@ -784,14 +784,69 @@ class PrecommitHookPinProofTest(unittest.TestCase):
             )
         )
 
-    def test_landed_exemption_refuses_a_planted_non_pin_edit(self) -> None:
-        """Landed mode proves the config even when the path is granted."""
-        sha = self.seed_then_refresh(self.config + "\n# drift\n", self.lock)
-        self.assertFalse(
+    def landed_fetch(self, sha: str, bot_files: tuple[str, ...]) -> Callable[[str], object]:
+        """A forge stub with one merged PR that carries one release-bot commit."""
+        bot = "b" * 40
+        pull = {"number": 3501, "merge_commit_sha": sha, "merged_at": "2026-11-18T12:00:00Z"}
+        row = {"sha": bot, "commit": {"author": {"name": RELEASE_BOT[0], "email": RELEASE_BOT[1]}}}
+        files = {"files": [{"filename": path, "status": "modified"} for path in bot_files]}
+
+        def fetch(path: str) -> object:
+            if path.startswith(f"/commits/{sha}/pulls"):
+                return [pull]
+            if path.startswith("/pulls/3501/commits"):
+                return [row]
+            if path.startswith(f"/commits/{bot}"):
+                return files
+            raise AssertionError(f"unexpected forge request {path}")
+
+        return fetch
+
+    def test_landed_exemption_accepts_a_pin_only_refresh(self) -> None:
+        """Landed mode passes a proved pin-only config diff with a clean forge read."""
+        sha = self.seed_then_refresh(self.config, self.lock)
+        self.assertTrue(
             self.mod.python_lock_landed_exemption(
-                sha, [self.config_path], self.exc_root, mock.Mock()
+                sha,
+                [self.config_path],
+                self.exc_root,
+                self.landed_fetch(sha, (self.lock_path,)),
             )
         )
+
+    def test_landed_exemption_refuses_a_planted_non_pin_edit(self) -> None:
+        """Landed mode refuses the drift on the config proof, before the forge read."""
+        sha = self.seed_then_refresh(self.config + "\n# drift\n", self.lock)
+        stderr = StringIO()
+        with redirect_stderr(stderr):
+            self.assertFalse(
+                self.mod.python_lock_landed_exemption(
+                    sha,
+                    [self.config_path],
+                    self.exc_root,
+                    self.landed_fetch(sha, (self.lock_path,)),
+                )
+            )
+        self.assertIn("pre-commit config proof failed", stderr.getvalue())
+        self.assertNotIn("unexpected forge request", stderr.getvalue())
+
+    def test_opener_commit_refuses_when_pyyaml_is_missing(self) -> None:
+        """A missing PyYAML refuses the PR-mode exemption instead of crashing."""
+        sha = self.seed_then_refresh(self.config, self.lock, ident=RELEASE_BOT)
+        stderr = StringIO()
+        with mock.patch.object(lock_checker, "yaml", None):
+            with redirect_stderr(stderr):
+                self.assertFalse(
+                    self.mod.is_exempt_opener_commit(
+                        sha,
+                        *RELEASE_BOT,
+                        fx.BOT_LOGIN,
+                        "Bot",
+                        root=self.exc_root,
+                        subject=SUBJECT,
+                    )
+                )
+        self.assertIn("PyYAML is required", stderr.getvalue())
 
 
 if __name__ == "__main__":

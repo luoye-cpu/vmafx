@@ -18,6 +18,7 @@ import re
 import sys
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 from unittest import mock
 
@@ -173,6 +174,90 @@ class ToolingHookPinTest(unittest.TestCase):
         entries = locks.hook_dependency_entries(text)
         self.assertEqual([entry.hook_id for entry in entries], ["flow-probe", "block-probe"])
 
+    def test_hook_id_after_the_name_key_is_read(self) -> None:
+        """An id that is not the first key still names its own hook."""
+        text = (
+            "repos:\n"
+            "  - repo: local\n"
+            "    hooks:\n"
+            "      - name: semgrep\n"
+            "        id: semgrep\n"
+            "        entry: semgrep\n"
+            "        language: python\n"
+            "        additional_dependencies: [pytest==9.2.0]\n"
+        )
+        updated, changes = locks.sync_tooling_hook_pins(
+            text, self.lock_with("pytest", "9.2.0", "9.2.1")
+        )
+        self.assertEqual(len(changes), 1)
+        self.assertIn("pytest==9.2.1", updated)
+        self.assertEqual(
+            [entry.hook_id for entry in locks.hook_dependency_entries(text)], ["semgrep"]
+        )
+
+    def test_quoted_hook_id_is_unquoted(self) -> None:
+        """A quoted id compares equal to the unquoted safe_load value."""
+        text = hook_config("[pytest==9.2.0]").replace("- id: probe", '- id: "probe"')
+        updated, changes = locks.sync_tooling_hook_pins(
+            text, self.lock_with("pytest", "9.2.0", "9.2.1")
+        )
+        self.assertEqual(len(changes), 1)
+        self.assertIn("pytest==9.2.1", updated)
+        self.assertEqual(
+            [entry.hook_id for entry in locks.hook_dependency_entries(text)], ["probe"]
+        )
+
+    def test_brace_inside_a_string_is_not_a_flow_mapping(self) -> None:
+        """An unclosed brace in an earlier argument does not blank the hook id."""
+        text = (
+            "repos:\n"
+            "  - repo: local\n"
+            "    hooks:\n"
+            "      - id: fmt-probe\n"
+            "        name: fmt\n"
+            "        entry: fmt\n"
+            "        language: python\n"
+            "        args: ['--fmt={']\n"
+            "        additional_dependencies:\n"
+            "          - pytest==9.2.0\n"
+        )
+        updated, changes = locks.sync_tooling_hook_pins(
+            text, self.lock_with("pytest", "9.2.0", "9.2.1")
+        )
+        self.assertEqual(len(changes), 1)
+        self.assertIn("          - pytest==9.2.1\n", updated)
+        self.assertEqual(
+            [entry.hook_id for entry in locks.hook_dependency_entries(text)], ["fmt-probe"]
+        )
+
+    def test_commented_out_hook_pin_is_left_alone(self) -> None:
+        """A commented-out hook keeps its old pin and is not counted."""
+        text = (
+            "repos:\n"
+            "  - repo: local\n"
+            "    hooks:\n"
+            "      - id: live\n"
+            "        name: live\n"
+            "        entry: live\n"
+            "        language: python\n"
+            "        additional_dependencies: [pyyaml==6.0.1]\n"
+            "      # - id: old\n"
+            "      #   additional_dependencies: [pyyaml==6.0.1]\n"
+        )
+        updated, changes = locks.sync_tooling_hook_pins(
+            text, self.lock_with("pyyaml", "6.0.1", "6.0.3")
+        )
+        self.assertEqual(len(changes), 1)
+        self.assertIn("additional_dependencies: [pyyaml==6.0.3]", updated)
+        self.assertIn("#   additional_dependencies: [pyyaml==6.0.1]", updated)
+
+    def test_missing_pyyaml_is_refused(self) -> None:
+        """Without PyYAML the cross-check refuses instead of crashing."""
+        text = hook_config("[pytest==9.2.0]")
+        with mock.patch.object(locks, "yaml", None):
+            with self.assertRaisesRegex(locks.ContractError, "PyYAML is required"):
+                locks.sync_tooling_hook_pins(text, self.lock_with("pytest", "9.2.0", "9.2.1"))
+
     def test_yaml_scanner_mismatch_is_refused(self) -> None:
         """A text reader that misses a safe_load pin fails closed."""
         text = hook_config("[pytest==9.2.0]")
@@ -180,7 +265,7 @@ class ToolingHookPinTest(unittest.TestCase):
         with mock.patch.object(
             locks,
             "_yaml_lock_tied_pins",
-            return_value={("probe", "pytest", "==", "9.2.1")},
+            return_value=Counter({("pytest", "==", "9.2.1"): 2}),
         ):
             with self.assertRaisesRegex(
                 locks.ContractError, "scanned additional_dependencies do not match YAML"

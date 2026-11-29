@@ -380,7 +380,7 @@ def is_exempt_opener_commit(
     if not paths:
         return False
     precommit = check_python_dependency_locks.PRE_COMMIT_CONFIG.as_posix()
-    if precommit in paths and not precommit_hook_pins_only(sha):
+    if precommit in paths and not _precommit_proof_holds(sha):
         return False
     if not lint_exceptions.still_read(BOT_OPENER_EXCEPTION_RULE, paths, root):
         return True
@@ -711,6 +711,26 @@ def precommit_hook_pins_only(sha: str) -> bool:
     return not changes and updated == after
 
 
+def _precommit_proof_holds(sha: str) -> bool:
+    """Prove the config diff is pin-only, printing why when it is refused."""
+    try:
+        if precommit_hook_pins_only(sha):
+            return True
+    except (
+        check_python_dependency_locks.ContractError,
+        ci_tier.TierError,
+        OSError,
+        ValueError,
+    ) as error:
+        print(f"dco: {sha[:10]} pre-commit config proof failed: {error}", file=sys.stderr)
+        return False
+    print(
+        f"dco: {sha[:10]} pre-commit config proof failed: the config diff is not pin-only",
+        file=sys.stderr,
+    )
+    return False
+
+
 def _manifest_grant_holds(sha: str, ungranted: set[str]) -> bool:
     """The manifest path, when ungranted, must be a uv-version-only diff."""
     manifest = check_python_dependency_locks.MANIFEST_PATH.as_posix()
@@ -727,12 +747,10 @@ def _precommit_grant_holds(sha: str, paths: list[str], ungranted: set[str]) -> b
     precommit = check_python_dependency_locks.PRE_COMMIT_CONFIG.as_posix()
     if precommit not in paths:
         return True
-    if not precommit_hook_pins_only(sha):
+    if not _precommit_proof_holds(sha):
         return False
-    if precommit in ungranted:
-        return False
-    ungranted.discard(precommit)
-    return True
+    # The config must always carry its own grant; the proof never widens it.
+    return precommit not in ungranted
 
 
 def python_lock_landed_exemption(
