@@ -25,18 +25,11 @@ from bisect import bisect_right
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-try:
+if TYPE_CHECKING:
     from markdown_it import MarkdownIt
     from markdown_it.token import Token
-except ImportError:
-    # Token is needed only for the mark_block annotation and MarkdownIt only
-    # for the _markdown() return annotation; both are never evaluated at
-    # runtime under `from __future__ import annotations`. The parser itself
-    # is loaded lazily by _markdown(), which names the missing package
-    # instead of tracebacking (issue #3684 review).
-    MarkdownIt = None  # type: ignore[assignment,misc]
-    Token = None  # type: ignore[assignment,misc]
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 safe_subprocess = importlib.import_module("scripts.lib.safe_subprocess")
@@ -60,7 +53,6 @@ UPDATE = re.compile(r"^Status update \d{4}-\d{2}-\d{2}(?:\b|$)")
 QUOTE = re.compile(r" {0,3}>[ ]?")
 SUCCESSOR = re.compile(r"> Superseded by \[ADR-([0-9]{4})\]\((\1-[a-z0-9]+(?:-[a-z0-9]+)*\.md)\)")
 DEPRECATION = re.compile(r"> Deprecated: [^.!?\s][^.!?]*[.!?]")
-LIST_MARKER = re.compile(r"^ {0,3}(?:[-*+]|\d+[.)])\s")
 DIRECTIVE = re.compile(
     r"^<!--\s*markdownlint-"
     r"(?:disable|enable|disable-line|disable-next-line|capture|restore)\b[^>]*-->\s*$"
@@ -135,7 +127,6 @@ class Line:
     references: bool = False
     definition: bool = False
     literal: list[tuple[int, int]] = field(default_factory=list)
-    html_first: bool = False
 
     @property
     def update(self) -> bool:
@@ -143,7 +134,10 @@ class Line:
 
     @property
     def ignored(self) -> bool:
-        return self.kind == "prose" and (
+        # markdown-it reports a standalone `<!-- ... -->` line as an html_block,
+        # so the whole-line directive has to count as ignorable there too: the
+        # comment does not render, in or out of <pre> (issue #3684 review).
+        return self.kind in {"prose", "html_block"} and (
             not self.text.strip(" \t") or DIRECTIVE.fullmatch(self.text) is not None
         )
 
@@ -191,41 +185,29 @@ def mark_block(
         for line in lines[start:stop]:
             mark_heading(line, level, title)
     elif block_type in {"fence", "code_block", "html_block"}:
-        if block_type == "html_block":
-            # Only the first line of the block may carry an ignorable
-            # directive: a comment inside a multi-line <pre> ... </pre> block
-            # is rendered content, not a directive (issue #3684 review).
-            lines[start].html_first = True
         for line in lines[start:stop]:
             if line.kind == "prose":
                 line.kind = block_type
 
 
 def mark_references(lines: list[Line], env: dict[str, object]) -> None:
-    """Copy CommonMark's reference-definition maps onto their source lines.
+    """Copy CommonMark's reference maps onto their source lines from both lists.
 
     A label defined twice lives in ``duplicate_refs`` rather than
-    ``references`` in markdown-it-py 4.2.0, so those lines are marked from
-    their own text too (issue #3684 review).
+    ``references`` in markdown-it-py 4.2.0, and each entry there carries its
+    own ``"map"`` just like ``references`` does (issue #3684 review).
     """
     references = env.get("references")
-    if not isinstance(references, dict):
-        return
-    for value in references.values():
-        if not isinstance(value, dict):
-            continue
-        span = value.get("map")
+    duplicate = env.get("duplicate_refs")
+    entries = list(references.values()) if isinstance(references, dict) else []
+    entries += duplicate if isinstance(duplicate, list) else []
+    for value in entries:
+        span = value.get("map") if isinstance(value, dict) else None
         if not isinstance(span, list) or len(span) != MAP_ENDS:
             continue
         start, stop = int(span[0]), min(int(span[1]), len(lines))
         for line in lines[start:stop]:
             line.definition = True
-    duplicate = env.get("duplicate_refs")
-    if isinstance(duplicate, (set, list, tuple)):
-        for line in lines:
-            match = DEFINITION.match(line.text)
-            if match is not None and match.group(1) in duplicate:
-                line.definition = True
 
 
 def classify(text: str) -> list[Line]:
@@ -249,9 +231,6 @@ def classify(text: str) -> list[Line]:
             list_depth = max(0, list_depth - 1)
         mark_block(lines, tokens, index, token, list_depth=list_depth)
     mark_references(lines, env)
-    for line in lines:
-        if line.kind == "html_block" and line.html_first and DIRECTIVE.fullmatch(line.text):
-            line.kind = "prose"
     annotate(lines)
     return lines
 
@@ -506,10 +485,10 @@ def updates(lines: list[Line]) -> bool:
 
 
 def reference(line: Line) -> bool:
-    # A line inside a list item is content, not a reference entry: a
-    # `- ### Status update ...` line appended inside the References section
-    # must not count as one (issue #3684 review).
-    return line.references and not line.level and not LIST_MARKER.match(line.text)
+    # Every line of the References section is an entry, including a list item:
+    # 1,452 of the 1,456 frozen ADRs write their references as `- [Title](t.md)`
+    # (issue #3684 review).
+    return line.references and not line.level
 
 
 def retained_prefix(old: list[Line], new: list[Line], update: int) -> bool:
@@ -542,8 +521,10 @@ def permitted(old: list[Line], new: list[Line], a: int, b: int, c: int, d: int) 
     if ref_edit and all(reference(line) for line in after):
         # A reference definition may be replaced by another definition, but
         # never flip into visible prose: a hidden title becoming visible text
-        # must be refused (issue #3684 review).
-        if any(line.definition for line in before) or any(line.definition for line in after):
+        # must be refused (issue #3684 review). A pure append adds one entry
+        # beside the existing ones and must stay allowed, so the flags are
+        # compared only when the edit replaces lines.
+        if before and any(line.definition for line in before + after):
             return definition_flags(before) == definition_flags(after)
         return True
     if (before and not ref_edit) or any(not line.ignored for line in old[b:]):
