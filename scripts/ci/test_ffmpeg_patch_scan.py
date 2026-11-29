@@ -9,11 +9,13 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stderr
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import patch
 
 from scripts.ci import ffmpeg_patch_candidates as candidates
@@ -197,7 +199,9 @@ set -euo pipefail
                 f"FFMPEG_COMMIT={'b' * 40}\n"
             )
 
-        replay = SimpleNamespace(checkout=checkout, shared_command=shared_command)
+        replay = cast(
+            stack.Replay, SimpleNamespace(checkout=checkout, shared_command=shared_command)
+        )
         with (
             patch.object(candidates, "release_tags", return_value=["v0.2.0"]),
             self.assertRaisesRegex(ValueError, "inspected shared-series tag differs"),
@@ -212,9 +216,11 @@ set -euo pipefail
             with self.subTest(value=value):
                 config.write_text(
                     "\n".join(
-                        f'FFMPEG_FIX_SERIES_SHA256="{value}"'
-                        if line.startswith("FFMPEG_FIX_SERIES_SHA256=")
-                        else line
+                        (
+                            f'FFMPEG_FIX_SERIES_SHA256="{value}"'
+                            if line.startswith("FFMPEG_FIX_SERIES_SHA256=")
+                            else line
+                        )
                         for line in original.splitlines()
                     )
                     + "\n"
@@ -222,7 +228,9 @@ set -euo pipefail
                 with self.assertRaisesRegex(ValueError, "invalid shared-series SHA256 pin"):
                     candidates.pin_values(self.fixture.repo)
         config.write_text(original)
-        self.assertEqual(candidates.pin_values(self.fixture.repo)["FFMPEG_FIX_SERIES_SHA256"], current)
+        self.assertEqual(
+            candidates.pin_values(self.fixture.repo)["FFMPEG_FIX_SERIES_SHA256"], current
+        )
 
     def release_tags_with(self, releases: list[dict[str, object]] | int) -> list[str]:
         script = self.bin / "gh"
@@ -231,7 +239,10 @@ set -euo pipefail
         if os.name == "nt":
             (self.bin / "gh.bat").write_text('@type "%FIXTURE_RELEASES%"\r\n')
         payload = (
-            [{"tag_name": f"v0.1.{index}", "draft": False, "prerelease": False} for index in range(releases)]
+            [
+                {"tag_name": f"v0.1.{index}", "draft": False, "prerelease": False}
+                for index in range(releases)
+            ]
             if isinstance(releases, int)
             else releases
         )
@@ -255,9 +266,7 @@ set -euo pipefail
         )
         self.assertEqual(tags, ["v0.1.0"])
         with self.assertRaisesRegex(ValueError, "invalid shared-series release metadata"):
-            self.release_tags_with(
-                [{"tag_name": "v0.1.0", "draft": "no", "prerelease": False}]
-            )
+            self.release_tags_with([{"tag_name": "v0.1.0", "draft": "no", "prerelease": False}])
 
     def test_verified_wrong_tag_and_commit_are_explicit_noop(self) -> None:
         target = self.new_base()
@@ -275,7 +284,7 @@ set -euo pipefail
         (self.fixture.output / "proposed-refresh.patch").write_bytes(b"stale proposal")
         before = self.fixture.contents()
         with (
-            patch.object(stack.tempfile, "TemporaryDirectory", fixtures.FailingCheckoutCleanup),
+            patch.object(tempfile, "TemporaryDirectory", fixtures.FailingCheckoutCleanup),
             self.assertRaises(OSError),
         ):
             self.scan([])
