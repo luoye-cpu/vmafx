@@ -154,8 +154,10 @@ class CheckerDefault(unittest.TestCase):
 
     def test_workflow_checker_entrypoint_retains_suite_registry_validation(self) -> None:
         self.prepare_repo()
-        good = [{"name": "pkg", "install": {"locks": ["lock.txt"]}}]
-        drifted = [{"name": "pkg", "install": {"python": "3.14.10", "locks": ["x"]}}]
+        good: list[dict[str, object]] = [{"name": "pkg", "install": {"locks": ["lock.txt"]}}]
+        drifted: list[dict[str, object]] = [
+            {"name": "pkg", "install": {"python": "3.14.10", "locks": ["x"]}}
+        ]
         for suites, status in ((good, 0), (drifted, 1)):
             with self.subTest(status=status):
                 self.write(suites)
