@@ -16,6 +16,7 @@ Bash quoted string or heredoc is accepted with the arguments it shows.
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import shutil
@@ -322,6 +323,8 @@ def _github_yaml_files(
     scandir: object = os.scandir,
 ) -> tuple[set[Path], list[str]] | None:
     """Walk .github bounded by entry count, returning files and symlink findings."""
+    if github.is_symlink():
+        return set(), [f"{github}: .github is a symlink, which is not supported"]
     files: set[Path] = set()
     findings: list[str] = []
     directories = [github]
@@ -331,6 +334,9 @@ def _github_yaml_files(
         try:
             scan = scandir(directory)  # type: ignore[operator]
         except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as error:
+            findings.append(f"{directory}: cannot scan directory: {error.strerror}")
             continue
         try:
             for entry in scan:
@@ -674,6 +680,40 @@ class AptInstallRecommendsTest(unittest.TestCase):
         self.assertIsNone(_github_yaml_files(root / ".github", scandir=lambda _: FakeScan()))
         self.assertEqual(pulls, MAX_GITHUB_ENTRIES + 1)
 
+    def test_unreadable_directory_is_reported(self) -> None:
+        github = self.root / ".github"
+        locked = github / "actions" / "locked"
+        locked.mkdir(parents=True)
+        real_scandir = os.scandir
+
+        def scandir(path: object) -> object:
+            if Path(path) == locked:
+                raise PermissionError(errno.EACCES, "Permission denied")
+            return real_scandir(path)
+
+        files, findings = _github_yaml_files(github, scandir=scandir)
+        self.assertEqual(files, set())
+        self.assertEqual(findings, [f"{locked}: cannot scan directory: Permission denied"])
+
+    def test_symlinked_github_is_refused(self) -> None:
+        if not hasattr(os, "symlink"):
+            self.skipTest("os.symlink unavailable")
+        elsewhere = self.root / "elsewhere"
+        (elsewhere / "workflows").mkdir(parents=True)
+        (elsewhere / "workflows" / "w.yml").write_text(
+            "steps:\n  - run: echo ok\n", encoding="utf-8"
+        )
+        github = self.root / ".github"
+        shutil.rmtree(github)
+        try:
+            github.symlink_to(elsewhere, target_is_directory=True)
+        except OSError as error:
+            self.skipTest(f"symlink creation failed: {error}")
+        self.assertEqual(
+            check_yaml_files(self.root),
+            [f"{github}: .github is a symlink, which is not supported"],
+        )
+
     def test_yaml_file_cap(self) -> None:
         workflows = self.root / ".github/workflows"
         workflows.mkdir()
@@ -772,13 +812,23 @@ class AptInstallRecommendsTest(unittest.TestCase):
         target.write_text(f"- run: |\n    {self.call}\n", encoding="utf-8")
         workflow = self.root / ".github/workflows/linked.yml"
         workflow.parent.mkdir(parents=True)
-        workflow.symlink_to(target)
         action = self.root / ".github/actions/linked/action.yml"
         action.parent.mkdir(parents=True)
-        action.symlink_to(target)
+        try:
+            workflow.symlink_to(target)
+            action.symlink_to(target)
+        except OSError as error:
+            self.skipTest(f"symlink creation failed: {error}")
         findings = check_yaml_files(self.root)
-        self.assertIn(f"{workflow}: symlink under .github is not supported", findings)
-        self.assertIn(f"{action}: symlink under .github is not supported", findings)
+        self.assertEqual(
+            sorted(findings),
+            sorted(
+                [
+                    f"{workflow}: symlink under .github is not supported",
+                    f"{action}: symlink under .github is not supported",
+                ]
+            ),
+        )
 
     def test_invalid_utf8_in_workflow(self) -> None:
         path = self.root / ".github/workflows/bad.yml"
