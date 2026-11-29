@@ -70,12 +70,16 @@ default-model score are never comparable ([NEG](glossary.md#neg)).
 
 The classic models are trained on SDR content; PQ/HLG luma breaks their
 assumptions, and blind metrics (BRISQUE, NIQE) are SDR-luma-trained
-explicitly. Score HDR with the adapters — the `pu21` extractor's
-`pu21_psnr` / `pu21_ssim` for perceptual PSNR/SSIM, and `delta_e_itp` for
-colour difference — and state the transfer and matrix instead of trusting
-defaults ([HDR](glossary.md#hdr), [ΔE-ITP options](../metrics/delta_e_itp.md)).
-Both adapters accept PQ input only: convert HLG to PQ first, because HLG left
-on the default PQ path is decoded as PQ and the score is invalid.
+explicitly. Score HDR with the shipped `hdr_vmaf_v1.1.8*` models — the CLI
+selects them when both inputs are flagged PQ — or with the adapters: the `pu21`
+extractor's `pu21_psnr` / `pu21_ssim` for perceptual PSNR/SSIM, and
+`delta_e_itp` for colour difference. State the transfer, matrix and range
+instead of trusting defaults ([HDR](glossary.md#hdr), [ΔE-ITP
+options](../metrics/delta_e_itp.md)). `pu21` assumes full range, while
+`delta_e_itp` defaults to limited range, so pass `delta_e_itp=range=full` when
+pairing them; `delta_e_itp` takes `transfer`, `matrix` and `range` options, not
+`hdr`. Both adapters accept PQ input only: convert HLG to PQ first, because HLG
+left on the default PQ path is decoded as PQ and the score is invalid.
 The fixture row below is a PQ→BT.709 round trip, not tone mapping; the adapter
 commands above are the recommended HDR route.
 
@@ -140,8 +144,9 @@ broken
 ### Metric-implementation differences {#metric-implementation-differences}
 
 The same metric name can mean slightly different computations in different
-tools: the bundled SSIM applies the empirical downsampling step from the SSIM
-paper and FFmpeg's `ssim` filter does not, and PSNR caps at 60 dB for 8-bit
+tools: the bundled `float_ssim` applies the empirical downsampling step from
+the SSIM paper, the fixed-point `ssim` scores full resolution, and FFmpeg's
+`ssim` filter does not apply the step; PSNR caps at 60 dB for 8-bit
 input by design. Compare numbers produced by the same implementation
 ([FAQ: SSIM difference](faq.md#q-why-does-the-included-ssim-tool-produce-different-numbers-than-other-ssim-implementations),
 [FAQ: PSNR caps](faq.md#q-why-are-psnr-values-capped-at-60-db-for-8-bit-inputs-72-db-for-10-bit-84-db-for-12-bit-and-108-db-for-16-bit)).
@@ -293,6 +298,5 @@ implementation; compare only numbers from the same one.
 The recorded wrong/right pairs above are quoted from the pages that measured
 them (linked in each section); the docs check
 (`scripts/docs/check_glossary_links.py`) holds every metric page to the
-[glossary](glossary.md) and the chooser table to the same term list, so a
-term that loses its entry — or a new metric page that uses one without
-linking it — fails `make docs-fragments-check`.
+[glossary](glossary.md), so a term that loses its entry — or a new metric page
+that uses one without linking it — fails `make docs-fragments-check`.

@@ -101,10 +101,10 @@ def _mask_html_comments(text: str) -> str:
 
 def _masked(text: str) -> str:
     """Mask code fences, inline code spans and HTML comments before parsing."""
-    masked = mask_inline_code_spans(mask_fenced_code_blocks(_mask_html_comments(text)))
+    masked = mask_inline_code_spans(mask_fenced_code_blocks(text))
     # The import is skipped by mypy's follow_imports setting (pyproject.toml),
     # so the call is Any even though check_doc_links annotates the return.
-    return cast(str, masked)
+    return cast(str, _mask_html_comments(masked))
 
 
 def glossary_anchors(text: str) -> set[str]:
@@ -135,12 +135,32 @@ def _reference_is_used(text: str, label: str) -> bool:
     body = "\n".join(line for line in text.splitlines() if _REF_DEF_RE.match(line) is None)
     label_re = r"\s+".join(re.escape(part) for part in label.strip().split())
     pattern = re.compile(
-        rf"\[[^\]\n]*\]\[\s*{label_re}\s*\]"  # full reference link
+        rf"\[[^\]]*\]\[\s*{label_re}\s*\]"  # full reference link, text may wrap
         rf"|\[{label_re}\]\[\]"  # collapsed reference link
         rf"|\[{label_re}\](?![(:\[])",  # shortcut reference link
         re.IGNORECASE,
     )
     return pattern.search(body) is not None
+
+
+def _link_resolves_to_glossary(
+    page: Path,
+    target: str,
+    anchor: str | None,
+    anchor_cache: dict[Path, set[str]],
+    lineno: int,
+) -> bool:
+    """True when target is a live link to the glossary (and optionally its anchor)."""
+    if target.startswith(("http:", "https:", "mailto:")):
+        return False
+    file_part, sep, fragment = target.partition("#")
+    if not file_part:
+        return False
+    if (page.parent / file_part).resolve() != GLOSSARY.resolve():
+        return False
+    if anchor is not None and (not sep or urllib.parse.unquote(fragment) != anchor):
+        return False
+    return check_target(page, ROOT, lineno, target, anchor_cache) is None
 
 
 def _has_glossary_link(
@@ -151,21 +171,11 @@ def _has_glossary_link(
     text: str,
 ) -> bool:
     """True when a parsed link resolves to the glossary (and optionally the anchor)."""
-    glossary = GLOSSARY.resolve()
     for lineno, target in links:
         label = _reference_label(text, lineno)
         if label is not None and not _reference_is_used(text, label):
             continue
-        if target.startswith(("http:", "https:", "mailto:")):
-            continue
-        file_part, sep, fragment = target.partition("#")
-        if not file_part:
-            continue
-        if (page.parent / file_part).resolve() != glossary:
-            continue
-        if anchor is not None and (not sep or urllib.parse.unquote(fragment) != anchor):
-            continue
-        if check_target(page, ROOT, lineno, target, anchor_cache) is None:
+        if _link_resolves_to_glossary(page, target, anchor, anchor_cache, lineno):
             return True
     return False
 
@@ -214,6 +224,8 @@ def main(argv: list[str] | None = None) -> int:
     del argv  # no options yet; kept for symmetry with the other docs checks
     try:
         glossary_text = _read(GLOSSARY)
+        if not METRICS_DIR.is_dir():
+            raise FileNotFoundError(f"{METRICS_DIR} is not a directory")
         metric_pages = sorted(METRICS_DIR.rglob("*.md"))
         anchors = glossary_anchors(glossary_text)
         failures: list[str] = []

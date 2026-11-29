@@ -101,10 +101,14 @@ the Netflix 4K set
 
 High dynamic range content (PQ or HLG transfer, typically BT.2020). The
 classic models are trained on SDR content, so they misjudge HDR input; HDR
-work needs the HDR adapters — the `pu21` extractor outputs
+work can use the shipped `hdr_vmaf_v1.1.8*` models, which the CLI selects when
+both inputs are flagged PQ, or the adapters — the `pu21` extractor outputs
 `pu21_psnr`/`pu21_ssim`, which map luminance through a
 contrast-sensitivity curve, and `delta_e_itp` measures colour difference in
-ICtCp. Both adapters currently accept PQ input only: an explicit non-PQ
+ICtCp. `pu21` assumes full range, while `delta_e_itp` defaults to limited
+range, so pass `delta_e_itp=range=full` when pairing them; `delta_e_itp` takes
+`transfer`, `matrix` and `range` options, not `hdr`. Both adapters currently
+accept PQ input only: an explicit non-PQ
 `transfer` is rejected, and HLG samples left on the default PQ path are decoded
 as PQ, producing invalid measurements. Convert HLG to PQ before scoring
 ([PU21](../metrics/pu21.md), [ΔE-ITP](../metrics/delta_e_itp.md),
@@ -122,8 +126,8 @@ and break down on PQ/HLG luma
 The two HDR transfer functions: PQ (SMPTE ST 2084, absolute luminance, used
 by HDR10) and HLG (BBC/NHK hybrid log-gamma, backward compatible with SDR
 displays). Several extractors need the transfer stated, not guessed —
-`delta_e_itp` defaults to PQ and takes `hdr` options
-([ΔE-ITP](../metrics/delta_e_itp.md)).
+`delta_e_itp` defaults to PQ and takes `transfer`, `matrix` and `range`
+options, not `hdr` ([ΔE-ITP](../metrics/delta_e_itp.md)).
 
 ## BT.709 / BT.2020 {#bt709-bt2020}
 
