@@ -16,6 +16,15 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+func waitTimer(t *testing.T, clk *clockwork.FakeClock) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := clk.BlockUntilContext(ctx, 1); err != nil {
+		t.Fatalf("waiting for retry timer: %v", err)
+	}
+}
+
 func waitCalls(t *testing.T, calls *atomic.Int32, want int32) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
@@ -48,9 +57,7 @@ func TestCallWithClock_RecoversAfterRetryableError(t *testing.T) {
 		done <- result{value: value, err: err}
 	}()
 	waitCalls(t, &calls, 1)
-	if err := clk.BlockUntilContext(context.Background(), 1); err != nil {
-		t.Fatalf("waiting for the retry timer: %v", err)
-	}
+	waitTimer(t, clk)
 	clk.Advance(pollEvery)
 	got := <-done
 	if got.err != nil || got.value != 42 || calls.Load() != 2 {
@@ -87,9 +94,7 @@ func TestCallWithClock_ExhaustsAtMaxRetries(t *testing.T) {
 	}()
 	for want := int32(1); want < maxRetries; want++ {
 		waitCalls(t, &calls, want)
-		if err := clk.BlockUntilContext(context.Background(), 1); err != nil {
-			t.Fatalf("waiting for retry timer %d: %v", want, err)
-		}
+		waitTimer(t, clk)
 		clk.Advance(pollEvery)
 	}
 	waitCalls(t, &calls, maxRetries)
@@ -115,9 +120,7 @@ func TestCallWithClock_CancellationDuringWait(t *testing.T) {
 		done <- err
 	}()
 	waitCalls(t, &calls, 1)
-	if err := clk.BlockUntilContext(context.Background(), 1); err != nil {
-		t.Fatalf("waiting for the retry timer: %v", err)
-	}
+	waitTimer(t, clk)
 	cancel()
 	if err := <-done; err == nil || calls.Load() != 1 {
 		t.Fatalf("call err = %v after %d calls, want cancellation after 1", err, calls.Load())
