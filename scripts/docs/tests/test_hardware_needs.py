@@ -176,6 +176,9 @@ class CpuRowVerdictTests(unittest.TestCase):
             },
         }
         self.assertEqual(GEN._host_verdict({}, report), "pass")
+        self.assertEqual(GEN._host_verdict({"metal_rows": True}, report), "fail")
+        self.assertEqual(GEN._status(row("Apple M-series, native"), [report]),
+                         "1 reported, worst fail")  # fmt: skip
 
     def test_non_metal_unit_failure_fails_the_cpu_row(self) -> None:
         report = checked_report([], **self.avx2_host())
@@ -185,12 +188,22 @@ class CpuRowVerdictTests(unittest.TestCase):
         }
         self.assertEqual(GEN._host_verdict({}, report), "fail")
 
+    def test_unit_status_counts_a_cpu_row_with_no_test_run_as_fail(self) -> None:
+        # The report writer's suite rule (hw_suites._finish): a suite where no test
+        # passed or failed is a fail, so a CPU row whose own tests all skipped fails.
+        report = checked_report([], **self.avx2_host())
+        report["unit_tests"] = {
+            "status": "fail",
+            "results": {"test_scalar_parity": "skip", "test_metal_integer_adm_parity": "pass"},
+        }
+        self.assertEqual(GEN._host_verdict({}, report), "fail")
+
     def test_unit_status_without_results_keeps_the_suite_status(self) -> None:
         report = checked_report([], **self.avx2_host())
         report["unit_tests"] = {"status": "fail"}
         self.assertEqual(GEN._host_verdict({}, report), "fail")
 
-
+    def test_executed_dispatch_mismatch_fails_the_cpu_row(self) -> None:
         # Schema 4: the level the library reports it executed is part of the dispatch
         # check (hw_report.EXECUTED_CHECK) and the report writer counts it, so a
         # mismatch must fail the CPU row instead of reading pass against the report's

@@ -19,7 +19,7 @@ from that row. A report records no host-unique identity, so "the same machine"
 means the same configuration — platform, machine and CPU model — and two
 machines reporting the same configuration share a row. The page becomes a view
 of the result document
-([#2311](https://github.com/VMAFx/vmafx/issues/2311)) when that lands.
+([#2311](https://github.com/vidiko/vmafx/issues/2311)) when that lands.
 
 <div class="vx-hardware-filter" data-hardware-filter><label>Search <input type="search" data-hardware-search placeholder="device, driver, host, report"></label><label>Backend <select data-hardware-backend><option value="">all</option><option value="cpu">CPU</option><option value="cuda">CUDA</option><option value="metal">Metal</option><option value="sycl">SYCL</option></select></label><label>Exactness <select data-hardware-exactness><option value="">all</option><option value="error">error</option><option value="identical">identical</option></select></label><label>Result <select data-hardware-result><option value="">all</option><option value="fail">fail</option><option value="pass">pass</option></select></label><label>OS <select data-hardware-platform><option value="">all</option><option value="darwin">darwin</option><option value="linux">linux</option><option value="windows">windows</option></select></label><span data-hardware-count aria-live="polite"></span></div>
 <table class="vx-hardware-table" data-hardware-table>

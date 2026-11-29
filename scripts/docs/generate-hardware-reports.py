@@ -83,7 +83,7 @@ from that row. A report records no host-unique identity, so "the same machine"
 means the same configuration — platform, machine and CPU model — and two
 machines reporting the same configuration share a row. The page becomes a view
 of the result document
-([#2311](https://github.com/VMAFx/vmafx/issues/2311)) when that lands.
+([#2311](https://github.com/vidiko/vmafx/issues/2311)) when that lands.
 
 """
 EMPTY = "No reports have been submitted yet.\n"
@@ -436,7 +436,7 @@ def _unit_status(report: dict[str, Any], with_metal: bool) -> str:
     if with_metal or not isinstance(results, dict) or not results:
         return str(unit["status"])
     own = [status for name, status in results.items() if not name.startswith("test_metal_")]
-    return "fail" if "fail" in own else "pass"
+    return "fail" if "fail" in own or "pass" not in own else "pass"
 
 
 def _host_verdict(row: dict[str, Any], report: dict[str, Any]) -> str:
@@ -447,7 +447,7 @@ def _host_verdict(row: dict[str, Any], report: dict[str, Any]) -> str:
     checks = CPU_CHECKS + (METAL_CHECKS if row.get("metal_rows") else ())
     keys = [CHECK_KEYS[check] for check in checks]
     failed = []
-    for check, key in zip(checks, keys):
+    for key in keys:
         if key not in report:
             continue
         status = (
