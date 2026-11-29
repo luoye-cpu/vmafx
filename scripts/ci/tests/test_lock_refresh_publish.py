@@ -604,6 +604,21 @@ class StageRestoreTest(PublishTestCase):
         self.assertEqual((self.repo.path / LOCK_A).read_text(encoding="utf-8"), "first\n")
         self.assertEqual((self.repo.path / LOCK_B).read_text(encoding="utf-8"), "first\n")
 
+    def test_restore_refuses_a_staged_copy_through_a_linked_parent(self) -> None:
+        """Negative: a staged copy reached through a linked parent is not restored."""
+        links.skip_without_symlinks(self.repo.path)
+        self.stage_changed()
+        outside = self.base / "outside-artifact"
+        outside.mkdir()
+        (outside / "a.txt").write_text("outside\n", encoding="utf-8")
+        staged_dir = self.artifact() / "repo" / "requirements" / "locks"
+        shutil.rmtree(staged_dir)
+        staged_dir.symlink_to(outside)
+        res = self.restore()
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn("resolves outside the artifact repo", res.stderr)
+        self.assertEqual((self.repo.path / LOCK_A).read_text(encoding="utf-8"), "first\n")
+
     def test_restore_refuses_to_restore_over_a_link(self) -> None:
         """Negative: a link in the work tree is not overwritten through dereference."""
         links.skip_without_symlinks(self.repo.path)
