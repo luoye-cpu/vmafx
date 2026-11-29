@@ -10,6 +10,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -176,9 +177,7 @@ func TestControllerClient_ReportExhaustsAtMaxAttempts(t *testing.T) {
 	}()
 	for want := 1; want < maxReportAttempts; want++ {
 		waitReportCalls(t, f, want)
-		if err := clk.BlockUntilContext(context.Background(), 1); err != nil {
-			t.Fatalf("waiting for report timer %d: %v", want, err)
-		}
+		waitTimer(t, clk)
 		clk.Advance(reportRetryMax)
 	}
 	waitReportCalls(t, f, maxReportAttempts)
@@ -208,9 +207,7 @@ func TestControllerClient_ReportDeliversOnLastAttempt(t *testing.T) {
 	}()
 	for want := 1; want < maxReportAttempts; want++ {
 		waitReportCalls(t, f, want)
-		if err := clk.BlockUntilContext(context.Background(), 1); err != nil {
-			t.Fatalf("waiting for report timer %d: %v", want, err)
-		}
+		waitTimer(t, clk)
 		clk.Advance(reportRetryMax)
 	}
 	waitReportCalls(t, f, maxReportAttempts)
@@ -231,23 +228,36 @@ func TestControllerClient_ReportStopDuringWait(t *testing.T) {
 	f.onReport = func(int) error { return status.Error(codes.Internal, "storage down") }
 	clk := clockwork.NewFakeClock()
 	c := reportClient(t, f, clk)
+	var logs bytes.Buffer
+	c.log = slog.New(slog.NewTextHandler(&logs, nil))
 	done := make(chan struct{})
 	go func() {
 		c.report("job-stop", ExecuteResult{Score: 3})
 		close(done)
 	}()
 	waitReportCalls(t, f, 1)
-	if err := clk.BlockUntilContext(context.Background(), 1); err != nil {
-		t.Fatalf("waiting for report timer: %v", err)
-	}
+	waitTimer(t, clk)
 	c.cancelKeep()
 	select {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("report did not stop during the retry wait")
 	}
+	if !strings.Contains(logs.String(), "node stopped") {
+		t.Fatalf("report log = %q, want the node-stopped line", logs.String())
+	}
 	if got := f.callCount("ReportResult"); got != 1 {
 		t.Fatalf("ReportResult calls = %d, want 1", got)
+	}
+}
+
+// waitTimer waits for the retry timer, failing the test instead of hanging when none arrives.
+func waitTimer(t *testing.T, clk *clockwork.FakeClock) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := clk.BlockUntilContext(ctx, 1); err != nil {
+		t.Fatalf("waiting for retry timer: %v", err)
 	}
 }
 

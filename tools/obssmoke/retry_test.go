@@ -7,12 +7,22 @@ package main
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jonboulle/clockwork"
 )
+
+func waitTimer(t *testing.T, clk *clockwork.FakeClock) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := clk.BlockUntilContext(ctx, 1); err != nil {
+		t.Fatalf("waiting for retry timer: %v", err)
+	}
+}
 
 func waitPollCalls(t *testing.T, calls *atomic.Int32, want int32) {
 	t.Helper()
@@ -34,13 +44,11 @@ func TestPollWithClock_RecoversAfterPending(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- pollWithClock(context.Background(), func(context.Context) (bool, error) {
-			return calls.Add(1) > 1, nil
+			return calls.Add(1) > 1, errors.New("not ready yet")
 		}, clk)
 	}()
 	waitPollCalls(t, &calls, 1)
-	if err := clk.BlockUntilContext(context.Background(), 1); err != nil {
-		t.Fatalf("waiting for the poll timer: %v", err)
-	}
+	waitTimer(t, clk)
 	clk.Advance(pollInterval)
 	if err := <-done; err != nil || calls.Load() != 2 {
 		t.Fatalf("poll err = %v after %d calls, want nil after 2", err, calls.Load())
@@ -62,9 +70,7 @@ func TestPollWithClock_ExhaustsAtPollAttempts(t *testing.T) {
 	}()
 	for want := int32(1); want < pollAttempts; want++ {
 		waitPollCalls(t, &calls, want)
-		if err := clk.BlockUntilContext(context.Background(), 1); err != nil {
-			t.Fatalf("waiting for poll timer %d: %v", want, err)
-		}
+		waitTimer(t, clk)
 		clk.Advance(pollInterval)
 	}
 	waitPollCalls(t, &calls, pollAttempts)
@@ -89,9 +95,7 @@ func TestPollWithClock_CancellationDuringWait(t *testing.T) {
 		}, clk)
 	}()
 	waitPollCalls(t, &calls, 1)
-	if err := clk.BlockUntilContext(context.Background(), 1); err != nil {
-		t.Fatalf("waiting for the poll timer: %v", err)
-	}
+	waitTimer(t, clk)
 	cancel()
 	if err := <-done; err == nil || calls.Load() != 1 {
 		t.Fatalf("poll err = %v after %d calls, want cancellation after 1", err, calls.Load())
