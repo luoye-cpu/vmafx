@@ -474,6 +474,7 @@ def mirrors(repo: Path, remote: str, tag: str) -> dict[Path, bytes]:
         original = read_repo_text_bytes(path).decode("utf-8")
         updated = original
         for key, value in {"FFMPEG_TAG": tag, "FFMPEG_REMOTE": remote}.items():
+
             def literal_arg(_match: re.Match[str], line: str = f"ARG {key}={value}") -> str:
                 return line
 
@@ -1125,8 +1126,12 @@ def maintain(
             # Apply only after the checkout (and its cleanup) has succeeded; a
             # failed cleanup therefore leaves the maintained files untouched.
             settle_updates(
-                repo, pending["updates"], pending["refresh"], receipt,
-                pending["artifact_only"], output,
+                repo,
+                pending["updates"],
+                pending["refresh"],
+                receipt,
+                pending["artifact_only"],
+                output,
             )
     except BaseException as error:
         record_failure(output, receipt, error)
