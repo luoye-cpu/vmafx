@@ -395,7 +395,7 @@ The configure steps need no flag setup: `core/meson.build` carries
 that flag MSVC's `<stdatomic.h>` errors with "C atomic
 support is not enabled" (libvmaf uses C11 atomics; meson's
 compiler check rejects the toolchain otherwise). The SYCL leg's
-icx-cl does not recognize the flag and gets it not at all.
+icx-cl does not recognize the flag and never receives it.
 ---------- Level Zero loader (SYCL leg only) ----------
 core/src/meson.build:492 calls
 `cc.find_library('ze_loader', required : true)` and

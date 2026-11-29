@@ -128,7 +128,7 @@ Build from an **ARM64 Native Tools Command Prompt**, or after running
 
 ```bat
 cd <vmaf-repo-root>
-# Meson adds /experimental:c11atomics to every cl.exe build (core/meson.build)
+rem Meson adds /experimental:c11atomics to every cl.exe build (core/meson.build)
 meson setup build core --buildtype release ^
   --prefix %CD%\install ^
   --default-library=static ^
