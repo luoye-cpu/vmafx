@@ -59,9 +59,9 @@ PIE is set explicitly rather than left to toolchain defaults so the property
 no longer depends on the base image's gcc configuration, but it sits on the
 `vmaf` executable target rather than in the native file: a `-pie` in the
 native link arguments lands after Meson's own `-shared` on shared-library
-links, where GCC links an executable instead. The native file keeps the
-compile-time-free goals; the target carries PIE (see the nvcc and b_pie
-note below).
+links, where GCC links an executable instead. The native file keeps fortify,
+stack protector and full RELRO; the target carries PIE (see the nvcc and
+b_pie note below).
 
 ## Decision 2 — one Meson native file inside `core/`
 
