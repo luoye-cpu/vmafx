@@ -28,7 +28,7 @@ extern "C" {
 #define VMAF_DNN_DEFAULT_MAX_BYTES ((size_t)50u * 1024u * 1024u)
 
 /** Maximum byte length of PATH searched for cosign. */
-#define VMAF_DNN_COSIGN_PATH_MAX (64u * 1024u)
+#define VMAF_DNN_COSIGN_PATH_MAX ((size_t)64u * 1024u)
 
 /** Compile-time cap for the companion JSON sidecar file (1 MiB = 2^20 bytes).
  *  The sidecar carries only metadata (kind, opset, feature_order, etc.);

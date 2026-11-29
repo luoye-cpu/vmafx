@@ -271,9 +271,10 @@ static int json_dup_string_elem(const char **pp, char **out_s)
 
 static const char *skip_spaces(const char *p, const char *end)
 {
-    while (p < end && json_is_space(*p))
+    while (p < end && json_is_space(*p)) {
         // SAFETY: p precedes end within the same buffer.
         p++;
+    }
     return p;
 }
 
@@ -1286,10 +1287,11 @@ static int read_json_stream(FILE *f, size_t size, char **out)
         err = -EIO;
     if (fclose(f) != 0 && err == 0)
         err = -errno;
-    if (err != 0)
+    if (err != 0) {
         free(buf);
-    else
+    } else {
         *out = buf;
+    }
     return err;
 }
 

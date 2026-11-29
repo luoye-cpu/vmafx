@@ -120,9 +120,10 @@ static char *run_with_registry_body(const char *body, const char *onnx_path, int
     char *dir = calloc(TEST_BUFFER_256, 1u);
     char *path = calloc(TEST_BUFFER_512, 1u);
     char *result = "allocation failed";
-    if (dir && path)
+    if (dir && path) {
         result =
             run_with_registry_body_with_buffers(body, onnx_path, expected_err, suffix, dir, path);
+    }
     free(dir);
     free(path);
     return result;
@@ -1041,7 +1042,7 @@ static char *test_verify_malformed_bundle_no_close_quote(void)
     return run_with_registry_body(body, "/tmp/m.onnx", -EBADMSG, "mal_bclose.json");
 }
 
-static char *test_verify_bundle_is_directory_with_buffers(char *dir, char *onnx, char *bundle)
+static char *setup_bundle_dir_fixture(char *dir, char *onnx, char *bundle)
 {
     mu_assert("create private root", setup_scratch_dir(dir, TEST_BUFFER_256, "bundle_isdir") == 0);
     const char *registry = "{\"models\":[{\"onnx\":\"d.onnx\","
@@ -1052,6 +1053,12 @@ static char *test_verify_bundle_is_directory_with_buffers(char *dir, char *onnx,
     mu_assert("bundle path fits", n > 0 && (size_t)n < TEST_BUFFER_512);
     mu_assert("write registry", write_in_dir(dir, "registry.json", registry) == 0);
     mu_assert("create directory at bundle path", mkdir(bundle, S_IRWXU) == 0);
+    return NULL;
+}
+
+static char *test_verify_bundle_is_directory_with_buffers(char *dir, char *onnx, char *bundle)
+{
+    mu_assert_msg(setup_bundle_dir_fixture(dir, onnx, bundle));
 
     const int err = vmaf_dnn_verify_signature(onnx, NULL);
     mu_assert("remove fixture file", cleanup_in_dir(dir, "registry.json") == 0);
