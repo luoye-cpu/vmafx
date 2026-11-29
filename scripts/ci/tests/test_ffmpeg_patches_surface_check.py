@@ -501,6 +501,7 @@ class SkipInvariantsModeTests(_FixtureTree, unittest.TestCase):
             self.assertEqual(full.returncode, 2, f"stdout:\n{full.stdout}\nstderr:\n{full.stderr}")
             self.assertIn("cannot extract surface inputs", full.stderr)
 
+    def test_no_automation_passes_skip_invariants(self) -> None:
         """Nothing under the automation surfaces may pass --skip-invariants to the gate.
 
         The flag exists so the PR-body-input selection test can measure the
