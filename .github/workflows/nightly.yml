@@ -212,7 +212,7 @@ jobs:
         # vmafx-built binary so the scan is representative.
         env:
           VMAF_BIN: ${{ github.workspace }}/build/tools/vmafx
-        run: python3 scripts/docs/check_migration_equivalence.py --execute
+        run: python3 scripts/docs/check_migration_equivalence.py --execute --require cli-vmafx-default --require cli-netflix-compat
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: ${{ (always()) && env.GITEA_ACTIONS != 'true' }}
         with:

@@ -146,7 +146,7 @@ entries:
   evidence:
   - docs/usage/migration.md
   - scripts/docs/check_migration_equivalence.py
-  note: luoye-cpu wrote the migration guide and the docs check that holds it to the golden-pair snapshot, in the migration-guide work for #2331.
+  note: "luoye-cpu wrote the migration guide and the docs check that holds it to the golden-pair snapshot, in the migration-guide work for #2331."
 - id: libsvm
   name: libsvm
   url: https://github.com/cjlin1/libsvm

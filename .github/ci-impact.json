@@ -497,11 +497,7 @@
         "c_core",
         "python"
       ],
-      "patterns": [
-        "docs/usage/migration.md",
-        "scripts/docs/check_migration_equivalence.py",
-        "scripts/docs/tests/test_check_migration_equivalence.py"
-      ]
+      "patterns": []
     },
     "build_work": {
       "inherits": [

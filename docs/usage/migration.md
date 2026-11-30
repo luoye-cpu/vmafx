@@ -28,12 +28,15 @@ every equivalent row must land on is **94.32301**.
 an equivalent row without a command block, or a not-equivalent row without a
 reason and an ADR link fails the docs check, with no binary needed. Rows are
 tagged `<!-- migration-check:<id> exec=<class> -->` above their command block;
-class `cli` rows are executed against the fixture pair wherever a built binary
-exists (`--execute`, run nightly in the `netflix-benchmark` job), and the
-`python`, `ffmpeg` and `wrapper` rows execute only where their toolchain is
-present, skipping with a printed reason otherwise. A `wrapper` row whose tool
-is present but whose wrapped fixture pair is missing fails instead of
-skipping — build the containers with the wrap commands in
+`--execute` runs each row where its toolchain exists: the CLI rows and the
+stock-FFmpeg row in the FFmpeg integration `ffmpeg-work` job, the fork-filter
+row in `ffmpeg-sycl-work`, and whatever the nightly `netflix-benchmark` runner
+has. Each job passes `--require <row-id>` for the row it is named for, so a
+required row that skips fails instead of leaving the step green. The `python`
+and `wrapper` rows execute only where their toolchain is present, skipping
+with a printed reason otherwise. A `wrapper` row whose tool is present but
+whose wrapped fixture pair is missing fails instead of skipping — build the
+containers with the wrap commands in
 [the `ffmpeg-quality-metrics` section](#from-ffmpeg-quality-metrics).
 
 ## From the upstream `vmaf` CLI and Python harness
@@ -68,8 +71,10 @@ python -m vmaf.script.run_vmaf yuv420p 576 324 \
 | `cli-netflix-compat` | `94.32301` | equivalent | `vmafx --netflix-compat` restores the four upstream defaults — `.6f` scores, the upstream banner, the CPU backend, and `vmaf_v0.6.1` (ADR-0696) — so the score text matches; the JSON still carries the fork's `wall_fps` and provenance record. |
 | `python-run-vmaf` | `94.32301` | equivalent | The harness reports `aggregate.VMAF_score` (mean pool) with the same default model; the number matches the CLI row. |
 
-The VMAFx equivalents the check executes (`VMAF_BIN` overrides the binary
-name; it must be absolute, and `--backend cpu` pins the snapshot's backend):
+The VMAFx equivalents the check executes (the `VMAF_BIN` environment variable
+or the `--bin` option overrides the binary name; `VMAF_BIN` must be absolute,
+while `--bin` also accepts a bare name on `PATH`; `--backend cpu` pins the
+snapshot's backend):
 
 <!-- migration-check:cli-vmafx-default exec=cli -->
 ```bash
@@ -136,7 +141,7 @@ ffmpeg -f rawvideo -pix_fmt yuv420p -s 576x324 -r 24 \
 
 | Check id | Expected pooled mean | Status | Notes |
 |---|---|---|---|
-| `ffmpeg-upstream` | `94.32301` | equivalent | Stock upstream FFmpeg `libvmaf` filter; this is the row the FFmpeg integration job executes. |
+| `ffmpeg-upstream` | `94.32301` | equivalent | Stock upstream FFmpeg `libvmaf` filter; `ffmpeg-work` requires this row and the two `cli-*` rows, while `ffmpeg-sycl-work` requires `ffmpeg-libvmaf`. |
 | `ffmpeg-libvmaf` | `94.32301` | equivalent | Same engine and model behind both filters; the fork build needs `--enable-libvmafx` (ADR-1852, ADR-2166). |
 
 ## From `ffmpeg-quality-metrics`
@@ -161,13 +166,13 @@ ffmpeg -f rawvideo -pix_fmt yuv420p -s 576x324 -r 24 \
 ```
 
 Upstream on the wrapped pair (distorted first — and note the model pin; the
-tool's default model is the libvmaf default, not `vmaf_v0.6.1`, and the model
-file ships with your libvmaf install under `share/model/`):
+tool's default model is the libvmaf default, not `vmaf_v0.6.1`, and the
+repository ships the pinned model at `model/vmaf_v0.6.1.json`):
 
 ```bash
 ffmpeg-quality-metrics testdata/migration-fixture/dis.mkv \
     testdata/migration-fixture/ref.mkv \
-    -m vmaf --vmaf-model-path /usr/local/share/model/vmaf_v0.6.1.json \
+    -m vmaf --vmaf-model-path model/vmaf_v0.6.1.json \
     --threads 4 -of json
 ```
 
@@ -183,7 +188,7 @@ command; its per-frame JSON mean is the row's number):
 ```bash
 ffmpeg-quality-metrics testdata/migration-fixture/dis.mkv \
     testdata/migration-fixture/ref.mkv \
-    -m vmaf --vmaf-model-path /usr/local/share/model/vmaf_v0.6.1.json \
+    -m vmaf --vmaf-model-path model/vmaf_v0.6.1.json \
     --threads 4 -of json
 ```
 
