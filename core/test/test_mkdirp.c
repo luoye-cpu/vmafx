@@ -60,8 +60,12 @@ static char *portable_mkdtemp(char *tmpl, size_t tmpl_len)
     DWORD baselen = GetTempPathA((DWORD)sizeof(base), base);
     if (baselen == 0 || baselen >= (DWORD)sizeof(base))
         return NULL;
-    int n =
-        snprintf(tmpl, tmpl_len, "%svmaf_mkdirp_%lu", base, (unsigned long)GetCurrentProcessId());
+    /* Windows can defer the delete of a parent until after _rmdir returns.
+     * A per-call sequence keeps later tests from colliding with that
+     * delete-pending name even when the PID is unchanged. */
+    static unsigned long mkdtemp_seq;
+    int n = snprintf(tmpl, tmpl_len, "%svmaf_mkdirp_%lu_%lu", base,
+                     (unsigned long)GetCurrentProcessId(), ++mkdtemp_seq);
     if (n <= 0 || (size_t)n >= tmpl_len)
         return NULL;
     if (!CreateDirectoryA(tmpl, NULL))
