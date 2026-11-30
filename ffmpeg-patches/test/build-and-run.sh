@@ -228,7 +228,7 @@ if [[ "$FFMPEG_TOOLCHAIN" == msvc ]]; then
   fi
 else
   status=0
-  bash "$PATCHES_DIR/../scripts/ci/check-ffmpeg-build-warnings.sh" "$build_log" || status=$?
+  bash "$PATCHES_DIR/../scripts/ci/check-ffmpeg-build-warnings.sh" "$build_log" >&2 || status=$?
   if ((status == 1)); then
     echo "FFmpeg emitted compiler warnings" >&2
     exit 1
