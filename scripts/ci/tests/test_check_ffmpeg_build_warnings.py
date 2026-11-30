@@ -14,6 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from scripts.lib.safe_subprocess import TextCommandResult
 from scripts.lib.safe_subprocess import run as run_command
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -22,7 +23,7 @@ BASH = shutil.which("bash") or "/bin/bash"
 
 
 class WarningScannerTests(unittest.TestCase):
-    def run_scanner(self, *args: str, cwd: str | None = None):
+    def run_scanner(self, *args: str, cwd: str | None = None) -> TextCommandResult:
         env = {**os.environ, "LC_ALL": "C"}
         bash_dir = str(Path(BASH).parent)
         env["PATH"] = bash_dir + os.pathsep + env.get("PATH", "")

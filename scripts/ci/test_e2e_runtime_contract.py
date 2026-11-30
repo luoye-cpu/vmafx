@@ -363,7 +363,7 @@ class E2ERuntimeContractTest(unittest.TestCase):
                 scoped = dockerfile.read_text(encoding="utf-8")
                 self.assertIn("ffmpeg-patches/*.patch", scoped)
                 self.assertIn("check-ffmpeg-build-warnings.sh", scoped)
-                self.assertIn("/tmp/ffmpeg-patched-files.txt", scoped)  # noqa: S108
+                self.assertIn("/tmp/ffmpeg-patched-files.txt", scoped)  # noqa: S108  # nosec B108
                 self.assertIn("if [ ! -s /tmp/ffmpeg-patched-files.txt ]", scoped)
                 self.assertIn("derived no patched-file list", scoped)
 

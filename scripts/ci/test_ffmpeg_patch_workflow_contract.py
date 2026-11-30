@@ -230,7 +230,7 @@ class FFmpegWorkflowContract(unittest.TestCase):
             with self.subTest(surface=name):
                 source = (ROOT / name).read_text(encoding="utf-8")
                 self.assertIn("check-ffmpeg-build-warnings.sh", source)
-                self.assertIn("/tmp/ffmpeg-patched-files.txt", source)  # noqa: S108
+                self.assertIn("/tmp/ffmpeg-patched-files.txt", source)  # noqa: S108  # nosec B108
                 self.assertIn("FATAL: the warning scan failed", source)
                 self.assertNotIn("grep -Ff /tmp/ffmpeg-patched-files.txt", source)
                 self.assertNotIn("ffmpeg-warnings.txt", source)
