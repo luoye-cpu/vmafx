@@ -52,11 +52,15 @@ RUN ./configure \
         --disable-stripping \
         --nvccflags="${NVCC_FLAGS}" && \
     make -j"$(nproc)" 2>&1 | tee /tmp/ffmpeg-build.log && \
-    if grep -Ei '(^|[[:space:]])warning([[:space:]#:])' /tmp/ffmpeg-build.log; then \
-        echo "FATAL: FFmpeg emitted compiler warnings" >&2; \
-        exit 1; \
-    elif [ $? -gt 1 ]; then \
-        echo "FATAL: the warning scan failed to read the build log" >&2; \
+    if bash /vmaf/scripts/ci/check-ffmpeg-build-warnings.sh /tmp/ffmpeg-build.log; then \
+        :; \
+    else \
+        status=$?; \
+        if [ "$status" -eq 1 ]; then \
+            echo "FATAL: FFmpeg emitted compiler warnings" >&2; \
+        else \
+            echo "FATAL: the warning scan failed to read the build log" >&2; \
+        fi; \
         exit 1; \
     fi && \
     rm /tmp/ffmpeg-build.log && \
