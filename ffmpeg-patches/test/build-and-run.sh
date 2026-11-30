@@ -229,10 +229,10 @@ if [[ "$FFMPEG_TOOLCHAIN" == msvc ]]; then
 else
   status=0
   bash "$PATCHES_DIR/../scripts/ci/check-ffmpeg-build-warnings.sh" "$build_log" || status=$?
-  if (( status == 1 )); then
+  if ((status == 1)); then
     echo "FFmpeg emitted compiler warnings" >&2
     exit 1
-  elif (( status != 0 )); then
+  elif ((status != 0)); then
     echo "FATAL: the warning scan failed" >&2
     exit 1
   fi
