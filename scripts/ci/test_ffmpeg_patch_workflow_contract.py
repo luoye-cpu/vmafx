@@ -58,9 +58,10 @@ FILTER_CHECKS = ("parity", "windows", "contract", "provenance")
 
 
 # The build-log warning gate of the filter job, as the planted case removes it.
+WORKSPACE_SCANNER = '"$GITHUB_WORKSPACE/scripts/ci/check-ffmpeg-build-warnings.sh"'
 WARNING_GATE = (
     "          status=0\n"
-    "          bash scripts/ci/check-ffmpeg-build-warnings.sh "
+    f"          bash {WORKSPACE_SCANNER} "
     '"$RUNNER_TEMP/ffmpeg-build.log" || status=$?\n'
     '          if [[ "$status" -eq 1 ]]; then\n'
     '            echo "FATAL: FFmpeg emitted compiler warnings" >&2\n'
@@ -108,6 +109,8 @@ def _filter_job_findings(workflow: str, aggregator: str) -> list[str]:
     ):
         if needle not in build:
             findings.append(f"filter build lacks {needle}")
+    if WORKSPACE_SCANNER not in build:
+        findings.append("filter build does not anchor the warning scanner on GITHUB_WORKSPACE")
     _, found, rest = _run(_step(job, "Check the vmafx filter against the CLI")).partition(
         "for check in "
     )
@@ -200,8 +203,16 @@ class FFmpegWorkflowContract(unittest.TestCase):
         """Issue #3361: every build-log gate delegates to one scanner."""
         integration = INTEGRATION_WORKFLOW.read_text(encoding="utf-8")
         self.assertEqual(integration.count("check-ffmpeg-build-warnings.sh"), 2)
+        self.assertEqual(integration.count(WORKSPACE_SCANNER), 2)
+        self.assertNotIn("bash scripts/ci/check-ffmpeg-build-warnings.sh", integration)
         self.assertEqual(integration.count("FATAL: the warning scan failed"), 2)
         self.assertNotIn("grep -Ei '(^|[[:space:]])warning", integration)
+
+        patch_stack = (ROOT / ".github/workflows/ffmpeg-patch-stack.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertEqual(patch_stack.count(WORKSPACE_SCANNER), 1)
+        self.assertNotIn("bash scripts/ci/check-ffmpeg-build-warnings.sh", patch_stack)
 
         unfiltered = (
             "Dockerfile.ffmpeg",
@@ -473,7 +484,15 @@ class FFmpegWorkflowContract(unittest.TestCase):
                     f"filter build lacks {GREP_STATUS_GUARD}",
                     "filter build lacks FATAL: FFmpeg emitted compiler warnings",
                     "filter build lacks FATAL: the warning scan failed to read the build log",
+                    "filter build does not anchor the warning scanner on GITHUB_WORKSPACE",
                 ],
+            ),
+            "relative warning scanner": (
+                self.workflow.replace(
+                    WORKSPACE_SCANNER, "scripts/ci/check-ffmpeg-build-warnings.sh"
+                ),
+                aggregator,
+                ["filter build does not anchor the warning scanner on GITHUB_WORKSPACE"],
             ),
             "grep error read as clean": (
                 self.workflow.replace(GREP_STATUS_GUARD, "|| true"),

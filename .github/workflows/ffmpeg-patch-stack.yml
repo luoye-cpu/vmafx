@@ -186,7 +186,7 @@ jobs:
           # The shared scanner distinguishes a warning (1) from a scan error (2),
           # so an unreadable log fails this step under set -e.
           status=0
-          bash scripts/ci/check-ffmpeg-build-warnings.sh "$RUNNER_TEMP/ffmpeg-build.log" || status=$?
+          bash "$GITHUB_WORKSPACE/scripts/ci/check-ffmpeg-build-warnings.sh" "$RUNNER_TEMP/ffmpeg-build.log" || status=$?
           if [[ "$status" -eq 1 ]]; then
             echo "FATAL: FFmpeg emitted compiler warnings" >&2
             exit 1
