@@ -807,6 +807,63 @@ func TestRunPlanRecordsDecodeFailureWithoutScoring(t *testing.T) {
 	}
 }
 
+// TestRunPlanRecordsReferenceDecodeFailureForEveryCell pins the run-level
+// failure path: a container reference that cannot be decoded fails every
+// selected cell before any of their encoded outputs are scored.
+func TestRunPlanRecordsReferenceDecodeFailureForEveryCell(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	plan := planWithCells(
+		cell("libx264", 23, true),
+		cell("libx265", 28, true),
+	)
+	encode, _ := scriptedRunner(t, 0, 0, 90.0)
+
+	scoreCalls := 0
+	score := func(_ context.Context, _ []string) (CommandResult, error) {
+		scoreCalls++
+		return CommandResult{ExitCode: 0}, nil
+	}
+	decodeCalls := 0
+	decode := func(_ context.Context, _ []string) (CommandResult, error) {
+		decodeCalls++
+		return CommandResult{ExitCode: 2, Stderr: "reference decode failed"}, nil
+	}
+
+	params := DefaultParams(dir)
+	params.ExecuteAll = true
+	params.EncodeRunner, params.ScoreRunner, params.DecodeRunner, params.Log =
+		encode, score, decode, quietLogger()
+
+	results, err := RunPlan(context.Background(), plan, "src.mkv", params)
+	if err != nil {
+		t.Fatalf("RunPlan: %v", err)
+	}
+	if len(results) != 2 {
+		t.Fatalf("executed %d cells, want 2", len(results))
+	}
+	if decodeCalls != 1 {
+		t.Errorf("reference decode calls = %d, want 1", decodeCalls)
+	}
+	if scoreCalls != 0 {
+		t.Errorf("score calls = %d, want 0 after a reference decode failure", scoreCalls)
+	}
+	for i, result := range results {
+		if result.Score == nil {
+			t.Errorf("cell %d: score failure was not recorded", i)
+			continue
+		}
+		if result.Score.ExitStatus == 0 {
+			t.Errorf("cell %d: score exit status = 0, want non-zero", i)
+		}
+		if !strings.Contains(result.Score.StderrTail, "reference decode failed") {
+			t.Errorf("cell %d: score stderr tail = %q, want the reference decode error",
+				i, result.Score.StderrTail)
+		}
+	}
+}
+
 // TestRunPlanScoresRealContainerPair is the end-to-end guard for issue #3711:
 // the executor must decode both the container reference and the encoded
 // container before invoking libvmaf. It is skipped when the host lacks ffmpeg

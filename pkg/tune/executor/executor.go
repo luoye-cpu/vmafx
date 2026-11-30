@@ -717,11 +717,12 @@ func scorePlanCell(
 // as RunScore's non-zero path, so the row still carries a status and no score.
 func scoreFailure(err error) *ScoreResult {
 	return &ScoreResult{
-		VMAFScore:    math.NaN(),
-		ExitStatus:   1,
-		StderrTail:   tail(err.Error(), 2048),
-		FeatureMeans: map[string]float64{},
-		FeatureStds:  map[string]float64{},
+		VMAFScore:     math.NaN(),
+		BinaryVersion: "unknown",
+		ExitStatus:    1,
+		StderrTail:    tail(err.Error(), 2048),
+		FeatureMeans:  map[string]float64{},
+		FeatureStds:   map[string]float64{},
 	}
 }
 
