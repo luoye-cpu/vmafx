@@ -598,14 +598,16 @@ func selectedPlanCells(plan auto.Plan, executeAll bool) []map[string]any {
 }
 
 // decodeReferenceForScore decodes a container reference once per run. A raw
-// reference is returned unchanged. On failure the original path is returned
-// with the error so every cell records a score failure rather than invoking
-// libvmaf on an undecodable file. The returned cleanup removes the decoded
-// reference and is nil when no decode was needed.
+// reference (params.SourceIsContainer false) is returned unchanged; the
+// explicit source format wins over the filename suffix, so a raw reference
+// with another suffix is not sent through container decoding. On failure the
+// original path is returned with the error so every cell records a score
+// failure rather than invoking libvmaf on an undecodable file. The returned
+// cleanup removes the decoded reference and is nil when no decode was needed.
 func decodeReferenceForScore(
 	ctx context.Context, src string, params Params, log *slog.Logger,
 ) (string, func(), error) {
-	if !scorecli.NeedsDecode(src) {
+	if !params.SourceIsContainer {
 		return src, nil, nil
 	}
 	dir, err := os.MkdirTemp("", "vmafx-tune-ref-")
@@ -628,13 +630,12 @@ func decodeReferenceForScore(
 }
 
 // decodeScoreInput decodes one container input to raw planar YUV through the
-// shared scorecli argv builder and the executor's subprocess seam.
+// shared scorecli argv builder and the executor's subprocess seam. Callers
+// decide whether the input is a container; this helper does not inspect the
+// filename suffix.
 func decodeScoreInput(
 	ctx context.Context, src, dst, pixFmt, ffmpegBin string, run Runner,
 ) error {
-	if !scorecli.NeedsDecode(src) {
-		return nil
-	}
 	if run == nil {
 		run = ExecRunner
 	}
@@ -688,19 +689,19 @@ func scorePlanCell(
 		}
 	}()
 
+	// The encoded output is always a container: cellToEncodeRequest names it
+	// .mkv. Decode it unconditionally rather than inferring from the suffix.
 	distorted := req.Output
-	if scorecli.NeedsDecode(distorted) {
-		decoded := filepath.Join(workDir,
-			strings.TrimSuffix(filepath.Base(distorted), filepath.Ext(distorted))+".decoded.yuv")
-		if decodeErr := decodeScoreInput(
-			ctx, distorted, decoded, params.PixFmt, params.FFmpegBin, params.DecodeRunner,
-		); decodeErr != nil {
-			log.Warn("executor: decode distorted failed",
-				"error", decodeErr, "path", distorted)
-			return scoreFailure(decodeErr)
-		}
-		distorted = decoded
+	decoded := filepath.Join(workDir,
+		strings.TrimSuffix(filepath.Base(distorted), filepath.Ext(distorted))+".decoded.yuv")
+	if decodeErr := decodeScoreInput(
+		ctx, distorted, decoded, params.PixFmt, params.FFmpegBin, params.DecodeRunner,
+	); decodeErr != nil {
+		log.Warn("executor: decode distorted failed",
+			"error", decodeErr, "path", distorted)
+		return scoreFailure(decodeErr)
 	}
+	distorted = decoded
 
 	scored := RunScore(ctx, ScoreRequest{
 		Reference: reference,

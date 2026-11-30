@@ -760,6 +760,92 @@ func TestRunPlanDecodesReferenceOnceAndEachEncodePerCell(t *testing.T) {
 	}
 }
 
+// TestDecodeReferenceForScoreUsesExplicitSourceKind pins the reference decode
+// decision to Params.SourceIsContainer, not the filename suffix: raw inputs
+// stay untouched, while container inputs are decoded even when the suffix is
+// absent or looks raw.
+func TestDecodeReferenceForScoreUsesExplicitSourceKind(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name              string
+		src               string
+		sourceIsContainer bool
+		wantDecode        bool
+	}{
+		{"raw reference with another suffix", "reference.raw", false, false},
+		{"extensionless container", "reference", true, true},
+		{"container with a raw suffix", "reference.yuv", true, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var calls int
+			var seen []string
+			decode := func(_ context.Context, argv []string) (CommandResult, error) {
+				calls++
+				seen = append([]string(nil), argv...)
+				out := argv[len(argv)-1]
+				if err := os.WriteFile(out, []byte("decoded-yuv"), 0o600); err != nil {
+					t.Fatalf("stub decode write: %v", err)
+				}
+				return CommandResult{}, nil
+			}
+
+			params := DefaultParams(t.TempDir())
+			params.SourceIsContainer = tc.sourceIsContainer
+			params.DecodeRunner = decode
+
+			got, cleanup, err := decodeReferenceForScore(
+				context.Background(), tc.src, params, quietLogger(),
+			)
+			if err != nil {
+				t.Fatalf("decodeReferenceForScore: %v", err)
+			}
+			if !tc.wantDecode {
+				if calls != 0 {
+					t.Errorf("decode calls = %d, want 0", calls)
+				}
+				if got != tc.src {
+					t.Errorf("reference = %q, want the raw source %q", got, tc.src)
+				}
+				if cleanup != nil {
+					t.Error("cleanup != nil for a raw reference")
+				}
+				return
+			}
+
+			if calls != 1 {
+				t.Errorf("decode calls = %d, want 1", calls)
+			}
+			if got == tc.src {
+				t.Errorf("reference = %q, want a decoded path", got)
+			}
+			if cleanup == nil {
+				t.Fatal("cleanup = nil after a successful decode")
+			}
+			inputAt := -1
+			for i, arg := range seen {
+				if arg == "-i" {
+					inputAt = i
+					break
+				}
+			}
+			if inputAt < 0 || inputAt+1 >= len(seen) || seen[inputAt+1] != tc.src {
+				t.Errorf("decode argv = %v, want -i %q", seen, tc.src)
+			}
+			if _, statErr := os.Stat(got); statErr != nil {
+				t.Fatalf("decoded reference is missing: %v", statErr)
+			}
+			cleanup()
+			if _, statErr := os.Stat(got); !os.IsNotExist(statErr) {
+				t.Errorf("cleanup left the decoded reference behind: %v", statErr)
+			}
+		})
+	}
+}
+
 // TestRunPlanRecordsDecodeFailureWithoutScoring pins the failure path: when the
 // encode cannot be decoded to raw YUV, the row records a score failure and the
 // vmaf binary is never invoked on the container.
@@ -780,6 +866,7 @@ func TestRunPlanRecordsDecodeFailureWithoutScoring(t *testing.T) {
 	}
 
 	params := DefaultParams(dir)
+	params.SourceIsContainer = false
 	params.EncodeRunner, params.ScoreRunner, params.DecodeRunner, params.Log =
 		encode, score, decode, quietLogger()
 
@@ -888,14 +975,14 @@ func TestRunPlanScoresRealContainerPair(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	src := filepath.Join(dir, "src.mkv")
-	cmd := exec.Command(ffmpegBin,
+	res, runErr := ExecRunner(context.Background(), []string{ffmpegBin,
 		"-y", "-hide_banner", "-loglevel", "error",
 		"-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "576x324", "-r", "24",
 		"-i", rawRef, "-frames:v", "48",
 		"-c:v", "libx264", "-crf", "28", src,
-	)
-	if out, runErr := cmd.CombinedOutput(); runErr != nil {
-		t.Fatalf("create container reference: %v\n%s", runErr, out)
+	})
+	if runErr != nil || res.ExitCode != 0 {
+		t.Fatalf("create container reference: exit %d, err %v\n%s", res.ExitCode, runErr, res.Stderr)
 	}
 
 	plan := planWithCells(cell("libx264", 35, true))

@@ -116,12 +116,12 @@ never re-grow shadows on rebase.
     Emitting keys changes row shape, requires note in `docs/`.
 
 14. **Container inputs decoded before scoring** (`executor/executor.go`
-    `decodeReferenceForScore`, `scorePlanCell`). `scorecli.NeedsDecode`
-    decides whether ffmpeg is needed; a container reference is decoded once
-    per `RunPlan`, each encoded cell is decoded in its score workdir, and a
-    decode failure records a score failure without invoking `vmaf`. Reuse
-    `scorecli.DecodeCommand` through `Params.DecodeRunner`; never hand a
-    container path to `RunScore`.
+    `decodeReferenceForScore`, `scorePlanCell`). `Params.SourceIsContainer`
+    decides whether the reference is decoded; a raw reference is passed
+    through unchanged even when its suffix looks like a container. Each
+    encoded cell is decoded unconditionally because `cellToEncodeRequest`
+    always writes a `.mkv` container. Decode through `scorecli.DecodeCommand`
+    and `Params.DecodeRunner`; never hand a container path to `RunScore`.
 
 ## Regenerating the parity fixtures
 
