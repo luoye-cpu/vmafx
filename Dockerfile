@@ -181,18 +181,20 @@ RUN --mount=type=cache,target=/root/.cache/ccache,sharing=locked \
         echo "FATAL: derived no patched-file list; the warning gate would pass vacuously" >&2; \
         exit 1; \
     fi && \
-    : > /tmp/ffmpeg-warnings.txt && \
-    { grep -Ei '(^|[[:space:]])warning([[:space:]#:])' /tmp/ffmpeg-build.log > /tmp/ffmpeg-warnings.txt || [ $? -eq 1 ]; } && \
-    if [ -s /tmp/ffmpeg-warnings.txt ]; then \
-        if grep -Ff /tmp/ffmpeg-patched-files.txt /tmp/ffmpeg-warnings.txt; then \
+    echo "warning gate covers $(wc -l < /tmp/ffmpeg-patched-files.txt) fork-patched file(s)" && \
+    if bash /vmaf/scripts/ci/check-ffmpeg-build-warnings.sh \
+        /tmp/ffmpeg-build.log /tmp/ffmpeg-patched-files.txt; then \
+        :; \
+    else \
+        status=$?; \
+        if [ "$status" -eq 1 ]; then \
             echo "FATAL: a file this fork patches emitted compiler warnings" >&2; \
-            exit 1; \
-        elif [ $? -gt 1 ]; then \
-            echo "FATAL: the patched-file filter failed to run" >&2; \
-            exit 1; \
+        else \
+            echo "FATAL: the warning scan failed to read the build log or patched-file list" >&2; \
         fi; \
+        exit 1; \
     fi && \
-    rm /tmp/ffmpeg-build.log /tmp/ffmpeg-warnings.txt && \
+    rm /tmp/ffmpeg-build.log && \
     make install
 
 # ---------- python tools ----------
