@@ -32,6 +32,12 @@ REPO_ENV = (
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_NAMESPACE",
 )
+IDENTITY_ENV = (
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
+)
 HUMAN = ("Ada Example", "ada@example.org")
 BOT_LOGIN = "renovate[bot]"
 BOT_IDENT = (BOT_LOGIN, "29139614+renovate[bot]@users.noreply.github.com")
@@ -77,7 +83,7 @@ def git_env(ident: tuple[str, str], committer: tuple[str, str] | None = None) ->
 
 
 def clean_env() -> dict[str, str]:
-    """The environment without caller Git state or the variables the gate reads."""
+    """The environment without caller Git state, inherited identity, or gate inputs."""
     drop = (
         *REPO_ENV,
         "BASE_SHA",
@@ -91,7 +97,7 @@ def clean_env() -> dict[str, str]:
         "PRE_COMMIT_TO_REF",
     )
     env = git_env_lib.hermetic()
-    for key in drop:
+    for key in (*drop, *IDENTITY_ENV):
         env.pop(key, None)
     return env
 
