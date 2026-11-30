@@ -32,8 +32,10 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 from scripts.ci import run_affected_suites as runner  # noqa: E402
 from scripts.ci import suite_registry as registry_lib  # noqa: E402
-from scripts.lib import git_env  # noqa: E402
-from scripts.lib import push_head  # noqa: E402
+from scripts.lib import (  # noqa: E402
+    git_env,
+    push_head,
+)
 from scripts.lib.safe_subprocess import CommandTimedOut, TextCommandResult  # noqa: E402
 from scripts.lib.safe_subprocess import run as run_command  # noqa: E402
 

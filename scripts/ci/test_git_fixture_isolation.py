@@ -509,15 +509,11 @@ def git_env_alias_names(tree: ast.AST) -> set[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names.update(
-                alias.asname
-                for alias in node.names
-                if alias.name == "git_env" and alias.asname
+                alias.asname for alias in node.names if alias.name == "git_env" and alias.asname
             )
         elif isinstance(node, ast.ImportFrom) and node.module == "scripts.lib":
             names.update(
-                alias.asname or alias.name
-                for alias in node.names
-                if alias.name == "git_env"
+                alias.asname or alias.name for alias in node.names if alias.name == "git_env"
             )
     return names
 
