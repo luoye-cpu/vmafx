@@ -111,6 +111,25 @@ static char *test_mkdirp_single_level(void)
     return NULL;
 }
 
+static char *test_mkdirp_existing_drive_root(void)
+{
+#ifdef _WIN32
+    /* A drive root already exists, but _wmkdir("C:\\") reports EACCES rather
+     * than EEXIST.  mkdirp must recognize the directory instead of trusting
+     * the mkdir errno.  Use the drive that owns the Windows directory so the
+     * case is deterministic without creating a temporary parent. */
+    char windir[MAX_PATH];
+    UINT n = GetWindowsDirectoryA(windir, (UINT)sizeof(windir));
+    mu_assert("GetWindowsDirectoryA must succeed", n > 2 && n < (UINT)sizeof(windir));
+    mu_assert("Windows directory must start with a drive letter", windir[1] == ':');
+
+    char root[4] = {windir[0], ':', '\\', '\0'};
+    int rc = mkdirp(root, 0770);
+    mu_assert("mkdirp on an existing drive root must return 0", rc == 0);
+#endif
+    return NULL;
+}
+
 static char *test_mkdirp_idempotent_eexist(void)
 {
     char tmpl[260];
@@ -168,6 +187,7 @@ static char *test_mkdirp_normalize_double_slash(void)
 char *run_tests(void)
 {
     mu_run_test(test_mkdirp_null_path);
+    mu_run_test(test_mkdirp_existing_drive_root);
     mu_run_test(test_mkdirp_single_level);
     mu_run_test(test_mkdirp_idempotent_eexist);
     mu_run_test(test_mkdirp_normalize_double_slash);
