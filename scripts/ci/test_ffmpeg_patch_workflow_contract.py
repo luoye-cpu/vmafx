@@ -438,16 +438,18 @@ class FFmpegWorkflowContract(unittest.TestCase):
         aggregator = AGGREGATOR.read_text(encoding="utf-8")
         self.assertEqual(_filter_job_findings(self.workflow, aggregator), [])
 
-    def test_vmafx_filter_job_check_refuses_planted_gaps(self) -> None:
-        """Each planted gap in the filter job or the aggregator yields exactly its finding."""
-        aggregator = AGGREGATOR.read_text(encoding="utf-8")
+    def _workflow_without_strict_mode(self) -> str:
         no_strict = self.workflow.replace(
             '          set -euo pipefail\n          tree="$RUNNER_TEMP/ffmpeg"\n',
             '          tree="$RUNNER_TEMP/ffmpeg"\n',
             1,
         )
         self.assertNotEqual(no_strict, self.workflow, "no strict mode replace was a no-op")
-        planted = {
+        return no_strict
+
+    def _planted_filter_gaps(self, aggregator: str) -> dict[str, tuple[str, str, list[str]]]:
+        no_strict = self._workflow_without_strict_mode()
+        return {
             "no strict mode": (
                 no_strict,
                 aggregator,
@@ -500,7 +502,11 @@ class FFmpegWorkflowContract(unittest.TestCase):
                 [f"filter build lacks {GREP_STATUS_GUARD}"],
             ),
         }
-        for case, (workflow, required, expected) in planted.items():
+
+    def test_vmafx_filter_job_check_refuses_planted_gaps(self) -> None:
+        """Each planted gap in the filter job or the aggregator yields exactly its finding."""
+        aggregator = AGGREGATOR.read_text(encoding="utf-8")
+        for case, (workflow, required, expected) in self._planted_filter_gaps(aggregator).items():
             with self.subTest(case=case):
                 self.assertEqual(_filter_job_findings(workflow, required), expected)
 

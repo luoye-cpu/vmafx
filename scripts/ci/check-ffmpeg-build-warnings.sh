@@ -15,7 +15,9 @@
 # A missing/unreadable log, an empty or unreadable filter, a failed warning
 # extraction or a failed filtered match all exit 2, never 0. This is the
 # distinction `if grep ...; then` cannot make: grep exit 2 is not "no match".
+set -e
 set -u
+set -o pipefail
 export LC_ALL=C
 
 usage() {
@@ -54,8 +56,8 @@ warnings=$(mktemp "${TMPDIR:-/tmp}/vmafx-ffmpeg-warnings.XXXXXX") || {
 }
 trap 'rm -f "$warnings"' EXIT
 
-grep -Ei "$pattern" -- "$log" >"$warnings"
-status=$?
+status=0
+grep -Ei "$pattern" -- "$log" >"$warnings" || status=$?
 case $status in
   0) ;;
   1) exit 0 ;;
@@ -66,8 +68,8 @@ case $status in
 esac
 
 if [ -n "$filter" ]; then
-  grep -Ff "$filter" -- "$warnings"
-  status=$?
+  status=0
+  grep -Ff "$filter" -- "$warnings" || status=$?
   case $status in
     0) exit 1 ;;
     1) exit 0 ;;
