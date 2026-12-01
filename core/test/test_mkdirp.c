@@ -38,6 +38,7 @@
 
 #include "feature/mkdirp.h"
 #include "test.h"
+#include "test_fopen.h"
 
 /* Portable mkdtemp replacement: MSYS2/MinGW64 in GitHub Actions does not
  * expose a usable /tmp from the MINGW64 shell.  On _WIN32 we query
@@ -231,6 +232,40 @@ static char *test_mkdirp_from_drive_root_cwd(void)
 }
 #endif
 
+static char *test_mkdirp_regular_file_prefix(void)
+{
+    /* A regular file is not a directory: mkdirp must fail on the file itself
+     * (EEXIST, as `mkdir -p` reports) and on any path below it (ENOTDIR). */
+    char tmpl[260];
+    char *parent = MKDTEMP(tmpl, sizeof(tmpl));
+    mu_assert("mkdtemp must succeed", parent != NULL);
+
+    char file[512];
+    char below[512];
+    (void)snprintf(file, sizeof(file), "%s/file", parent);
+    (void)snprintf(below, sizeof(below), "%s/file/leaf", parent);
+
+    FILE *fp = vmaf_test_fopen(file, "w");
+    mu_assert("creating the regular file must succeed", fp != NULL);
+    mu_assert("closing the regular file must succeed", fclose(fp) == 0);
+
+    errno = 0;
+    const int rc_file = mkdirp(file, 0770);
+    const int errno_file = errno;
+    errno = 0;
+    const int rc_below = mkdirp(below, 0770);
+    const int errno_below = errno;
+
+    (void)remove(file);
+    RMDIR(parent);
+
+    mu_assert("mkdirp on a regular file must fail with EEXIST",
+              rc_file == -1 && errno_file == EEXIST);
+    mu_assert("mkdirp below a regular file must fail with ENOTDIR",
+              rc_below == -1 && errno_below == ENOTDIR);
+    return NULL;
+}
+
 char *run_tests(void)
 {
     mu_run_test(test_mkdirp_null_path);
@@ -241,6 +276,7 @@ char *run_tests(void)
 #ifdef _WIN32
     mu_run_test(test_mkdirp_from_drive_root_cwd);
 #endif
+    mu_run_test(test_mkdirp_regular_file_prefix);
     return NULL;
 }
 
