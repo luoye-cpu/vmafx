@@ -19,15 +19,27 @@ GIT = shutil.which("git")
 
 
 class ChangelogFragmentLinksTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        # The git-fixture isolation gate copies this file into a scratch
+        # directory outside the repository; the checker is not present there.
+        if not CHECKER.is_file():
+            raise unittest.SkipTest("checker is not present in this scratch copy")
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory(prefix="changelog-links-")
         self.addCleanup(self._tmp.cleanup)
         self.repo = Path(self._tmp.name)
         self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-        self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        self.env.update(
+            GIT_CONFIG_GLOBAL=os.devnull,
+            GIT_CONFIG_NOSYSTEM="1",
+            GIT_AUTHOR_NAME="Tests",
+            GIT_AUTHOR_EMAIL="tests@example.invalid",
+            GIT_COMMITTER_NAME="Tests",
+            GIT_COMMITTER_EMAIL="tests@example.invalid",
+        )
         self.git("init", "-q")
-        self.git("config", "user.email", "tests@example.invalid")
-        self.git("config", "user.name", "Tests")
         self.git("config", "maintenance.auto", "false")
         self.git("config", "gc.auto", "0")
         self.write("README.md", "base\n")
