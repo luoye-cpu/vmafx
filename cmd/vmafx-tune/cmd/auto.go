@@ -19,10 +19,15 @@ import (
 	"github.com/VMAFx/vmafx/pkg/tune/executor"
 )
 
-// autoFlags holds flags parsed by the auto subcommand. Names and defaults
-// mirror the Python `vmaf-tune auto` argparse surface exactly.
+// autoFlags holds flags parsed by the auto subcommand. Inherited names and
+// defaults mirror the Python `vmaf-tune auto` argparse surface; the raw-YUV
+// geometry flags are fork-local additions for issue 3732.
 type autoFlags struct {
 	src               string
+	width             int
+	height            int
+	pixFmt            string
+	framerate         float64
 	targetVMAF        float64
 	maxBudgetBitrate  float64
 	allowCodecs       string
@@ -92,6 +97,16 @@ func registerAutoFlags(cmd *cobra.Command, flags *autoFlags) {
 	cmd.Flags().StringVar(&flags.src, "src", "",
 		"reference video (raw YUV or any FFmpeg-readable container); "+
 			"required unless --smoke, and with --execute")
+	cmd.Flags().IntVar(&flags.width, "width", 0,
+		"source width. Required for raw YUV (.yuv/.raw) sources; auto-probed "+
+			"from ffprobe for container sources when omitted (ADR-0548)")
+	cmd.Flags().IntVar(&flags.height, "height", 0,
+		"source height. Required for raw YUV sources; auto-probed for "+
+			"container sources when omitted (ADR-0548)")
+	cmd.Flags().StringVar(&flags.pixFmt, "pix-fmt", "yuv420p",
+		"source pixel format")
+	cmd.Flags().Float64Var(&flags.framerate, "framerate", 25.0,
+		"source framerate for raw YUV sources (default 25)")
 	cmd.Flags().Float64Var(&flags.targetVMAF, "target-vmaf", 93.0,
 		"target pooled-mean VMAF (default 93)")
 	cmd.Flags().Float64Var(&flags.maxBudgetBitrate, "max-budget-bitrate", 8000.0,
@@ -155,7 +170,7 @@ func runAuto(ctx context.Context, d deps, flags *autoFlags) error {
 		"allow_codecs", allow,
 		"smoke", flags.smoke)
 
-	plan, err := auto.RunAuto(ctx, auto.Options{
+	opts := auto.Options{
 		Src:               flags.src,
 		TargetVMAF:        flags.targetVMAF,
 		MaxBudgetKbps:     flags.maxBudgetBitrate,
@@ -165,7 +180,16 @@ func runAuto(ctx context.Context, d deps, flags *autoFlags) error {
 		Smoke:             flags.smoke,
 		Predictor:         pred,
 		Log:               d.Log,
-	})
+	}
+	if sourceNeedsRawvideoDemux(flags.src) && flags.width > 0 && flags.height > 0 {
+		opts.MetaOverride = &auto.SourceMeta{
+			Width:             flags.width,
+			Height:            flags.height,
+			ContentClass:      "live_action",
+			SampleClipSeconds: flags.sampleClipSeconds,
+		}
+	}
+	plan, err := auto.RunAuto(ctx, opts)
 	if err != nil {
 		return fmt.Errorf("auto: %w", err)
 	}
@@ -194,6 +218,18 @@ func validateAutoFlags(flags *autoFlags) ([]string, error) {
 	if flags.src == "" && (!flags.smoke || flags.execute) {
 		return nil, asUsageError(errors.New(
 			"--src is required (it may be omitted only with --smoke and without --execute)"))
+	}
+	if flags.src != "" && sourceNeedsRawvideoDemux(flags.src) && (!flags.smoke || flags.execute) {
+		if flags.width <= 0 || flags.height <= 0 {
+			return nil, asUsageError(errors.New(
+				"--width and --height are required for raw YUV sources (.yuv/.raw)"))
+		}
+		if flags.framerate <= 0 {
+			return nil, asUsageError(errors.New("--framerate must be positive for raw YUV sources"))
+		}
+		if strings.TrimSpace(flags.pixFmt) == "" {
+			return nil, asUsageError(errors.New("--pix-fmt must not be empty"))
+		}
 	}
 	allow := parseAllowCodecs(flags.allowCodecs)
 	if len(allow) == 0 {
@@ -224,13 +260,26 @@ func writePlan(path, rendered string) error {
 	return os.WriteFile(path, []byte(rendered), 0o600)
 }
 
+// autoExecutorParams maps the auto flags onto the executor defaults.
+func autoExecutorParams(flags *autoFlags) executor.Params {
+	params := executor.DefaultParams(flags.runsDir)
+	params.ExecuteAll = flags.executeAll
+	if sourceNeedsRawvideoDemux(flags.src) {
+		params.SourceIsContainer = false
+		params.Width = flags.width
+		params.Height = flags.height
+		params.PixFmt = flags.pixFmt
+		params.Framerate = flags.framerate
+	}
+	return params
+}
+
 // executePlan realises the plan's selected cell(s) through the executor.
 //
 // Exit semantics mirror the Python: a run where every executed cell failed to
 // score is an error; a run with no cells to execute is a success.
 func executePlan(ctx context.Context, d deps, flags *autoFlags, plan auto.Plan) error {
-	params := executor.DefaultParams(flags.runsDir)
-	params.ExecuteAll = flags.executeAll
+	params := autoExecutorParams(flags)
 	params.Log = d.Log
 
 	d.Log.InfoContext(ctx, "auto execute mode", "runs_dir", flags.runsDir)
