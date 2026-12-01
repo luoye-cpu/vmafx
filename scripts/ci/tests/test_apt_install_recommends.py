@@ -686,12 +686,14 @@ class AptInstallRecommendsTest(unittest.TestCase):
         locked.mkdir(parents=True)
         real_scandir = os.scandir
 
-        def scandir(path: object) -> object:
+        def scandir(path: str | os.PathLike[str]) -> Iterator[os.DirEntry[str]]:
             if Path(path) == locked:
                 raise PermissionError(errno.EACCES, "Permission denied")
             return real_scandir(path)
 
-        files, findings = _github_yaml_files(github, scandir=scandir)
+        result = _github_yaml_files(github, scandir=scandir)
+        assert result is not None
+        files, findings = result
         self.assertEqual(files, set())
         self.assertEqual(findings, [f"{locked}: cannot scan directory: Permission denied"])
 
