@@ -121,3 +121,10 @@ boundary rule above applies to `run: |` lines. The shell of an
 ONNX Runtime step is the step's `shell`, else the job's `defaults.run.shell`,
 else the workflow's; the step is refused when that shell is not `bash` or when
 a `defaults`, `run` or `shell` key on that path repeats.
+
+### Status update 2026-12-02
+
+Non-helper heredoc payloads in container files are blanked before scanning, so a
+`#` or escaped `<<` in a `RUN cat`, `RUN echo` or `RUN printf` header cannot make
+the payload look like instructions or hide a later `ARG`/`ENV` pin. A heredoc
+that itself names the helper remains refused by the canonical `RUN` grammar.

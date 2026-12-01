@@ -798,6 +798,34 @@ class TestOrtGuard(unittest.TestCase):
                     (1, [f"{container}:{line_no}: {SHAPE_FINDING}"]),
                 )
 
+    def test_container_non_helper_heredoc_payload_is_not_scanned(self) -> None:
+        container = Path(self.temp.name) / "Containerfile"
+        call = (
+            "RUN python3 scripts/ci/ort_nuget_install.py --package cpu "
+            '--version "$ORT_VERSION" --prefix /usr/local\n'
+        )
+        headers = (
+            "RUN cat a#b <<EOF",
+            "RUN echo # <<EOF",
+            "RUN cat <<EOF # note",
+            "RUN cat <<\\EOF",
+        )
+        for header in headers:
+            with self.subTest(header=header):
+                container.write_text(
+                    "FROM base\nARG ORT_VERSION=1.30.0\n"
+                    + header
+                    + "\nFROM payload\n"
+                    + "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.99.0\n"
+                    + "EOF\n"
+                    + call,
+                    encoding="utf-8",
+                )
+                self.assertEqual(
+                    guard.check_tarball_pins(files=[container]),
+                    (0, []),
+                )
+
     def test_container_canonical_shapes_and_installer_flags_accepted(self) -> None:
         installer_src = (ROOT / "scripts/ci/ort_nuget_install.py").read_text(encoding="utf-8")
         installer_flags = set(re.findall(r'add_argument\("(--[a-z-]+)"', installer_src))
