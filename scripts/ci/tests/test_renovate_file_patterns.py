@@ -11,7 +11,6 @@ the local/CI guard. See docs/research/renovate-file-pattern-delimiters.md.
 
 from __future__ import annotations
 
-import fnmatch
 import json
 import os
 import re
@@ -809,17 +808,51 @@ def _manager_enabled_by_list(config: dict[str, Any], manager: str) -> bool:
     return not enabled_managers or manager in enabled_managers
 
 
-def _is_ignored_by_renovate(path: str, ignore_paths: list[str]) -> bool:
-    """Mirror Renovate ignorePaths matching (Renovate main 208cd854196d,
-    lib/workers/repository/extract/file-match.ts:32-35): substring or glob."""
+def _ignore_path_regex(pattern: str) -> re.Pattern[str] | None:
+    """Over-approximate minimatch(pattern, {dot: true}) for one ignorePaths entry
+    (Renovate lib/workers/repository/extract/file-match.ts:32-35):
+    * and ? may also cross /, and **/ may also match no directory, so a modeled
+    entry never matches fewer paths than Renovate. Braces, classes, extglobs,
+    negation and any other character outside _GLOB_ALLOWED_CHARS are not
+    modeled (None)."""
+    if not pattern or len(pattern) > MAX_PATTERN_LENGTH:
+        return None
+    if any(char not in _GLOB_ALLOWED_CHARS for char in pattern):
+        return None
+    translated = re.escape(pattern).replace(r"\*\*/", "(?:.*/)?")
+    return re.compile(translated.replace(r"\*", ".*").replace(r"\?", "."), re.DOTALL)
+
+
+def _is_ignored_by_renovate(path: str, ignore_paths: list[str]) -> bool | None:
+    """Mirror Renovate ignorePaths matching (Renovate
+    lib/workers/repository/extract/file-match.ts:32-35): substring or glob.
+    True when an entry is a substring of path or its _ignore_path_regex
+    matches; None (undecided, fail closed) when the list exceeds
+    MAX_IGNORE_PATHS or an entry that matched neither way is not modeled."""
     if len(ignore_paths) > MAX_IGNORE_PATHS:
-        return True
-    # fnmatchcase stands in for minimatch(..., {dot: true}); its * also matches /,
-    # which errs toward reporting a file ignored (fail closed).
-    return any(
-        pattern in path or fnmatch.fnmatchcase(path, pattern)
-        for pattern in ignore_paths[:MAX_IGNORE_PATHS]
-    )
+        return None
+    undecided = False
+    for pattern in ignore_paths:
+        if pattern in path:
+            return True
+        compiled = _ignore_path_regex(pattern)
+        if compiled is None:
+            undecided = True
+        elif compiled.fullmatch(path):
+            return True
+    return None if undecided else False
+
+
+def _ignore_path_findings(ignore_paths: list[str]) -> list[str]:
+    """One finding per uv pin file that Renovate ignores or the check cannot decide."""
+    findings: list[str] = []
+    for path in (TOOLING_INPUT, LOCK_MANIFEST):
+        ignored = _is_ignored_by_renovate(path, ignore_paths)
+        if ignored is None:
+            findings.append(f"{path}: ignorePaths holds a pattern the uv check does not model")
+        elif ignored:
+            findings.append(f"{path}: ignored by Renovate")
+    return findings
 
 
 def _fold_uv_pin_rules(
