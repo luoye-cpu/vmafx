@@ -435,7 +435,7 @@ def _rust_toolchain_file_problems(root: Path, rust_want: str) -> list[str]:
 
 def _rust_manifest_problems(root: Path, rust_want: str) -> list[str]:
     problems: list[str] = []
-    release_profiles: dict[str, dict] = {}
+    release_profiles: dict[str, dict[str, object]] = {}
     for rel in RUST_MANIFESTS:
         try:
             data = tomllib.loads((root / rel).read_text(encoding="utf-8"))
@@ -459,7 +459,9 @@ def _rust_manifest_problems(root: Path, rust_want: str) -> list[str]:
     return problems
 
 
-def _release_profile_problems(release_profiles: dict[str, dict], baseline_rel: str) -> list[str]:
+def _release_profile_problems(
+    release_profiles: dict[str, dict[str, object]], baseline_rel: str
+) -> list[str]:
     """Compare every [profile.release] with the baseline manifest."""
     baseline = release_profiles.get(baseline_rel)
     if baseline is None:
