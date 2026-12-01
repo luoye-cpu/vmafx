@@ -146,7 +146,9 @@ extern "C" int mkdirp(const char *path, mode_t mode)
              * state, but keep the original error for a file or a real failure. */
             if (path_is_directory(prefix))
                 continue;
-            errno = mkdir_errno;
+            /* A file in the middle of the path is ENOTDIR for the full path, as
+             * `mkdir -p` reports it; the leaf itself keeps EEXIST. */
+            errno = (mkdir_errno == EEXIST && pos < pathname.size()) ? ENOTDIR : mkdir_errno;
             return -1;
         }
     }
