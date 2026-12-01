@@ -910,7 +910,7 @@ def _uv_group_finding(
     Stricter than Renovate, which compares slugify(groupSlug or groupName): this
     compares the configured groupSlug values, so it never misses a split branch
     but also reports a slug that only one pin sets, even when it equals the
-    slug from groupName. The effective automerge must stay
+    slug Renovate derives from groupName. The effective automerge must stay
     False for both pins, so uv updates are reviewed."""
     rules = config["packageRules"]
     shared = {index for index, rule in enumerate(rules) if rule.get("groupName") == UV_GROUP}
@@ -1498,6 +1498,64 @@ class UvLockGeneratorGroup(unittest.TestCase):
             f"uv (patch): uv pins have mismatched groupSlug ('uv-pip-only' vs {reset!r})",
             self.findings(top_and_pip_slug),
         )
+
+    def test_shared_group_name_resets_inherited_slug(self) -> None:
+        """Negative: the shared rule resets top-slug; a pip-only rule restoring
+        it splits the pins."""
+        pip_restore = {
+            "matchManagers": ["pip_requirements"],
+            "matchFileNames": [TOOLING_INPUT],
+            "matchPackageNames": ["uv"],
+            "groupSlug": "top-slug",
+        }
+
+        def top_slug_pip_restore(cfg: dict[str, Any]) -> None:
+            cfg["groupSlug"] = "top-slug"
+            cfg["packageRules"].append(pip_restore)
+
+        reset = ("slugify", UV_GROUP)
+        self.assertIn(
+            f"uv (patch): uv pins have mismatched groupSlug ('top-slug' vs {reset!r})",
+            self.findings(top_slug_pip_restore),
+        )
+
+    def test_uv_pins_must_not_automerge(self) -> None:
+        """Negative and positive: a later automerge true reaches the pins unless
+        set False again."""
+        later = {
+            "matchDatasources": ["pypi"],
+            "matchFileNames": [TOOLING_INPUT, LOCK_MANIFEST],
+            "matchPackageNames": ["uv"],
+            "automerge": True,
+        }
+        pip_only = {
+            **later,
+            "matchManagers": ["pip_requirements"],
+            "matchFileNames": [TOOLING_INPUT],
+        }
+        pins = ((TOOLING_INPUT, "pip_requirements"), (LOCK_MANIFEST, "custom.regex"))
+
+        def automerged(count: int) -> list[str]:
+            return [
+                f"{path}: {manager} uv ({kind}) automerge is True, not False"
+                for kind in ("patch", "minor", "major")
+                for path, manager in pins[:count]
+            ]
+
+        self.assertEqual(
+            self.findings(lambda cfg: cfg["packageRules"].append(later)), automerged(2)
+        )
+        self.assertEqual(
+            self.findings(lambda cfg: cfg["packageRules"].append(pip_only)),
+            automerged(1),
+        )
+        self.assertEqual(
+            self.findings(
+                lambda cfg: cfg["packageRules"].extend([later, {**later, "automerge": False}])
+            ),
+            [],
+        )
+        self.assertEqual(self.findings(lambda cfg: cfg.update(automerge=True)), [])
 
     def test_match_strings_reading_nothing_fails(self) -> None:
         def miss(config: dict[str, Any]) -> None:
