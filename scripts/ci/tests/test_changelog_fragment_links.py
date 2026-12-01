@@ -107,6 +107,21 @@ class ChangelogFragmentLinksTests(unittest.TestCase):
         result = self.run_check()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_reference_style_link_passes(self) -> None:
+        self.write(
+            "changelog.d/fixed/reference.md",
+            "- See [evidence][ev].\n\n[ev]: docs/evidence.md\n",
+        )
+        self.commit()
+        result = self.run_check()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_reference_definition_without_a_use_fails(self) -> None:
+        fragment = "changelog.d/fixed/unused-reference.md"
+        self.write(fragment, "- No link here.\n\n[ev]: docs/evidence.md\n")
+        self.commit()
+        self.assert_fails(self.run_check(), fragment)
+
     def test_new_fragment_with_a_tracked_directory_link_fails(self) -> None:
         fragment = "changelog.d/changed/new.md"
         self.write("scripts/tool.py", "VALUE = 1\n")

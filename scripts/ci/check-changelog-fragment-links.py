@@ -33,6 +33,8 @@ FENCED_CODE = re.compile(r"(?ms)^[ \t]*(`{3,}|~{3,}).*?^[ \t]*\1[ \t]*$")
 INLINE_CODE = re.compile(r"(`+)(.*?)\1", re.DOTALL)
 HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 INLINE_LINK = re.compile(r"(?<!!)\[[^\]]*\]\(([^)]+)\)")
+REFERENCE_LINK = re.compile(r"(?<!!)\[([^\]]*)\]\[([^\]]*)\]")
+REFERENCE_DEFINITION = re.compile(r"(?m)^[ \t]{0,3}\[([^\]]+)\]:[ \t]*(?:<([^>]+)>|(\S+))")
 GIT = shutil.which("git")
 
 
@@ -83,6 +85,33 @@ def _without_code(text: str) -> str:
     text = FENCED_CODE.sub("", text)
     text = INLINE_CODE.sub("", text)
     return HTML_COMMENT.sub("", text)
+
+
+def _normalize_label(label: str) -> str:
+    return re.sub(r"\s+", " ", label.strip()).casefold()
+
+
+def _reference_definitions(text: str) -> dict[str, str]:
+    """Map reference labels to their destinations (first definition wins)."""
+    definitions: dict[str, str] = {}
+    for match in REFERENCE_DEFINITION.finditer(text):
+        label = _normalize_label(match.group(1))
+        target = match.group(2) or match.group(3) or ""
+        if label and target and label not in definitions:
+            definitions[label] = target
+    return definitions
+
+
+def _markdown_links(text: str) -> list[str]:
+    """Return inline and reference-style link destinations in *text*."""
+    definitions = _reference_definitions(text)
+    links = [_link_target(match) for match in INLINE_LINK.findall(text)]
+    for text_label, reference_label in REFERENCE_LINK.findall(text):
+        label = _normalize_label(reference_label or text_label)
+        target = definitions.get(label)
+        if target is not None:
+            links.append(_link_target(target))
+    return links
 
 
 def _link_target(raw: str) -> str:
@@ -142,7 +171,7 @@ def _is_evidence(candidate: str, tracked: set[str]) -> bool:
 
 def _finding(path: Path, root: Path, tracked: set[str]) -> str | None:
     text = _without_code(path.read_text(encoding="utf-8"))
-    links = [_link_target(match) for match in INLINE_LINK.findall(text)]
+    links = _markdown_links(text)
     evidence = [
         target
         for target in links
