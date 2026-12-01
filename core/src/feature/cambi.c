@@ -1758,14 +1758,17 @@ static int cambi_score(VmafPicture *pics, uint16_t window_size, double topk,
             int err = vmaf_cambi_dump_c_values(heatmaps_files, buffers->c_values, scaled_width,
                                                scaled_height, scale, window_size, num_diffs,
                                                buffers->diff_weights, frame);
-            if (err)
+            if (err) {
                 return err;
+            }
         }
 
         double pooled;
-        if (!spatial_pooling_sparse(buffers->c_values, topk, scaled_width, scaled_height, &pooled))
+        if (!spatial_pooling_sparse(buffers->c_values, topk, scaled_width, scaled_height,
+                                    &pooled)) {
             pooled =
                 vmaf_cambi_spatial_pooling(buffers->c_values, topk, scaled_width, scaled_height);
+        }
         scores_per_scale[scale] = pooled;
     }
 
