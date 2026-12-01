@@ -5,6 +5,25 @@
  * SPDX-License-Identifier: EUPL-1.2
  */
 
+    mu_assert("mkdirp on a regular file must fail with EEXIST",
+              rc_file == -1 && errno_file == EEXIST);
+    mu_assert("mkdirp below a regular file must fail with ENOTDIR",
+              rc_below == -1 && errno_below == ENOTDIR);
+    (void)remove(file);
+    errno = 0;
+    const int rc_below = mkdirp(below, 0770);
+    const int errno_below = errno;
+    errno = 0;
+    const int rc_file = mkdirp(file, 0770);
+    const int errno_file = errno;
+    FILE *fp = vmaf_test_fopen(file, "w");
+    mu_assert("creating the regular file must succeed", fp != NULL);
+    mu_assert("closing the regular file must succeed", fclose(fp) == 0);
+    char file[512];
+    char below[512];
+    (void)snprintf(file, sizeof(file), "%s/file", parent);
+    (void)snprintf(below, sizeof(below), "%s/file/leaf", parent);
+static char *test_mkdirp_regular_file_prefix(void)
 /* Coverage push for core/src/feature/mkdirp.c (0% baseline).
  *
  * mkdirp is the recursive-mkdir helper consumed by cambi.c's heatmap
@@ -38,6 +57,7 @@
 
 #include "feature/mkdirp.h"
 #include "test.h"
+#include "test_fopen.h"
 
 /* Portable mkdtemp replacement: MSYS2/MinGW64 in GitHub Actions does not
  * expose a usable /tmp from the MINGW64 shell.  On _WIN32 we query
@@ -49,6 +69,8 @@
  * The caller must remove the resulting directory via rmdir / _rmdir. */
 static char *portable_mkdtemp(char *tmpl, size_t tmpl_len)
 {
+    /* A regular file is not a directory: mkdirp must fail on the file itself
+     * (EEXIST, as `mkdir -p` reports) and on any path below it (ENOTDIR). */
 #ifdef _WIN32
     char base[MAX_PATH];
     DWORD baselen = GetTempPathA((DWORD)sizeof(base), base);
@@ -238,6 +260,7 @@ char *run_tests(void)
     mu_run_test(test_mkdirp_single_level);
     mu_run_test(test_mkdirp_idempotent_eexist);
     mu_run_test(test_mkdirp_normalize_double_slash);
+    mu_run_test(test_mkdirp_regular_file_prefix);
 #ifdef _WIN32
     mu_run_test(test_mkdirp_from_drive_root_cwd);
 #endif
