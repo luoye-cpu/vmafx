@@ -5,25 +5,6 @@
  * SPDX-License-Identifier: EUPL-1.2
  */
 
-    mu_assert("mkdirp on a regular file must fail with EEXIST",
-              rc_file == -1 && errno_file == EEXIST);
-    mu_assert("mkdirp below a regular file must fail with ENOTDIR",
-              rc_below == -1 && errno_below == ENOTDIR);
-    (void)remove(file);
-    errno = 0;
-    const int rc_below = mkdirp(below, 0770);
-    const int errno_below = errno;
-    errno = 0;
-    const int rc_file = mkdirp(file, 0770);
-    const int errno_file = errno;
-    FILE *fp = vmaf_test_fopen(file, "w");
-    mu_assert("creating the regular file must succeed", fp != NULL);
-    mu_assert("closing the regular file must succeed", fclose(fp) == 0);
-    char file[512];
-    char below[512];
-    (void)snprintf(file, sizeof(file), "%s/file", parent);
-    (void)snprintf(below, sizeof(below), "%s/file/leaf", parent);
-static char *test_mkdirp_regular_file_prefix(void)
 /* Coverage push for core/src/feature/mkdirp.c (0% baseline).
  *
  * mkdirp is the recursive-mkdir helper consumed by cambi.c's heatmap
@@ -51,6 +32,12 @@ static char *test_mkdirp_regular_file_prefix(void)
 #ifdef _WIN32
 #include <windows.h>
 #include <direct.h> /* _rmdir */
+/* MSVC / MinGW's <sys/stat.h> ships _S_IFMT / _S_IFDIR but not the POSIX
+ * S_ISDIR macro that this test uses to introspect mode bits. Define it
+ * here so the cross-platform stat()-result check below compiles. */
+#ifndef S_ISDIR
+#define S_ISDIR(mode) (((mode) & _S_IFMT) == _S_IFDIR)
+#endif
 #else
 #include <unistd.h>
 #endif
@@ -69,8 +56,6 @@ static char *test_mkdirp_regular_file_prefix(void)
  * The caller must remove the resulting directory via rmdir / _rmdir. */
 static char *portable_mkdtemp(char *tmpl, size_t tmpl_len)
 {
-    /* A regular file is not a directory: mkdirp must fail on the file itself
-     * (EEXIST, as `mkdir -p` reports) and on any path below it (ENOTDIR). */
 #ifdef _WIN32
     char base[MAX_PATH];
     DWORD baselen = GetTempPathA((DWORD)sizeof(base), base);
@@ -95,16 +80,11 @@ static char *portable_mkdtemp(char *tmpl, size_t tmpl_len)
 #endif
 }
 #define MKDTEMP(tmpl, len) portable_mkdtemp(tmpl, len)
-
-static int remove_dir(const char *p)
-{
 #ifdef _WIN32
-    return _rmdir(p);
+#define RMDIR(p) (void)_rmdir(p)
 #else
-    return rmdir(p);
+#define RMDIR(p) (void)rmdir(p)
 #endif
-}
-#define RMDIR(p) (void)remove_dir(p)
 
 static char *test_mkdirp_null_path(void)
 {
@@ -126,10 +106,13 @@ static char *test_mkdirp_single_level(void)
     int rc = mkdirp(path, 0770);
     mu_assert("mkdirp single-level must succeed", rc == 0);
 
+    struct stat st;
+    int rc_stat = stat(path, &st);
+    mu_assert("mkdirp must actually create the directory", rc_stat == 0 && S_ISDIR(st.st_mode));
+
     /* Cleanup. */
-    const int rc_rm = remove_dir(path);
+    RMDIR(path);
     RMDIR(parent);
-    mu_assert("mkdirp must actually create the directory", rc_rm == 0);
     return NULL;
 }
 
@@ -198,18 +181,19 @@ static char *test_mkdirp_normalize_double_slash(void)
     char clean[512];
     (void)snprintf(clean, sizeof(clean), "%s/a/b/c", parent);
 
-    /* Cleanup deepest-first. A 0 return from remove_dir(clean) proves mkdirp
-     * created the normalized leaf, so the test needs no separate check on the
-     * name. */
+    struct stat st;
+    int rc_stat = stat(clean, &st);
+    mu_assert("mkdirp must create the normalized nested path", rc_stat == 0 && S_ISDIR(st.st_mode));
+
+    /* Cleanup deepest-first. */
     char d2[512];
     char d1[512];
     (void)snprintf(d2, sizeof(d2), "%s/a/b", parent);
     (void)snprintf(d1, sizeof(d1), "%s/a", parent);
-    const int rc_rm = remove_dir(clean);
+    RMDIR(clean);
     RMDIR(d2);
     RMDIR(d1);
     RMDIR(parent);
-    mu_assert("mkdirp must create the normalized nested path", rc_rm == 0);
     return NULL;
 }
 
@@ -261,25 +245,73 @@ static char *test_mkdirp_from_drive_root_cwd(void)
 }
 #endif
 
+static int prepare_regular_file_prefix_case(char **tmpl_out, char **file_out, char **below_out)
+{
+    char *tmpl = (char *)malloc(260);
+    if (tmpl == NULL)
+        return -1;
+
+    if (MKDTEMP(tmpl, 260) == NULL) {
+        free(tmpl);
+        return -1;
+    }
+
+    char *file = (char *)malloc(512);
+    if (file == NULL) {
+        free(tmpl);
+        return -1;
+    }
+
+    char *below = (char *)malloc(512);
+    if (below == NULL) {
+        free(file);
+        free(tmpl);
+        return -1;
+    }
+    (void)snprintf(file, 512, "%s/file", tmpl);
+    (void)snprintf(below, 512, "%s/file/leaf", tmpl);
+
+    FILE *fp = vmaf_test_fopen(file, "w");
+    if (fp == NULL) {
+        free(file);
+        free(below);
+        free(tmpl);
+        return -1;
+    }
+    if (fclose(fp) != 0) {
+        (void)remove(file);
+        free(file);
+        free(below);
+        free(tmpl);
+        return -1;
+    }
+
+    *tmpl_out = tmpl;
+    *file_out = file;
+    *below_out = below;
+    return 0;
+}
+
+static void cleanup_regular_file_prefix_case(char *tmpl, char *file, char *below)
+{
+    (void)remove(file);
+    RMDIR(tmpl);
+    free(file);
+    free(below);
+    free(tmpl);
+}
+
 static char *test_mkdirp_regular_file_prefix(void)
 {
     /* A regular file is not a directory: mkdirp must fail on the file itself
-     * (EEXIST, as `mkdir -p` reports) and on any path below it (ENOTDIR). */
-    char *tmpl = (char *)malloc(260);
-    mu_assert("allocating the mkdtemp template must succeed", tmpl != NULL);
-    char *parent = MKDTEMP(tmpl, 260);
-    mu_assert("mkdtemp must succeed", parent != NULL);
-
-    char *file = (char *)malloc(512);
-    char *below = (char *)malloc(512);
-    mu_assert("allocating the file path must succeed", file != NULL);
-    mu_assert("allocating the below-file path must succeed", below != NULL);
-    (void)snprintf(file, 512, "%s/file", parent);
-    (void)snprintf(below, 512, "%s/file/leaf", parent);
-
-    FILE *fp = vmaf_test_fopen(file, "w");
-    mu_assert("creating the regular file must succeed", fp != NULL);
-    mu_assert("closing the regular file must succeed", fclose(fp) == 0);
+     * (EEXIST, as `mkdir -p` reports) and on any path below it (ENOTDIR).
+     * Keep setup and teardown in helpers so every failure path owns no
+     * buffer and the test body stays within the tidy branch threshold. */
+    char *tmpl = NULL;
+    char *file = NULL;
+    char *below = NULL;
+    const int setup = prepare_regular_file_prefix_case(&tmpl, &file, &below);
+    mu_assert("preparing the regular-file prefix case must succeed", setup == 0);
 
     errno = 0;
     const int rc_file = mkdirp(file, 0770);
@@ -287,16 +319,13 @@ static char *test_mkdirp_regular_file_prefix(void)
     errno = 0;
     const int rc_below = mkdirp(below, 0770);
     const int errno_below = errno;
+
+    cleanup_regular_file_prefix_case(tmpl, file, below);
+
     mu_assert("mkdirp on a regular file must fail with EEXIST",
               rc_file == -1 && errno_file == EEXIST);
     mu_assert("mkdirp below a regular file must fail with ENOTDIR",
               rc_below == -1 && errno_below == ENOTDIR);
-
-    (void)remove(file);
-    RMDIR(parent);
-    free(file);
-    free(below);
-    free(tmpl);
     return NULL;
 }
 
