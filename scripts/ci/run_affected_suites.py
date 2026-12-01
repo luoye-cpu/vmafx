@@ -519,6 +519,8 @@ def _pytest_argv(
     env: dict[str, str],
 ) -> list[str]:
     argv = [python, "-m", "pytest", "-p", "no:cacheprovider", "-rs", "-q", f"--junitxml={junit}"]
+    if suite.pytest_workers > 1:
+        argv += ["-n", str(suite.pytest_workers), "--dist", suite.pytest_dist]
     argv += _timeout_args(suite, timeout, env)
     return _via_env([*argv, *(_rewritten(suite, f) for f in files)])
 

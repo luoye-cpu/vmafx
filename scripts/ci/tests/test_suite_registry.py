@@ -284,6 +284,21 @@ class SuiteRegistryTests(unittest.TestCase):
         workers = {path.stem.removeprefix("worker-") for path in self.repo.glob("worker-*.txt")}
         self.assertEqual(workers, {"gw0", "gw1"})
 
+    def test_run_loads_xdist_and_timeout_when_plugin_autoload_is_disabled(self) -> None:
+        data = manifest()
+        data["suites"][1]["pytest"] = {"workers": 2, "dist": "loadfile"}  # type: ignore[index]
+        self.env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+        self.build(
+            {
+                "tools/test_first.py": "def test_first():\n    assert True\n",
+                "tools/test_second.py": "def test_second():\n    assert True\n",
+            },
+            data,
+        )
+        result = self.registry("run", "tools")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("pytest over 2 Python test files", result.stdout)
+
     # --- one run per test (ADR-1568) ------------------------------------------
 
     def tooling_manifest(self) -> dict[str, object]:
