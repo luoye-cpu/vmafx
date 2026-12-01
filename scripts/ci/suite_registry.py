@@ -439,8 +439,8 @@ def _run_pytest(
     would leave the virtual environment that holds the tooling lock. Every
     test has a pytest-timeout deadline, so a hung test fails instead of
     holding the job. With ``workers > 1`` pytest-xdist moves test files to
-    worker processes; ``--dist loadfile`` keeps each file on one worker so
-    module-level state cannot leak across files.
+    worker processes; ``--dist loadfile`` keeps every test in one file on the
+    same worker, but workers are reused, so files still need to be independent.
     """
     if not files:
         return True
@@ -449,7 +449,14 @@ def _run_pytest(
     print(f"suite-registry: pytest over {len(files)} Python test files", flush=True)
     os.chdir(root)
     parallel = ["-n", str(workers), "--dist", dist] if workers > 1 else []
-    status = int(pytest.main(["-rs", f"--timeout={PER_TEST_TIMEOUT_SECONDS}", *parallel, *files]))
+    plugin: list[str] = []
+    if os.environ.get("PYTEST_DISABLE_PLUGIN_AUTOLOAD"):
+        plugin += ["-p", "pytest_timeout"]
+        if workers > 1:
+            plugin += ["-p", "xdist.plugin"]
+    status = int(
+        pytest.main(["-rs", f"--timeout={PER_TEST_TIMEOUT_SECONDS}", *plugin, *parallel, *files])
+    )
     return status == 0
 
 
