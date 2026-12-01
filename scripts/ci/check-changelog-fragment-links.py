@@ -8,9 +8,9 @@ commands and tracked evidence links.  The Unreleased block is rendered from
 the fragments under ``changelog.d/``, so the fragment is the right place to
 enforce the rule before the render copies an unlinked claim into CHANGELOG.md.
 
-Only fragments added by the pull request are checked.  The accumulated
-Unreleased block predates this gate, and rewriting it is a separate change;
-existing fragments stay as they are.
+Only fragments added or renamed by the pull request are checked.  The
+accumulated Unreleased block predates this gate, and rewriting it is a
+separate change; existing fragments stay as they are.
 
 Exit: 0 clean, 1 finding, 2 usage error.
 """
@@ -29,25 +29,33 @@ from typing import Sequence
 FRAGMENT_ROOT = "changelog.d"
 FRAGMENT_PARTS = 3
 SECTIONS = frozenset({"added", "changed", "deprecated", "removed", "fixed", "security"})
-FENCED_CODE = re.compile(r"(?ms)^[ \t]*(`{3,}|~{3,}).*?^[ \t]*\1[ \t]*$")
+FENCE_OPEN = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})(.*)$")
+FENCE_CLOSE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$")
+HTML_PRE_BLOCK = re.compile(r"<pre\b[^>]*>.*?</pre\s*>", re.IGNORECASE | re.DOTALL)
+HTML_PRE_UNCLOSED = re.compile(r"<pre\b.*\Z", re.IGNORECASE | re.DOTALL)
 INLINE_CODE = re.compile(r"(`+)(.*?)\1", re.DOTALL)
 HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
-INLINE_LINK = re.compile(r"(?<!!)\[[^\]]*\]\(([^)]+)\)")
-REFERENCE_LINK = re.compile(r"(?<!!)\[([^\]]*)\]\[([^\]]*)\]")
-SHORTCUT_LINK = re.compile(r"(?<![!\]])\[([^\]\n]+)\](?!\s*(?:[\(\[]|:))")
+INLINE_LINK_START = re.compile(r"(?<!!)\[([^\]]*)\]\(")
+REFERENCE_LINK = re.compile(r"(?<!\\)\[([^\]]*)\]\[([^\]]*)\]")
+SHORTCUT_LINK = re.compile(r"(?<![!\\\]])\[([^\]\n]+)\](?!\s*(?:[\(\[]|:))")
 REFERENCE_DEFINITION = re.compile(r"(?m)^[ \t]{0,3}\[([^\]]+)\]:[ \t]*(?:<([^>]+)>|(\S+))")
 GIT = shutil.which("git")
+GIT_TIMEOUT_SECONDS = 60
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
     if GIT is None:
         raise RuntimeError("git is not on PATH")
-    return subprocess.run(  # noqa: S603 - fixed git argv in the checked repository
-        [GIT, "-C", str(root), *args],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    try:
+        return subprocess.run(  # noqa: S603 - fixed git argv in the checked repository
+            [GIT, "-C", str(root), *args],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=GIT_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"git {args[0]} timed out after {GIT_TIMEOUT_SECONDS}s") from exc
 
 
 def _tracked_paths(root: Path) -> set[str]:
@@ -58,19 +66,47 @@ def _tracked_paths(root: Path) -> set[str]:
 
 
 def _new_fragments(root: Path, base_ref: str) -> list[str]:
+    """Return added and renamed-to fragment paths.
+
+    ``--name-status -z`` is needed rather than ``--name-only``: a rename has
+    two paths, and only the destination is the new fragment.  ``--name-only``
+    would also return the deleted source, which would then look like a missing
+    fragment.
+    """
     result = _git(
         root,
         "diff",
-        "--name-only",
-        "--diff-filter=A",
+        "--name-status",
         "-z",
+        "--diff-filter=AR",
         f"{base_ref}...HEAD",
         "--",
         FRAGMENT_ROOT,
     )
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or f"cannot diff against {base_ref}")
-    return sorted(path for path in result.stdout.split("\0") if _is_fragment(path))
+
+    fields = result.stdout.split("\0")
+    fragments: list[str] = []
+    index = 0
+    while index + 1 < len(fields):
+        status = fields[index]
+        if not status:
+            break
+        if status[0] in {"R", "C"}:
+            if index + 2 >= len(fields):
+                break
+            _old_path = fields[index + 1]
+            new_path = fields[index + 2]
+            index += 3
+            if _is_fragment(new_path):
+                fragments.append(new_path)
+        else:
+            path = fields[index + 1]
+            index += 2
+            if _is_fragment(path):
+                fragments.append(path)
+    return sorted(set(fragments))
 
 
 def _is_fragment(relative: str) -> bool:
@@ -82,10 +118,46 @@ def _is_fragment(relative: str) -> bool:
 
 
 def _without_code(text: str) -> str:
-    """Drop fenced blocks, inline code and HTML comments before link scanning."""
-    text = FENCED_CODE.sub("", text)
-    text = INLINE_CODE.sub("", text)
-    return HTML_COMMENT.sub("", text)
+    """Drop comments, fenced/indented code, raw ``<pre>`` and inline code."""
+    text = HTML_COMMENT.sub("", text)
+    text = HTML_PRE_BLOCK.sub("", text)
+    text = HTML_PRE_UNCLOSED.sub("", text)
+
+    lines: list[str] = []
+    fence_char: str | None = None
+    fence_len = 0
+    indented = False
+    previous_blank = True
+    for line in text.splitlines(keepends=True):
+        if fence_char is not None:
+            close = FENCE_CLOSE.match(line)
+            if close and close.group(1)[0] == fence_char and len(close.group(1)) >= fence_len:
+                fence_char = None
+            previous_blank = False
+            continue
+
+        if indented:
+            if line.strip() == "" or line.startswith(("    ", "\t")):
+                previous_blank = line.strip() == ""
+                continue
+            indented = False
+
+        open_fence = FENCE_OPEN.match(line)
+        if open_fence and not (open_fence.group(1)[0] == "`" and "`" in open_fence.group(2)):
+            fence_char = open_fence.group(1)[0]
+            fence_len = len(open_fence.group(1))
+            previous_blank = False
+            continue
+
+        if previous_blank and line.startswith(("    ", "\t")):
+            indented = True
+            previous_blank = False
+            continue
+
+        lines.append(line)
+        previous_blank = line.strip() == ""
+
+    return INLINE_CODE.sub("", "".join(lines))
 
 
 def _normalize_label(label: str) -> str:
@@ -103,10 +175,60 @@ def _reference_definitions(text: str) -> dict[str, str]:
     return definitions
 
 
+def _escaped(text: str, index: int) -> bool:
+    """Return true when the character at ``index`` has an odd run of backslashes."""
+    backslashes = 0
+    index -= 1
+    while index >= 0 and text[index] == "\\":
+        backslashes += 1
+        index -= 1
+    return backslashes % 2 == 1
+
+
+def _inline_destination(text: str, start: int) -> str | None:
+    """Read a balanced inline-link destination, including parentheses."""
+    if start < len(text) and text[start] == "<":
+        end = text.find(">", start + 1)
+        return text[start + 1 : end] if end != -1 else None
+
+    depth = 0
+    index = start
+    while index < len(text):
+        char = text[index]
+        if char == "\\" and index + 1 < len(text):
+            index += 2
+            continue
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            if depth == 0:
+                return text[start:index]
+            depth -= 1
+        elif char == "\n":
+            return None
+        index += 1
+    return None
+
+
+def _link_target(raw: str) -> str:
+    raw = raw.strip()
+    if raw.startswith("<") and ">" in raw:
+        raw = raw[1 : raw.index(">")]
+    else:
+        raw = raw.split(maxsplit=1)[0] if raw else ""
+    return re.sub(r"\\([\\()\[\]])", r"\1", raw)
+
+
 def _markdown_links(text: str) -> list[str]:
     """Return inline, full/collapsed and shortcut reference link destinations."""
     definitions = _reference_definitions(text)
-    links = [_link_target(match) for match in INLINE_LINK.findall(text)]
+    links: list[str] = []
+    for match in INLINE_LINK_START.finditer(text):
+        if _escaped(text, match.start()):
+            continue
+        target = _inline_destination(text, match.end())
+        if target is not None:
+            links.append(_link_target(target))
     for text_label, reference_label in REFERENCE_LINK.findall(text):
         label = _normalize_label(reference_label or text_label)
         target = definitions.get(label)
@@ -119,19 +241,12 @@ def _markdown_links(text: str) -> list[str]:
     return links
 
 
-def _link_target(raw: str) -> str:
-    raw = raw.strip()
-    if raw.startswith("<") and ">" in raw:
-        return raw[1 : raw.index(">")]
-    return raw.split(maxsplit=1)[0] if raw else ""
+def _candidate_paths(target: str) -> list[str]:
+    """Return repository-relative paths for a link as rendered in CHANGELOG.md.
 
-
-def _candidate_paths(fragment: Path, root: Path, target: str) -> list[str]:
-    """Return repository-relative paths to try for a Markdown link target.
-
-    Fragments render at the repository root, so both ``docs/...`` and
-    ``../../docs/...`` appear in existing fragments.  Try the render-root
-    reading first, then the fragment-relative reading.
+    Fragments are copied into the repository-root changelog, so a fragment-
+    relative target such as ``../../docs/evidence.md`` would render as a broken
+    link.  Only root-relative paths are evidence.
     """
     target = target.split("#", 1)[0].split("?", 1)[0].replace("\\", "/")
     if not target or target.startswith("#"):
@@ -142,23 +257,10 @@ def _candidate_paths(fragment: Path, root: Path, target: str) -> list[str]:
         # A leading slash is a site-root link, not a repository-relative path.
         return []
 
-    candidates: list[str] = []
     normalized = posixpath.normpath(target)
-    if normalized not in {"", ".", ".."} and not normalized.startswith("../"):
-        candidates.append(normalized)
-
-    try:
-        relative = (fragment.parent / target).resolve().relative_to(root.resolve())
-    except ValueError:
-        pass
-    else:
-        candidates.append(relative.as_posix())
-
-    unique: list[str] = []
-    for candidate in candidates:
-        if candidate not in unique:
-            unique.append(candidate)
-    return unique
+    if normalized in {"", ".", ".."} or normalized.startswith("../"):
+        return []
+    return [normalized]
 
 
 def _is_tracked(candidate: str, tracked: set[str]) -> bool:
@@ -180,9 +282,7 @@ def _finding(path: Path, root: Path, tracked: set[str]) -> str | None:
     evidence = [
         target
         for target in links
-        if any(
-            _is_evidence(candidate, tracked) for candidate in _candidate_paths(path, root, target)
-        )
+        if any(_is_evidence(candidate, tracked) for candidate in _candidate_paths(target))
     ]
     if evidence:
         return None

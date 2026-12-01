@@ -193,6 +193,54 @@ class ChangelogFragmentLinksTests(unittest.TestCase):
         self.commit()
         self.assert_fails(self.run_check(), fragment)
 
+    def test_link_inside_indented_code_is_not_evidence(self) -> None:
+        fragment = "changelog.d/fixed/indented.md"
+        self.write(fragment, "- See:\n\n      [evidence](docs/evidence.md)\n")
+        self.commit()
+        self.assert_fails(self.run_check(), fragment)
+
+    def test_link_inside_raw_pre_is_not_evidence(self) -> None:
+        fragment = "changelog.d/fixed/pre.md"
+        self.write(fragment, "- See:\n\n<pre>\n[evidence](docs/evidence.md)\n</pre>\n")
+        self.commit()
+        self.assert_fails(self.run_check(), fragment)
+
+    def test_longer_closing_fence_is_honoured(self) -> None:
+        fragment = "changelog.d/fixed/long-fence.md"
+        self.write(fragment, "- See:\n\n```markdown\n[evidence](docs/evidence.md)\n````\n")
+        self.commit()
+        self.assert_fails(self.run_check(), fragment)
+
+    def test_escaped_link_is_not_evidence(self) -> None:
+        fragment = "changelog.d/fixed/escaped.md"
+        self.write(fragment, r"- See \[evidence](docs/evidence.md)." + "\n")
+        self.commit()
+        self.assert_fails(self.run_check(), fragment)
+
+    def test_parenthesized_evidence_path_passes(self) -> None:
+        self.write("docs/evidence(1).md", "# Evidence\n")
+        self.write(
+            "changelog.d/fixed/parenthesized.md",
+            "- See [evidence](docs/evidence(1).md).\n",
+        )
+        self.commit()
+        result = self.run_check()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_fragment_relative_evidence_path_fails(self) -> None:
+        fragment = "changelog.d/fixed/relative.md"
+        self.write(fragment, "- See [evidence](../../docs/evidence.md).\n")
+        self.commit()
+        self.assert_fails(self.run_check(), fragment)
+
+    def test_renamed_fragment_is_checked(self) -> None:
+        old = "changelog.d/fixed/old.md"
+        self.write(old, "- An old entry without a link.\n")
+        self.commit("old")
+        self.git("mv", old, "changelog.d/fixed/new.md")
+        self.commit("rename")
+        self.assert_fails(self.run_check("HEAD^"), "changelog.d/fixed/new.md")
+
     def test_image_is_not_evidence(self) -> None:
         fragment = "changelog.d/added/image.md"
         self.write("docs/evidence.png", "not a real image\n")
