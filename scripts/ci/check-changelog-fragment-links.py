@@ -105,9 +105,8 @@ def _candidate_paths(fragment: Path, root: Path, target: str) -> list[str]:
     if target.lower().startswith(("http://", "https://", "mailto:", "www.")):
         return []
     if target.startswith("/"):
-        target = target.lstrip("/")
-        if not target:
-            return []
+        # A leading slash is a site-root link, not a repository-relative path.
+        return []
 
     candidates: list[str] = []
     normalized = posixpath.normpath(target)
@@ -129,10 +128,7 @@ def _candidate_paths(fragment: Path, root: Path, target: str) -> list[str]:
 
 
 def _is_tracked(candidate: str, tracked: set[str]) -> bool:
-    if candidate in tracked:
-        return True
-    prefix = candidate.rstrip("/") + "/"
-    return any(path.startswith(prefix) for path in tracked)
+    return candidate in tracked
 
 
 def _is_evidence(candidate: str, tracked: set[str]) -> bool:

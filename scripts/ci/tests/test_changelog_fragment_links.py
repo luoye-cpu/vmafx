@@ -107,12 +107,18 @@ class ChangelogFragmentLinksTests(unittest.TestCase):
         result = self.run_check()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_new_fragment_with_a_tracked_directory_link_passes(self) -> None:
+    def test_new_fragment_with_a_tracked_directory_link_fails(self) -> None:
+        fragment = "changelog.d/changed/new.md"
         self.write("scripts/tool.py", "VALUE = 1\n")
-        self.write("changelog.d/changed/new.md", "- See [the tool](scripts/).\n")
+        self.write(fragment, "- See [the tool](scripts/).\n")
         self.commit()
-        result = self.run_check()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_fails(self.run_check(), fragment)
+
+    def test_root_absolute_link_is_not_evidence(self) -> None:
+        fragment = "changelog.d/fixed/absolute.md"
+        self.write(fragment, "- See [evidence](/docs/evidence.md).\n")
+        self.commit()
+        self.assert_fails(self.run_check(), fragment)
 
     def test_new_fragment_without_a_link_fails(self) -> None:
         fragment = "changelog.d/added/unlinked.md"
