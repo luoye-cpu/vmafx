@@ -1258,6 +1258,47 @@ class UvLockGeneratorGroup(unittest.TestCase):
         self.assertIn(f"{LOCK_MANIFEST}: ignored by Renovate", substring_findings)
         self.assertIn(f"{TOOLING_INPUT}: ignored by Renovate", substring_findings)
 
+    def test_unmodeled_ignore_paths_fail_closed(self) -> None:
+        """Negative and boundary: brace, class and negated entries or an
+        over-long list fail closed."""
+        undecided = [
+            f"{path}: ignorePaths holds a pattern the uv check does not model"
+            for path in (TOOLING_INPUT, LOCK_MANIFEST)
+        ]
+
+        def append_ignore_path(entry: str) -> Callable[[dict[str, Any]], None]:
+            def change(config: dict[str, Any]) -> None:
+                config["ignorePaths"].append(entry)
+
+            return change
+
+        for pattern in (
+            "requirements/locks/{tooling-tests.in,unused.in}",
+            "requirements/locks/[mt]*",
+            "!python/**",
+        ):
+            with self.subTest(pattern=pattern):
+                self.assertEqual(self.findings(append_ignore_path(pattern)), undecided)
+        self.assertEqual(
+            self.findings(
+                lambda cfg: cfg.update(ignorePaths=["unused/**"] * (MAX_IGNORE_PATHS + 1))
+            ),
+            undecided,
+        )
+
+    def test_globstar_ignore_path_also_matches_no_directory(self) -> None:
+        """Positive and negative: **/ matches zero directories, as minimatch does."""
+        self.assertEqual(
+            self.findings(
+                lambda cfg: cfg["ignorePaths"].append("requirements/locks/**/tooling-tests.in")
+            ),
+            [f"{TOOLING_INPUT}: ignored by Renovate"],
+        )
+        self.assertEqual(
+            self.findings(lambda cfg: cfg["ignorePaths"].append("requirements/locks/**/unused.in")),
+            [],
+        )
+
     def test_manifest_allows_space_before_colon(self) -> None:
         self.assertEqual(self.findings(files={LOCK_MANIFEST: '{"uv_version" : "0.13.6"}'}), [])
 
