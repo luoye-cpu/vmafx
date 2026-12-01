@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+# Copyright 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+"""Tests for scripts/ci/check-changelog-fragment-links.py."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+CHECKER = ROOT / "scripts" / "ci" / "check-changelog-fragment-links.py"
+GIT = shutil.which("git")
+
+
+class ChangelogFragmentLinksTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="changelog-links-")
+        self.addCleanup(self._tmp.cleanup)
+        self.repo = Path(self._tmp.name)
+        self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        self.git("init", "-q")
+        self.git("config", "user.email", "tests@example.invalid")
+        self.git("config", "user.name", "Tests")
+        self.git("config", "maintenance.auto", "false")
+        self.git("config", "gc.auto", "0")
+        self.write("README.md", "base\n")
+        self.write("docs/evidence.md", "# Evidence\n")
+        self.commit("base")
+
+    def git_result(self, *args: str) -> subprocess.CompletedProcess[str]:
+        if GIT is None:
+            self.skipTest("git is required to build the fixture repository")
+        return subprocess.run(  # noqa: S603 - fixed git argv in a temporary repository
+            [GIT, "-C", str(self.repo), *args],
+            check=False,
+            capture_output=True,
+            env=self.env,
+            text=True,
+        )
+
+    def git(self, *args: str) -> subprocess.CompletedProcess[str]:
+        result = self.git_result(*args)
+        if result.returncode != 0:
+            raise AssertionError(f"git {' '.join(args)} failed: {result.stderr}")
+        return result
+
+    def write(self, relative: str, text: str) -> Path:
+        path = self.repo / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def commit(self, message: str = "change") -> None:
+        # Plumbing commits avoid Git's background maintenance, which cannot
+        # start in the local Windows sandbox and leaves ref locks behind.
+        self.git("add", "-A")
+        tree = self.git("write-tree").stdout.strip()
+        parent = self.git_result("rev-parse", "--verify", "HEAD")
+        args = ["commit-tree", tree]
+        if parent.returncode == 0:
+            args.extend(["-p", parent.stdout.strip()])
+        args.extend(["-m", message])
+        commit = self.git(*args).stdout.strip()
+        branch = self.git("symbolic-ref", "--short", "HEAD").stdout.strip()
+        ref = self.repo / ".git" / "refs" / "heads" / branch
+        ref.parent.mkdir(parents=True, exist_ok=True)
+        ref.write_text(commit + "\n", encoding="utf-8")
+
+    def run_check(self, base_ref: str = "HEAD^") -> subprocess.CompletedProcess[str]:
+        return subprocess.run(  # noqa: S603 - this interpreter runs the checker under test
+            [
+                sys.executable,
+                str(CHECKER),
+                "--root",
+                str(self.repo),
+                "--base-ref",
+                base_ref,
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
+    def assert_fails(self, result: subprocess.CompletedProcess[str], fragment: str) -> None:
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(fragment, result.stderr)
+
+    def test_new_fragment_with_a_tracked_link_passes(self) -> None:
+        self.write("changelog.d/added/new.md", "- See [evidence](docs/evidence.md).\n")
+        self.commit()
+        result = self.run_check()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_new_fragment_with_anchor_and_title_passes(self) -> None:
+        self.write(
+            "changelog.d/fixed/new.md",
+            '- See [evidence](docs/evidence.md#proof "proof").\n',
+        )
+        self.commit()
+        result = self.run_check()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_new_fragment_with_a_tracked_directory_link_passes(self) -> None:
+        self.write("scripts/tool.py", "VALUE = 1\n")
+        self.write("changelog.d/changed/new.md", "- See [the tool](scripts/).\n")
+        self.commit()
+        result = self.run_check()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_new_fragment_without_a_link_fails(self) -> None:
+        fragment = "changelog.d/added/unlinked.md"
+        self.write(fragment, "- See `docs/evidence.md` without a link.\n")
+        self.commit()
+        self.assert_fails(self.run_check(), fragment)
+
+    def test_new_fragment_with_only_an_external_link_fails(self) -> None:
+        fragment = "changelog.d/fixed/external.md"
+        self.write(fragment, "- See [the web](https://example.invalid/evidence).\n")
+        self.commit()
+        self.assert_fails(self.run_check(), fragment)
+
+    def test_new_fragment_with_only_an_untracked_link_fails(self) -> None:
+        fragment = "changelog.d/fixed/untracked.md"
+        self.write(fragment, "- See [missing](docs/missing.md).\n")
+        self.commit()
+        self.write("docs/missing.md", "not committed\n")
+        self.assert_fails(self.run_check(), fragment)
+
+    def test_new_fragment_that_links_another_fragment_fails(self) -> None:
+        fragment = "changelog.d/fixed/circular.md"
+        self.write(fragment, "- See [the fragment guide](changelog.d/README.md).\n")
+        self.commit()
+        self.assert_fails(self.run_check(), fragment)
+
+    def test_link_inside_code_is_not_evidence(self) -> None:
+        fragment = "changelog.d/fixed/code.md"
+        self.write(fragment, "- See `[evidence](docs/evidence.md)`.\n")
+        self.commit()
+        self.assert_fails(self.run_check(), fragment)
+
+    def test_link_inside_a_fence_is_not_evidence(self) -> None:
+        fragment = "changelog.d/fixed/fenced.md"
+        self.write(fragment, "- See:\n\n  ```markdown\n  [evidence](docs/evidence.md)\n  ```\n")
+        self.commit()
+        self.assert_fails(self.run_check(), fragment)
+
+    def test_image_is_not_evidence(self) -> None:
+        fragment = "changelog.d/added/image.md"
+        self.write("docs/evidence.png", "not a real image\n")
+        self.write(fragment, "- ![evidence](docs/evidence.png)\n")
+        self.commit()
+        self.assert_fails(self.run_check(), fragment)
+
+    def test_existing_unlinked_fragment_is_exempt(self) -> None:
+        self.write("changelog.d/added/old.md", "- An old unlinked entry.\n")
+        self.commit("old fragment")
+        self.write("README.md", "base and a later edit\n")
+        self.commit("unrelated")
+        result = self.run_check("HEAD^")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_modified_existing_fragment_is_exempt(self) -> None:
+        self.write("changelog.d/added/old.md", "- An old unlinked entry.\n")
+        self.commit("old fragment")
+        self.write("changelog.d/added/old.md", "- An old entry, edited without a link.\n")
+        self.commit("edit")
+        result = self.run_check("HEAD^")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_bad_base_is_a_usage_error(self) -> None:
+        result = self.run_check("no-such-revision")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("check-changelog-fragment-links:", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
