@@ -39,6 +39,8 @@ GENERATOR_RE = re.compile(r"pip-compile|uv\s+pip\s+compile|uv\s+lock")
 ORDER_FINDING = "guard, tooling install, bootstrap, bootstrap install, write and publish are missing or out of order"
 REQUIRED_STEP_FINDING = "bootstrap and write must run unconditionally and propagate failures"
 SHELL_FINDING = "bootstrap and write must set shell: bash"
+TOOLING_FINDING = "tooling install must run unconditionally in bash and propagate failures"
+STEP_KEYS = frozenset({"name", "env", "shell", "run"})
 
 
 def load(path: Path) -> dict[str, Any]:
@@ -95,7 +97,7 @@ def unconditional_refresh_command(
     step: dict[str, Any], line: int, command: str, install: str
 ) -> bool:
     """Only the reviewed setup commands may precede the required invocation."""
-    if "if" in step or "continue-on-error" in step:
+    if not set(step) <= STEP_KEYS:
         return False
     lines = step["run"].splitlines()
     prefix = lines[:line]
@@ -110,6 +112,28 @@ def unconditional_refresh_command(
         if [text.strip() for text in lines[line : line + len(block)]] != block:
             return False
     return commands == [*setup, command]
+
+
+def tooling_findings(
+    steps: list[dict[str, Any]], positions: dict[str, tuple[int, int]], installs: tuple[str, ...]
+) -> list[str]:
+    """Both tooling installs share one unconditional bash step that stops on the first failure."""
+    index = positions[installs[0]][0]
+    if positions[installs[1]][0] != index:
+        return [ORDER_FINDING]
+    step = steps[index]
+    commands = [
+        command
+        for _, command in lock_checker.logical_lines(step.get("run", ""))
+        if command and not command.startswith("#")
+    ]
+    if (
+        not set(step) <= STEP_KEYS
+        or step.get("shell") != "bash"
+        or commands != ["set -euo pipefail", *installs]
+    ):
+        return [TOOLING_FINDING]
+    return []
 
 
 def guard_order_findings(steps: list[dict[str, Any]]) -> list[str]:
@@ -143,6 +167,8 @@ def guard_order_findings(steps: list[dict[str, Any]]) -> list[str]:
         or positions[bootstrap][0] != positions[install][0]
     ):
         return [ORDER_FINDING]
+    if found := tooling_findings(steps, positions, markers[1:3]):
+        return found
     for marker in (bootstrap, write):
         index, line = positions[marker]
         if steps[index].get("shell") != "bash":
@@ -256,12 +282,58 @@ class PythonLockRefreshWorkflowTest(unittest.TestCase):
 
     def test_planted_optional_refresh_steps_are_reported(self) -> None:
         for command in ("bootstrap-uv", "check_python_dependency_locks.py write"):
-            for key, value in (("if", False), ("continue-on-error", True)):
+            for key, value in (
+                ("if", False),
+                ("continue-on-error", True),
+                ("background", True),
+            ):
                 with self.subTest(command=command, key=key):
                     wf = self.planted()
                     step = next(s for s in steps_of(wf) if command in s.get("run", ""))
                     step[key] = value
                     self.assertIn(REQUIRED_STEP_FINDING, shape_findings(wf, self.inputs))
+
+    def test_planted_unsafe_tooling_step_is_reported(self) -> None:
+        """Negative: a skipped, tolerated, backgrounded, non-bash or non-stopping tooling step."""
+        name = "Install the pinned uv from the tooling lock"
+        plants = (
+            ("if", False),
+            ("continue-on-error", True),
+            ("background", True),
+            ("shell", "python"),
+        )
+        for key, value in plants:
+            with self.subTest(key=key):
+                wf = self.planted()
+                step = next(s for s in steps_of(wf) if s.get("name") == name)
+                step[key] = value
+                self.assertIn(TOOLING_FINDING, shape_findings(wf, self.inputs))
+        runs = {
+            "no set -e": ("set -euo pipefail\n", ""),
+            "set +e": ("set -euo pipefail\n", "set -euo pipefail\nset +e\n"),
+        }
+        for label, (old, new) in runs.items():
+            with self.subTest(run=label):
+                wf = self.planted()
+                step = next(s for s in steps_of(wf) if s.get("name") == name)
+                step["run"] = step["run"].replace(old, new)
+                self.assertIn(TOOLING_FINDING, shape_findings(wf, self.inputs))
+        wf = self.planted()
+        step = next(s for s in steps_of(wf) if s.get("name") == name)
+        step.pop("shell")
+        self.assertIn(TOOLING_FINDING, shape_findings(wf, self.inputs))
+
+    def test_planted_split_tooling_installs_are_reported(self) -> None:
+        """Boundary: the tooling-tests install in its own earlier step leaves the shared step."""
+        wf = self.planted()
+        step, install = self.detach_tooling_tests_install(wf)
+        steps = steps_of(wf)
+        index = steps.index(step)
+        steps.insert(
+            index + 1, {"name": "split", "shell": "bash", "run": "set -euo pipefail\n" + install}
+        )
+        wf["jobs"]["refresh-locks"]["steps"] = steps
+        self.assertIn(ORDER_FINDING, shape_findings(wf, self.inputs))
 
     def test_planted_non_bash_or_missing_refresh_shell_is_reported(self) -> None:
         """Negative: a non-bash or omitted shell on bootstrap or write is reported."""
