@@ -2147,6 +2147,7 @@ class AptUpdateFailClosedContract(DisposableRepoTestCase):
         )
 
 
+# Every tracked pyproject.toml must set filterwarnings or be justified here.
 PYTEST_WARNING_EXEMPT = {
     "bindings/python/pyproject.toml": "the bindings run no pytest suite of their own",
     "python/pyproject.toml": "pytest is configured in python/tox.ini, which sets filterwarnings",
