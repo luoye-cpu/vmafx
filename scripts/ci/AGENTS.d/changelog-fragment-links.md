@@ -13,11 +13,15 @@ area: gates
 - The fragment is rendered into root `CHANGELOG.md`, so evidence links must be
   root-relative; `../../docs/...` is rejected as a broken rendered link.
 - Fenced (longer closers included), indented and `<pre>` code blocks, inline
-  code, HTML comments and escaped brackets are not evidence.
+  code, HTML comments, escaped brackets and images (inline or reference-style)
+  are not evidence.
 - Inline destinations may contain balanced parentheses; shortcut reference
   links resolve through their definitions.
 - The checker runs in the blocking `Deliverables Checklist` job. Kept here so
   the gate has one blocking owner and the release contract does not fail for a
   fragment problem.
+- Git and checker subprocesses in the checker and its fixture tests have
+  bounded timeouts, so a stalled process exits with a diagnostic instead of
+  hanging the job.
 - Regression: `scripts/ci/tests/test_changelog_fragment_links.py`; run it with
   the repository's pytest environment and verify the checker exits 0/1/2.

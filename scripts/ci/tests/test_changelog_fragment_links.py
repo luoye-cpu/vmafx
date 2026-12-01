@@ -16,6 +16,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 CHECKER = ROOT / "scripts" / "ci" / "check-changelog-fragment-links.py"
 GIT = shutil.which("git")
+GIT_TIMEOUT_SECONDS = 60
+CHECK_TIMEOUT_SECONDS = 120
 
 
 class ChangelogFragmentLinksTests(unittest.TestCase):
@@ -55,6 +57,7 @@ class ChangelogFragmentLinksTests(unittest.TestCase):
             capture_output=True,
             env=self.env,
             text=True,
+            timeout=GIT_TIMEOUT_SECONDS,
         )
 
     def git(self, *args: str) -> subprocess.CompletedProcess[str]:
@@ -98,6 +101,7 @@ class ChangelogFragmentLinksTests(unittest.TestCase):
             check=False,
             capture_output=True,
             text=True,
+            timeout=CHECK_TIMEOUT_SECONDS,
         )
 
     def assert_fails(self, result: subprocess.CompletedProcess[str], fragment: str) -> None:
@@ -245,6 +249,16 @@ class ChangelogFragmentLinksTests(unittest.TestCase):
         fragment = "changelog.d/added/image.md"
         self.write("docs/evidence.png", "not a real image\n")
         self.write(fragment, "- ![evidence](docs/evidence.png)\n")
+        self.commit()
+        self.assert_fails(self.run_check(), fragment)
+
+    def test_reference_image_is_not_evidence(self) -> None:
+        fragment = "changelog.d/added/reference-image.md"
+        self.write("docs/evidence.png", "not a real image\n")
+        self.write(
+            fragment,
+            "- ![evidence][img]\n\n[img]: docs/evidence.png\n",
+        )
         self.commit()
         self.assert_fails(self.run_check(), fragment)
 
