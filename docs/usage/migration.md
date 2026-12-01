@@ -71,10 +71,11 @@ python -m vmaf.script.run_vmaf yuv420p 576 324 \
 | `cli-netflix-compat` | `94.32301` | equivalent | `vmafx --netflix-compat` restores the four upstream defaults — `.6f` scores, the upstream banner, the CPU backend, and `vmaf_v0.6.1` (ADR-0696) — so the score text matches; the JSON still carries the fork's `wall_fps` and provenance record. |
 | `python-run-vmaf` | `94.32301` | equivalent | The harness reports `aggregate.VMAF_score` (mean pool) with the same default model; the number matches the CLI row. |
 
-The VMAFx equivalents the check executes (the `VMAF_BIN` environment variable
-or the `--bin` option overrides the binary name; `VMAF_BIN` must be absolute,
-while `--bin` also accepts a bare name on `PATH`; `--backend cpu` pins the
-snapshot's backend):
+The VMAFx equivalents the check executes. `VMAF_BIN` and `--bin` select the
+same binary; `--bin` wins when both are set. A bare name is looked up on
+`PATH`; a path containing a slash is used as-is when absolute, or resolved
+against the repository root when relative. `--backend cpu` pins the snapshot's
+backend.
 
 <!-- migration-check:cli-vmafx-default exec=cli -->
 ```bash

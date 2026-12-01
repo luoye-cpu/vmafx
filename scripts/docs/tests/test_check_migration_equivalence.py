@@ -257,6 +257,12 @@ def test_malformed_table_rows_are_rejected() -> None:
             "|---|---|---|---|\n"
             "| bad_id | 1.0 | equivalent | a note with enough words here |\n"
         )
+    with pytest.raises(ValueError, match="must quote n/a"):
+        parse_rows(
+            "| Check id | Expected pooled mean | Status | Notes |\n"
+            "|---|---|---|---|\n"
+            "| `cli-x` | bogus | not equivalent | a note with enough words ADR-2165 |\n"
+        )
 
 
 def test_marker_must_be_followed_by_its_own_fence() -> None:
@@ -283,6 +289,12 @@ def test_json_edge_cases_are_schema_errors() -> None:
         checker._json_pooled_mean('{"pooled_metrics": {"vmaf": {"mean": true}}}')
     with pytest.raises(TypeError, match="frame 1 vmaf is not a number"):
         checker._score_parsers()["wrapper"]('{"vmaf": [{"vmaf": 94.3}, {"vmaf": null}]}')
+    with pytest.raises(TypeError, match="not finite"):
+        checker._json_pooled_mean('{"pooled_metrics": {"vmaf": {"mean": NaN}}}')
+    with pytest.raises(TypeError, match="not finite"):
+        checker._json_pooled_mean('{"pooled_metrics": {"vmaf": {"mean": Infinity}}}')
+    with pytest.raises(TypeError, match="wrapper frame 0 vmaf is not finite"):
+        checker._score_parsers()["wrapper"]('{"vmaf": [{"vmaf": NaN}]}')
     with pytest.raises(ValueError, match="unrecognized wrapper JSON"):
         checker._score_parsers()["wrapper"]('{"meta": {"vmaf": 94.3}}')
 
@@ -344,6 +356,41 @@ def test_cli_row_executes_and_compares(
     monkeypatch.setattr(checker, "run_command", _fake_run(94.99))
     assert main(argv) == EXIT_FAILURE
     assert "scored 94.99" in capsys.readouterr().out
+
+
+def test_execute_reports_an_unparseable_pooled_metrics_shape(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A row that prints a non-object pooled_metrics ends as a finding, not a traceback."""
+    stub = tmp_path / "vmafx-stub"
+    stub.write_text("stub", encoding="utf-8")
+
+    def fake_run(
+        cmd: list[str],
+        allowed_executables: list[str],
+        capture_output: bool,
+        text: bool,
+        timeout_seconds: float,
+        check: bool = False,
+        cwd: str | None = None,
+    ) -> types.SimpleNamespace:
+        if cmd[1:2] == ["-c"] or cmd[1:2] == ["-h"]:
+            raise OSError("probe refused")
+        return types.SimpleNamespace(stdout='{"pooled_metrics": null}', stderr="", returncode=0)
+
+    monkeypatch.setattr(checker, "run_command", fake_run)
+    monkeypatch.setattr(checker, "which", lambda _name: None)
+    argv = [
+        "--page",
+        str(PAGE),
+        "--snapshot",
+        str(SNAPSHOT),
+        "--execute",
+        "--bin",
+        str(stub),
+    ]
+    assert main(argv) == EXIT_FAILURE
+    assert "output unparseable" in capsys.readouterr().out
 
 
 def test_execute_without_toolchain_fails(
