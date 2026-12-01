@@ -34,6 +34,7 @@ INLINE_CODE = re.compile(r"(`+)(.*?)\1", re.DOTALL)
 HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 INLINE_LINK = re.compile(r"(?<!!)\[[^\]]*\]\(([^)]+)\)")
 REFERENCE_LINK = re.compile(r"(?<!!)\[([^\]]*)\]\[([^\]]*)\]")
+SHORTCUT_LINK = re.compile(r"(?<![!\]])\[([^\]\n]+)\](?!\s*(?:[\(\[]|:))")
 REFERENCE_DEFINITION = re.compile(r"(?m)^[ \t]{0,3}\[([^\]]+)\]:[ \t]*(?:<([^>]+)>|(\S+))")
 GIT = shutil.which("git")
 
@@ -103,12 +104,16 @@ def _reference_definitions(text: str) -> dict[str, str]:
 
 
 def _markdown_links(text: str) -> list[str]:
-    """Return inline and reference-style link destinations in *text*."""
+    """Return inline, full/collapsed and shortcut reference link destinations."""
     definitions = _reference_definitions(text)
     links = [_link_target(match) for match in INLINE_LINK.findall(text)]
     for text_label, reference_label in REFERENCE_LINK.findall(text):
         label = _normalize_label(reference_label or text_label)
         target = definitions.get(label)
+        if target is not None:
+            links.append(_link_target(target))
+    for text_label in SHORTCUT_LINK.findall(text):
+        target = definitions.get(_normalize_label(text_label))
         if target is not None:
             links.append(_link_target(target))
     return links
