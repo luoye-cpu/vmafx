@@ -47,6 +47,13 @@ class ChangelogFragmentLinksTests(unittest.TestCase):
         self.write("README.md", "base\n")
         self.write("docs/evidence.md", "# Evidence\n")
         self.commit("base")
+        # Every fixture starts after the gate landed.  A test that needs the
+        # pre-gate behaviour builds its own repository instead.
+        self.write(
+            "scripts/ci/check-changelog-fragment-links.py",
+            "# fixture marker: the gate exists in this base\n",
+        )
+        self.commit("gate")
 
     def git_result(self, *args: str) -> subprocess.CompletedProcess[str]:
         if GIT is None:
@@ -282,6 +289,49 @@ class ChangelogFragmentLinksTests(unittest.TestCase):
         result = self.run_check("no-such-revision")
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("check-changelog-fragment-links:", result.stderr)
+
+    def test_base_without_the_gate_is_exempt(self) -> None:
+        if GIT is None:
+            self.skipTest("git is required to build the fixture repository")
+        with tempfile.TemporaryDirectory(prefix="changelog-pregate-") as tmp:
+            repo = Path(tmp)
+
+            def git(*args: str) -> None:
+                result = subprocess.run(  # noqa: S603 - fixed git argv in a temporary repository
+                    [GIT, "-C", str(repo), *args],
+                    check=False,
+                    capture_output=True,
+                    env=self.env,
+                    text=True,
+                    timeout=GIT_TIMEOUT_SECONDS,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+            git("init", "-q")
+            (repo / "README.md").write_text("base\n", encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-m", "base")
+            fragment = repo / "changelog.d" / "added" / "new.md"
+            fragment.parent.mkdir(parents=True)
+            fragment.write_text("- no link here\n", encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-m", "fragment")
+            result = subprocess.run(  # noqa: S603 - this interpreter runs the checker
+                [
+                    sys.executable,
+                    str(CHECKER),
+                    "--root",
+                    str(repo),
+                    "--base-ref",
+                    "HEAD^",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=CHECK_TIMEOUT_SECONDS,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("base predates the gate", result.stdout)
 
 
 if __name__ == "__main__":

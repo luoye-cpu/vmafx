@@ -10,7 +10,9 @@ enforce the rule before the render copies an unlinked claim into CHANGELOG.md.
 
 Only fragments added or renamed by the pull request are checked.  The
 accumulated Unreleased block predates this gate, and rewriting it is a
-separate change; existing fragments stay as they are.
+separate change; existing fragments stay as they are.  A base revision that
+predates this checker is grandfathered too: landing the gate must not turn
+every already-open fragment PR red in one step.
 
 Exit: 0 clean, 1 finding, 2 usage error.
 """
@@ -41,6 +43,7 @@ SHORTCUT_LINK = re.compile(r"(?<![!\\\]])\[([^\]\n]+)\](?!\s*(?:[\(\[]|:))")
 REFERENCE_DEFINITION = re.compile(r"(?m)^[ \t]{0,3}\[([^\]]+)\]:[ \t]*(?:<([^>]+)>|(\S+))")
 GIT = shutil.which("git")
 GIT_TIMEOUT_SECONDS = 60
+CHECKER_PATH = "scripts/ci/check-changelog-fragment-links.py"
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -56,6 +59,22 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
         )
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(f"git {args[0]} timed out after {GIT_TIMEOUT_SECONDS}s") from exc
+
+
+def _base_has_gate(root: Path, base_ref: str) -> bool:
+    """Return False for a base revision that predates this checker.
+
+    The distinction matters for the error path: ``cat-file -e`` returns a
+    failure for both a missing path and an unresolvable revision, so the
+    revision is verified separately before a missing checker is accepted.
+    """
+    present = _git(root, "cat-file", "-e", f"{base_ref}:{CHECKER_PATH}")
+    if present.returncode == 0:
+        return True
+    resolved = _git(root, "rev-parse", "--verify", f"{base_ref}^{{commit}}")
+    if resolved.returncode != 0:
+        raise RuntimeError(resolved.stderr.strip() or f"cannot resolve {base_ref}")
+    return False
 
 
 def _tracked_paths(root: Path) -> set[str]:
@@ -295,7 +314,10 @@ def _finding(path: Path, root: Path, tracked: set[str]) -> str | None:
     )
 
 
-def check(root: Path, base_ref: str) -> list[str]:
+def check(root: Path, base_ref: str) -> tuple[list[str], bool]:
+    """Return findings and whether the base predates the gate."""
+    if not _base_has_gate(root, base_ref):
+        return [], True
     tracked = _tracked_paths(root)
     findings: list[str] = []
     for relative in _new_fragments(root, base_ref):
@@ -306,7 +328,7 @@ def check(root: Path, base_ref: str) -> list[str]:
         finding = _finding(path, root, tracked)
         if finding is not None:
             findings.append(finding)
-    return findings
+    return findings, False
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -328,10 +350,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     try:
-        findings = check(args.root, args.base_ref)
+        findings, grandfathered = check(args.root, args.base_ref)
     except (OSError, RuntimeError) as exc:
         print(f"check-changelog-fragment-links: {exc}", file=sys.stderr)
         return 2
+
+    if grandfathered:
+        print("check-changelog-fragment-links: OK (base predates the gate; skipped)")
+        return 0
 
     if findings:
         print(

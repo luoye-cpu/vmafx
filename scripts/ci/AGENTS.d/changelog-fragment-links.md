@@ -20,6 +20,9 @@ area: gates
 - The checker runs in the blocking `Deliverables Checklist` job. Kept here so
   the gate has one blocking owner and the release contract does not fail for a
   fragment problem.
+- A base revision that predates the checker is exempt (the job reports
+  `base predates the gate; skipped`), so landing the gate does not turn every
+  already-open fragment PR red; once the base contains the gate, it enforces.
 - Git and checker subprocesses in the checker and its fixture tests have
   bounded timeouts, so a stalled process exits with a diagnostic instead of
   hanging the job.

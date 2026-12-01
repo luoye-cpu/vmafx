@@ -6,4 +6,6 @@
   missing link, an untracked target, an external URL, a fragment-relative path,
   a renamed fragment, an image and a link hidden in code
   ([checker](scripts/ci/check-changelog-fragment-links.py),
-  [tests](scripts/ci/tests/test_changelog_fragment_links.py)).
+  [tests](scripts/ci/tests/test_changelog_fragment_links.py)). Pull requests
+  whose base predates the gate are grandfathered until they merge a tree that
+  contains it.
