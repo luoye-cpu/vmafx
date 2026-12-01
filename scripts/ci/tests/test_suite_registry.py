@@ -261,6 +261,29 @@ class SuiteRegistryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("pytest over 2 Python test files", result.stdout)
 
+    def test_run_distributes_files_across_distinct_workers(self) -> None:
+        data = manifest()
+        data["suites"][1]["pytest"] = {"workers": 2, "dist": "loadfile"}  # type: ignore[index]
+        worker_probe = (
+            "import os\n"
+            "from pathlib import Path\n"
+            "\n"
+            "def test_probe():\n"
+            "    worker = os.environ['PYTEST_XDIST_WORKER']\n"
+            "    Path(f'worker-{worker}.txt').write_text(worker, encoding='utf-8')\n"
+        )
+        self.build(
+            {
+                "tools/test_first.py": worker_probe,
+                "tools/test_second.py": worker_probe,
+            },
+            data,
+        )
+        result = self.registry("run", "tools")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        workers = {path.stem.removeprefix("worker-") for path in self.repo.glob("worker-*.txt")}
+        self.assertEqual(workers, {"gw0", "gw1"})
+
     # --- one run per test (ADR-1568) ------------------------------------------
 
     def tooling_manifest(self) -> dict[str, object]:
