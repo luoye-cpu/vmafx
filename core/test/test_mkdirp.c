@@ -197,25 +197,73 @@ static char *test_mkdirp_normalize_double_slash(void)
     return NULL;
 }
 
+static int prepare_regular_file_prefix_case(char **tmpl_out, char **file_out, char **below_out)
+{
+    char *tmpl = (char *)malloc(260);
+    if (tmpl == NULL)
+        return -1;
+
+    if (MKDTEMP(tmpl, 260) == NULL) {
+        free(tmpl);
+        return -1;
+    }
+
+    char *file = (char *)malloc(512);
+    if (file == NULL) {
+        free(tmpl);
+        return -1;
+    }
+
+    char *below = (char *)malloc(512);
+    if (below == NULL) {
+        free(file);
+        free(tmpl);
+        return -1;
+    }
+    (void)snprintf(file, 512, "%s/file", tmpl);
+    (void)snprintf(below, 512, "%s/file/leaf", tmpl);
+
+    FILE *fp = vmaf_test_fopen(file, "w");
+    if (fp == NULL) {
+        free(file);
+        free(below);
+        free(tmpl);
+        return -1;
+    }
+    if (fclose(fp) != 0) {
+        (void)remove(file);
+        free(file);
+        free(below);
+        free(tmpl);
+        return -1;
+    }
+
+    *tmpl_out = tmpl;
+    *file_out = file;
+    *below_out = below;
+    return 0;
+}
+
+static void cleanup_regular_file_prefix_case(char *tmpl, char *file, char *below)
+{
+    (void)remove(file);
+    RMDIR(tmpl);
+    free(file);
+    free(below);
+    free(tmpl);
+}
+
 static char *test_mkdirp_regular_file_prefix(void)
 {
     /* A regular file is not a directory: mkdirp must fail on the file itself
-     * (EEXIST, as `mkdir -p` reports) and on any path below it (ENOTDIR). */
-    char *tmpl = (char *)malloc(260);
-    mu_assert("allocating the mkdtemp template must succeed", tmpl != NULL);
-    char *parent = MKDTEMP(tmpl, 260);
-    mu_assert("mkdtemp must succeed", parent != NULL);
-
-    char *file = (char *)malloc(512);
-    char *below = (char *)malloc(512);
-    mu_assert("allocating the file path must succeed", file != NULL);
-    mu_assert("allocating the below-file path must succeed", below != NULL);
-    (void)snprintf(file, 512, "%s/file", parent);
-    (void)snprintf(below, 512, "%s/file/leaf", parent);
-
-    FILE *fp = vmaf_test_fopen(file, "w");
-    mu_assert("creating the regular file must succeed", fp != NULL);
-    mu_assert("closing the regular file must succeed", fclose(fp) == 0);
+     * (EEXIST, as `mkdir -p` reports) and on any path below it (ENOTDIR).
+     * Keep setup and teardown in helpers so every failure path owns no
+     * buffer and the test body stays within the tidy branch threshold. */
+    char *tmpl = NULL;
+    char *file = NULL;
+    char *below = NULL;
+    const int setup = prepare_regular_file_prefix_case(&tmpl, &file, &below);
+    mu_assert("preparing the regular-file prefix case must succeed", setup == 0);
 
     errno = 0;
     const int rc_file = mkdirp(file, 0770);
@@ -224,11 +272,7 @@ static char *test_mkdirp_regular_file_prefix(void)
     const int rc_below = mkdirp(below, 0770);
     const int errno_below = errno;
 
-    (void)remove(file);
-    RMDIR(parent);
-    free(file);
-    free(below);
-    free(tmpl);
+    cleanup_regular_file_prefix_case(tmpl, file, below);
 
     mu_assert("mkdirp on a regular file must fail with EEXIST",
               rc_file == -1 && errno_file == EEXIST);
