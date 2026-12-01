@@ -257,7 +257,7 @@ class FreezeTests(unittest.TestCase):
 
     def test_appended_definition_is_a_new_entry(self) -> None:
         """Positive: 11 frozen ADRs append a definition to References."""
-        self.check_change(BASE + "[new]: new.md\n", 0)
+        self.check_change(BASE + "\n[new]: new.md\n", 0)
 
     def test_definition_target_repair_is_allowed(self) -> None:
         """Positive: a standalone definition keeps its title while the target is repaired."""
