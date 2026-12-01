@@ -523,7 +523,7 @@ jobs:
         run: python3 scripts/ci/check-bot-squash-body.py
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: true
@@ -740,6 +740,14 @@ jobs:
           fi
 
           echo "ADR-collision-check phase 1: all ${#added_adrs[@]} ADR file(s) have unique prefix(es) on the PR base."
+
+      - name: Check frozen ADR bodies
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: >-
+          python3 scripts/ci/check-adr-body-freeze.py
+          --base "${BASE_SHA}" --head "${HEAD_SHA}"
 
       - name: Check for ADR number collisions with open PRs (ADR-0628)
         env:
@@ -974,8 +982,17 @@ jobs:
         # ADR-1151, ADR-1348, ADR-3292; the rules are in the script's header.
         run: bash scripts/release/check-one-shot-fields.sh
 
+      - name: Set up hashed Python environment for release and pin checks
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/dist"
+          "$RUNNER_TEMP/dist/bin/pip" install --quiet --require-hashes \
+            -r requirements/locks/build.txt
+
       - name: ONNX Runtime C tarballs have verified sha256 pins (ADR-3334)
-        run: python3 scripts/ci/check_ort_tarball_pins.py
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/dist/bin/python" -B scripts/ci/check_ort_tarball_pins.py
 
       - name: Distribution manifest agrees with the tree (#2314)
         # packaging/manifest.toml names every artifact and channel once; the
@@ -985,9 +1002,6 @@ jobs:
         # Tooling Tests (ADR-1568).
         run: |
           set -euo pipefail
-          python3 -m venv "$RUNNER_TEMP/dist"
-          "$RUNNER_TEMP/dist/bin/pip" install --quiet --require-hashes \
-            -r requirements/locks/build.txt
           "$RUNNER_TEMP/dist/bin/python" -B scripts/release/distribution.py check
 
       - name: Channel linters accept the generated recipes (#2314)
