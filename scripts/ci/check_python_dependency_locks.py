@@ -1975,6 +1975,13 @@ def _validate_lock_requirements(text: str, output: str) -> list[str]:
     return problems
 
 
+def _is_lock_path(rel: Path) -> bool:
+    """Whether the tracked-lock scan reads ``rel`` (repository-relative) as a lock file."""
+    return rel.name.endswith("-lock.txt") or (
+        rel.parent == Path("requirements/locks") and rel.suffix == ".txt"
+    )
+
+
 def find_lock_files(root: Path) -> list[Path]:
     """Return sorted repository-relative paths to all python lockfiles."""
     locks: list[Path] = []
@@ -2001,9 +2008,7 @@ def find_lock_files(root: Path) -> list[Path]:
                 if not raw:
                     continue
                 rel = Path(os.fsdecode(raw))
-                if rel.name.endswith("-lock.txt") or (
-                    rel.parent == Path("requirements/locks") and rel.suffix == ".txt"
-                ):
+                if _is_lock_path(rel):
                     locks.append(rel)
             return sorted(locks)
         except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired) as error:
@@ -2016,10 +2021,7 @@ def find_lock_files(root: Path) -> list[Path]:
             continue
         if any(part.startswith(".") for part in rel.parts):
             continue
-        if path.is_file() and (
-            rel.name.endswith("-lock.txt")
-            or (rel.parent == Path("requirements/locks") and rel.suffix == ".txt")
-        ):
+        if path.is_file() and _is_lock_path(rel):
             locks.append(rel)
     return sorted(locks)
 
@@ -2049,6 +2051,23 @@ def _check_alias_liveness(root: Path, entries: list[dict[str, Any]]) -> list[str
                             )
                     except (OSError, UnicodeDecodeError) as error:
                         problems.append(f"{consumer}: {error}")
+    return problems
+
+
+def _scan_consumer(relative: Path, text: str, manifest: dict[str, Any], root: Path) -> list[str]:
+    """Scan one consumer; its own contract error becomes one finding beside the others."""
+    consumer_targets = get_manifest_lock_targets_for_consumer(relative, manifest, root)
+    problems: list[str] = []
+    try:
+        problems.extend(scan_install_commands(relative, text, consumer_targets, root=root))
+        if relative.parts[:2] == (".github", "workflows") and relative.suffix.lower() in {
+            ".yml",
+            ".yaml",
+        }:
+            problems.extend(scan_workflow_checkout_ordering(relative, text, root=root))
+    except ContractError as error:
+        # One over-limit or malformed consumer must not hide earlier findings.
+        problems.append(str(error))
     return problems
 
 
@@ -2085,13 +2104,7 @@ def check(root: Path) -> int:
             except (OSError, UnicodeDecodeError) as error:
                 problems.append(f"{_format_repo_path(relative)}: {error}")
                 continue
-            consumer_targets = get_manifest_lock_targets_for_consumer(relative, manifest, root)
-            problems.extend(scan_install_commands(relative, text, consumer_targets, root=root))
-            if relative.parts[:2] == (".github", "workflows") and relative.suffix.lower() in {
-                ".yml",
-                ".yaml",
-            }:
-                problems.extend(scan_workflow_checkout_ordering(relative, text, root=root))
+            problems.extend(_scan_consumer(relative, text, manifest, root))
     except (ContractError, subprocess.CalledProcessError) as error:
         problems = [str(error)]
 
@@ -2297,6 +2310,10 @@ def _check_bootstrap_destination(root: Path, manifest: dict[str, Any], output: P
     if resolved_output in {(root / path).resolve() for path in protected}:
         raise ContractError(
             f"{output}: bootstrap output must be separate from the lock manifest, inputs and outputs"
+        )
+    if destination.is_relative_to(root) and _is_lock_path(destination.relative_to(root)):
+        raise ContractError(
+            f"{output}: bootstrap output must not be a path the lock scan reads as a lock file"
         )
     if destination.is_relative_to(root) and dot_git.exists():
         if destination.relative_to(root) in tracked_paths(root):
