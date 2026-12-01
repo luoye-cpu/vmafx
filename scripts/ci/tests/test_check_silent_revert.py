@@ -712,6 +712,52 @@ Hand-written prose.
         self.assertIn("reverse-hunk", result.stdout)
         self.assertIn(target[:9], result.stdout, "the report must name the undone commit")
 
+    def test_reverse_hunk_survives_lines_moved_into_generated_block(self) -> None:
+        """Prose a target commit added stays protected after some of it moves into a block."""
+        seed_prose = "Seed prose one stays.\nSeed prose two stays.\n"
+        four = (
+            "Alpha handwritten line.\nBravo handwritten line.\n"
+            "Papa handwritten line.\nQuebec handwritten line.\n"
+        )
+        moved_rows = "| row-zero |\nAlpha handwritten line.\nBravo handwritten line."
+        self.write(
+            "docs/credits.md",
+            credits_page("1 entries. By kind: code 1.", "| row-zero |", seed_prose),
+        )
+        seed = self.commit("docs: seed the credits table")
+        self.write(
+            "docs/credits.md",
+            credits_page("1 entries. By kind: code 1.", "| row-zero |", seed_prose + four),
+        )
+        target = self.commit("docs: add four prose lines")
+        self.write(
+            "docs/credits.md",
+            credits_page(
+                "3 entries. By kind: code 3.",
+                moved_rows,
+                seed_prose + "Papa handwritten line.\nQuebec handwritten line.\n",
+            ),
+        )
+        moved = self.commit("docs: move two lines into the generated block")
+
+        git(self.repo, "checkout", "-q", "-b", "feature", moved)
+        self.write("README.md", "# fixture\n")
+        self.commit("chore: feature marker")
+        git(self.repo, "checkout", "-q", "-b", "rollback", seed)
+        git(self.repo, "checkout", "-q", "feature")
+        git(self.repo, "merge", "--no-commit", "--no-ff", "rollback", check=False)
+        self.write(
+            "docs/credits.md",
+            credits_page("3 entries. By kind: code 3.", moved_rows, seed_prose),
+        )
+        git(self.repo, "add", "-A")
+        head = self.commit("merge rollback into feature")
+
+        result = run_gate(self.repo, moved, head)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("reverse-hunk", result.stdout)
+        self.assertIn(target[:9], result.stdout)
+
     def test_branch_deletion_is_not_a_reverse_hunk(self) -> None:
         """A file the branch deletes on purpose is not a partial rewind of it.
 

@@ -254,6 +254,26 @@ def generated_block_ranges_at(repo: Repo, ref: str, path: str) -> list[tuple[int
     return generated_block_ranges(proc.stdout, path)
 
 
+def prose_lines_at(repo: Repo, ref: str, path: str) -> set[str]:
+    """Line text at *ref*, excluding rows inside generated marker blocks.
+
+    Reverse-hunk evidence is intersected with the base tree.  Rows a generator
+    owns leave the base tree on every regeneration, so counting them as protectable
+    prose would make a legitimate rewind look like a rewrite and stay silent.
+    """
+    if path not in GENERATED_BLOCK_PATHS:
+        return repo.blob_lines(ref, path)
+    proc = repo.run("show", f"{ref}:{path}", check=False)
+    if proc.returncode != 0:
+        return set()
+    ranges = generated_block_ranges(proc.stdout, path)
+    return {
+        line.rstrip()
+        for number, line in enumerate(proc.stdout.split("\n"), start=1)
+        if not any(start <= number <= end for start, end in ranges)
+    }
+
+
 def hunk_start(line: str) -> tuple[int, int] | None:
     """Old and new start line of a ``@@`` hunk header, or None when it does not parse."""
     match = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@", line)
@@ -593,7 +613,7 @@ def detect_reverse_hunk(
         if not removed:
             continue
         added = {line for line in eff_added.get(path, ()) if is_evidence(line)}
-        base_lines = repo.blob_lines(base, path)
+        base_lines = prose_lines_at(repo, base, path)
         for sha, commit_added, commit_removed in commit_diffs(repo, base, path, window):
             live = {line for line in commit_added if is_evidence(line)} & base_lines
             deleted = {line for line in commit_removed if is_evidence(line)}
