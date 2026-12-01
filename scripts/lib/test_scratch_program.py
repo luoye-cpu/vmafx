@@ -47,6 +47,7 @@ REAL_RMDIR = os.rmdir
 MODULE = "scripts.lib.scratch_program"
 MAX_SOURCE_BYTES = 1024 * 1024
 MAX_AST_NODES = 100_000
+# O_NONBLOCK keeps a tracked FIFO from blocking the read before fstat rejects it.
 SOURCE_OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 
 
