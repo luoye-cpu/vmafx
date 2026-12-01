@@ -71,8 +71,8 @@ constexpr char kPathSep = '/';
      * directory entry; stat the rooted form instead. */
     if (path.size() == 2 && path[1] == ':' &&
         ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z'))) {
-        const char root[4] = {path[0], ':', '\\', '\0'};
-        return vmaf_path_info_utf8(root, &info) == 0 && info.is_directory;
+        const std::string root = std::string(1, path[0]) + ":\\";
+        return vmaf_path_info_utf8(root.c_str(), &info) == 0 && info.is_directory;
     }
 #endif
     return vmaf_path_info_utf8(path.c_str(), &info) == 0 && info.is_directory;

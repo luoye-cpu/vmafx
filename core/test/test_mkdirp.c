@@ -123,13 +123,21 @@ static char *test_mkdirp_existing_drive_root(void)
      * than EEXIST.  mkdirp must recognize the directory instead of trusting
      * the mkdir errno.  Use the drive that owns the Windows directory so the
      * case is deterministic without creating a temporary parent. */
-    char windir[MAX_PATH];
-    UINT n = GetWindowsDirectoryA(windir, (UINT)sizeof(windir));
-    mu_assert("GetWindowsDirectoryA must succeed", n > 2 && n < (UINT)sizeof(windir));
+    char *windir = (char *)malloc(MAX_PATH);
+    mu_assert("allocating the Windows directory buffer must succeed", windir != NULL);
+    UINT n = GetWindowsDirectoryA(windir, (UINT)MAX_PATH);
+    mu_assert("GetWindowsDirectoryA must succeed", n > 2 && n < (UINT)MAX_PATH);
     mu_assert("Windows directory must start with a drive letter", windir[1] == ':');
 
-    char root[4] = {windir[0], ':', '\\', '\0'};
+    char *root = (char *)malloc(4);
+    mu_assert("allocating the drive-root buffer must succeed", root != NULL);
+    root[0] = windir[0];
+    root[1] = ':';
+    root[2] = '\\';
+    root[3] = '\0';
     int rc = mkdirp(root, 0770);
+    free(root);
+    free(windir);
     mu_assert("mkdirp on an existing drive root must return 0", rc == 0);
 #endif
     return NULL;
@@ -193,14 +201,17 @@ static char *test_mkdirp_regular_file_prefix(void)
 {
     /* A regular file is not a directory: mkdirp must fail on the file itself
      * (EEXIST, as `mkdir -p` reports) and on any path below it (ENOTDIR). */
-    char tmpl[260];
-    char *parent = MKDTEMP(tmpl, sizeof(tmpl));
+    char *tmpl = (char *)malloc(260);
+    mu_assert("allocating the mkdtemp template must succeed", tmpl != NULL);
+    char *parent = MKDTEMP(tmpl, 260);
     mu_assert("mkdtemp must succeed", parent != NULL);
 
-    char file[512];
-    char below[512];
-    (void)snprintf(file, sizeof(file), "%s/file", parent);
-    (void)snprintf(below, sizeof(below), "%s/file/leaf", parent);
+    char *file = (char *)malloc(512);
+    char *below = (char *)malloc(512);
+    mu_assert("allocating the file path must succeed", file != NULL);
+    mu_assert("allocating the below-file path must succeed", below != NULL);
+    (void)snprintf(file, 512, "%s/file", parent);
+    (void)snprintf(below, 512, "%s/file/leaf", parent);
 
     FILE *fp = vmaf_test_fopen(file, "w");
     mu_assert("creating the regular file must succeed", fp != NULL);
@@ -215,6 +226,9 @@ static char *test_mkdirp_regular_file_prefix(void)
 
     (void)remove(file);
     RMDIR(parent);
+    free(file);
+    free(below);
+    free(tmpl);
 
     mu_assert("mkdirp on a regular file must fail with EEXIST",
               rc_file == -1 && errno_file == EEXIST);
