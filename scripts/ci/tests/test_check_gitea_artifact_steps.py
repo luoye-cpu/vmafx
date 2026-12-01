@@ -17,6 +17,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 import yaml  # type: ignore[import-untyped]  # PyYAML ships no stubs in the hook env
@@ -30,7 +31,7 @@ SCRIPT = ROOT / "scripts/ci/check_gitea_artifact_steps.py"
 WRITE_PREFLIGHT_READS = 3
 
 
-def load_checker_module():
+def load_checker_module() -> Any:
     """Load the checker script for direct helper tests."""
     spec = importlib.util.spec_from_file_location("check_gitea_artifact_steps_test", SCRIPT)
     assert spec and spec.loader
@@ -39,7 +40,7 @@ def load_checker_module():
     return module
 
 
-def find_twin_start_lines(module, document) -> list[int]:
+def find_twin_start_lines(module: Any, document: object) -> list[int]:
     """Line numbers of every accepted twin, including skip twins."""
     starts: list[int] = []
     for steps in module._step_lists(document):
@@ -54,7 +55,9 @@ def find_twin_start_lines(module, document) -> list[int]:
             if base is None:
                 continue
             if not module._check_twin("", kind[0], source, twin, base):
-                starts.append(twin.lc.line)
+                line = getattr(twin, "lc", None)
+                if line is not None:
+                    starts.append(line.line)
     return starts
 
 
@@ -778,12 +781,12 @@ jobs:
         real_read = Path.read_text
         reads = 0
 
-        def read_text(path: Path, *args: object, **kwargs: object) -> str:
+        def read_text(path: Path, encoding: str | None = None, errors: str | None = None) -> str:
             nonlocal reads
             reads += 1
             if reads >= WRITE_PREFLIGHT_READS:
                 return original + "# edited by another process\n"
-            return real_read(path, *args, **kwargs)
+            return real_read(path, encoding=encoding, errors=errors)
 
         with mock.patch.object(Path, "read_text", read_text):
             self.assertFalse(module.write_file(self.path))
