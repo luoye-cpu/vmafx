@@ -1,0 +1,1 @@
+- Renew the dated old organisation reference exceptions through 2026-12-11, so the reference check passes again while the image move to vidiko is pending.
