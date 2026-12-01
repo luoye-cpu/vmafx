@@ -289,13 +289,15 @@ def _compile_renovate_glob(body: str) -> re.Pattern[str] | None:
     - requirements/** matches requirements/locks/tooling-tests.in; a/** matches
       a/ and a/.b (dot: true) but not a; uv/** does not match uv;
     - a** matches ab and not a/b (non-segment ** -> not modeled, None);
-    - UV matches uv (nocase: true)."""
+    - UV matches uv (nocase: true);
+    - * alone matches any value, / included (string-match.ts:22 returns true
+      for the pattern * before minimatch); embedded * stays inside a segment."""
     if not body or len(body) > MAX_PATTERN_LENGTH:
         return None
     for char in body[:MAX_PATTERN_LENGTH]:
         if char not in _GLOB_ALLOWED_CHARS:
             return None
-    if body == "**":
+    if body in {"*", "**"}:
         translated = ".*"
     elif body.endswith("/**") and "**" not in body[:-3]:
         translated = f"{_translate_single_star_glob(body[:-3])}/.*"
@@ -374,6 +376,8 @@ _DIRECT_GLOB_CASES: tuple[tuple[str, list[str], bool | None], ...] = (
     ("github.com/example-org/tool/x/y", ["github.com/example-org/tool/**"], True),
     ("uv", [], False),
     ("a/b", ["**"], True),
+    ("a/b", ["*"], True),
+    ("u/v", ["u*"], False),
     ("uv", ["!uv", "{uv,numpy}"], None),
     ("uv", ["u" * (MAX_PATTERN_LENGTH + 1)], None),
 )
@@ -1084,7 +1088,7 @@ class UvLockGeneratorGroup(unittest.TestCase):
                 )
 
     def test_glob_file_patterns_match_like_renovate(self) -> None:
-        """Positive and negative: * stops at / while trailing /** crosses directories."""
+        """Positive and negative: embedded * stops at /; a standalone * and trailing /** cross it."""
         pip_disabled = [
             f"{TOOLING_INPUT}: pip_requirements uv ({kind}) disabled"
             for kind in ("patch", "minor", "major")
@@ -1096,6 +1100,14 @@ class UvLockGeneratorGroup(unittest.TestCase):
         self.assertEqual(
             self.findings(self._append_pip_disable_rule(matchFileNames=["requirements/**"])),
             pip_disabled,
+        )
+        self.assertEqual(
+            self.findings(self._append_pip_disable_rule(matchFileNames=["*"])),
+            pip_disabled,
+        )
+        self.assertEqual(
+            self.findings(self._append_pip_disable_rule(matchFileNames=["requirements*"])),
+            [],
         )
 
     def test_unmodeled_current_version_range_fails_closed(self) -> None:
