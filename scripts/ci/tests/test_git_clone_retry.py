@@ -23,7 +23,7 @@ SPEC.loader.exec_module(MODULE)
 
 class GitCloneRetryTests(unittest.TestCase):
     def result(self, status: int) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(["git", "clone"], status)
+        return subprocess.CompletedProcess(["git"], status)
 
     def test_second_attempt_returns_success(self) -> None:
         with mock.patch.object(
@@ -63,7 +63,7 @@ class GitCloneRetryTests(unittest.TestCase):
         with mock.patch.object(
             MODULE.subprocess,
             "run",
-            side_effect=subprocess.TimeoutExpired(["git", "clone"], 1),
+            side_effect=subprocess.TimeoutExpired(["git"], 1),
         ) as run:
             self.assertEqual(
                 MODULE.main(["--attempts=1", "--delay=0", "--timeout=1", "--", "url", "dest"]),
@@ -143,6 +143,81 @@ class GitCloneRetryTests(unittest.TestCase):
     def test_trailing_option_without_a_value_is_a_usage_error(self) -> None:
         with self.assertRaises(ValueError):
             MODULE.parse_args(["-c"])
+
+    def test_config_option_without_the_subcommand_is_not_hoisted(self) -> None:
+        _, _, _, arguments, config = MODULE.parse_args(
+            ["-c", "advice.detachedHead=false", "url", "dest"]
+        )
+        self.assertEqual(arguments, ["-c", "advice.detachedHead=false", "url", "dest"])
+        self.assertEqual(config, [])
+
+    def test_main_keeps_config_option_after_the_subcommand(self) -> None:
+        with mock.patch.object(MODULE.subprocess, "run", return_value=self.result(0)) as run:
+            self.assertEqual(
+                MODULE.main(["-c", "a=b", "url", "dest"]),
+                0,
+            )
+        self.assertEqual(
+            run.call_args.args[0][1:],
+            ["clone", "-c", "a=b", "url", "dest"],
+        )
+
+    def test_main_hoists_config_before_the_subcommand(self) -> None:
+        with mock.patch.object(MODULE.subprocess, "run", return_value=self.result(0)) as run:
+            self.assertEqual(
+                MODULE.main(["-c", "a=b", "clone", "url", "dest"]),
+                0,
+            )
+        self.assertEqual(
+            run.call_args.args[0][1:],
+            ["-c", "a=b", "clone", "url", "dest"],
+        )
+
+    def test_worktree_destination_is_resolved_under_the_worktree(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            worktree = Path(temporary) / "scratch"
+            worktree.mkdir()
+            destination = worktree / "dest"
+            attempts: list[object] = []
+
+            def clone(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+                attempts.append(args[0])
+                if len(attempts) == 1:
+                    destination.mkdir()
+                    raise subprocess.TimeoutExpired(args[0], 1)
+                return self.result(0)
+
+            with mock.patch.object(MODULE.subprocess, "run", side_effect=clone):
+                self.assertEqual(
+                    MODULE.main(
+                        [
+                            "--attempts=2",
+                            "--delay=0",
+                            "--timeout=1",
+                            "-C",
+                            str(worktree),
+                            "clone",
+                            "url",
+                            "dest",
+                        ]
+                    ),
+                    0,
+                )
+            self.assertEqual(len(attempts), 2)
+            self.assertFalse(destination.exists())
+
+    def test_clone_option_values_are_not_mistaken_for_the_destination(self) -> None:
+        self.assertEqual(
+            MODULE._clone_destination(["--branch", "v1", "url", "dest"], None),
+            Path("dest"),
+        )
+
+    def test_missing_executable_is_a_clean_error(self) -> None:
+        with mock.patch.object(MODULE.subprocess, "run", side_effect=FileNotFoundError("git")):
+            self.assertEqual(
+                MODULE.main(["--attempts=2", "--delay=0", "url", "dest"]),
+                1,
+            )
 
 
 if __name__ == "__main__":
