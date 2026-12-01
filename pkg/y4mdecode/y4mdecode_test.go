@@ -220,8 +220,12 @@ func TestY4mdecodeHelperProcess(t *testing.T) {
 	if os.Getenv("Y4MDECODE_HELPER_PROCESS") != "1" {
 		return
 	}
-	fmt.Fprint(os.Stdout, "YUV4MPEG2 W64 H48\n")
-	time.Sleep(500 * time.Millisecond)
+	if _, err := fmt.Fprint(os.Stdout, "YUV4MPEG2 W64 H48\n"); err != nil {
+		os.Exit(2)
+	}
+	if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+		os.Exit(2)
+	}
 	os.Exit(1)
 }
 
@@ -234,6 +238,11 @@ func TestConcurrentReadAndCloseShareOneWait(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stdout pipe: %v", err)
 	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatalf("stdin pipe: %v", err)
+	}
+	t.Cleanup(func() { _ = stdin.Close() })
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start helper: %v", err)
 	}
@@ -253,9 +262,11 @@ func TestConcurrentReadAndCloseShareOneWait(t *testing.T) {
 	go func() { closeDone <- s.Close() }()
 
 	deadline := time.After(5 * time.Second)
+	var readErr error
 	for range 2 {
 		select {
 		case err := <-readDone:
+			readErr = err
 			if err == nil {
 				t.Fatal("Read returned nil after Close")
 			}
@@ -268,6 +279,12 @@ func TestConcurrentReadAndCloseShareOneWait(t *testing.T) {
 		case <-deadline:
 			t.Fatal("Read or Close blocked on a second cmd.Wait")
 		}
+	}
+	if !errors.Is(readErr, io.ErrClosedPipe) {
+		t.Fatalf("interrupted Read = %v, want io.ErrClosedPipe", readErr)
+	}
+	if _, err := s.Read(make([]byte, 16)); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("read after Close = %v, want io.ErrClosedPipe", err)
 	}
 }
 

@@ -180,8 +180,12 @@ func (s *Stream) Read(p []byte) (int, error) {
 	}
 	result := s.finish(err)
 	s.stateMu.Lock()
-	s.done = true
-	s.err = result
+	if s.done {
+		result = s.err
+	} else {
+		s.done = true
+		s.err = result
+	}
 	s.stateMu.Unlock()
 	return n, result
 }
