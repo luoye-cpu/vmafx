@@ -974,9 +974,7 @@ def uv_lock_generator_findings(config: dict[str, Any], read: Callable[[str], str
     patterns = config["pip_requirements"]["managerFilePatterns"]
     if not any(re.search(pattern[1:-1], TOOLING_INPUT) for pattern in patterns):
         errors.append(f"{TOOLING_INPUT}: outside pip_requirements file patterns")
-    for path in (TOOLING_INPUT, LOCK_MANIFEST):
-        if _is_ignored_by_renovate(path, config["ignorePaths"]):
-            errors.append(f"{path}: ignored by Renovate")
+    errors.extend(_ignore_path_findings(config["ignorePaths"]))
     errors.extend(_collect_uv_group_findings(config, version, pins[0]))
     return errors
 
