@@ -534,6 +534,8 @@ class LoadCapTests(unittest.TestCase):
             {},
         )
         self.assertIn("-n", argv)
+        plugin_index = argv.index("xdist.plugin")
+        self.assertEqual(argv[plugin_index - 1], "-p")
         self.assertEqual(argv[argv.index("-n") + 1], "4")
         self.assertEqual(argv[argv.index("--dist") + 1], "worksteal")
 
