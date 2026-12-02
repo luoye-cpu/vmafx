@@ -53,7 +53,58 @@ constexpr char kPathSep = '\\';
     return pos == 0 && path.size() > 1 && is_path_separator(path[0]) && is_path_separator(path[1]);
 }
 
+[[nodiscard]] constexpr bool is_drive_letter(char ch) noexcept
+{
+    return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+}
+
+/* One past the last character of the component that starts at `start`: the
+ * separator that ends it, or the end of the path. */
+[[nodiscard]] constexpr std::size_t component_end(std::string_view path, std::size_t start) noexcept
+{
+    const std::size_t separator = path.find(kPathSep, start);
+    return separator == std::string_view::npos ? path.size() : separator;
+}
+
+/* One past the volume root, the shortest prefix mkdirp() may look up.  The
+ * root is `C:\\`, `\\\\server\\share`, `\\\\?\\C:\\` or
+ * `\\\\?\\UNC\\server\\share`; the trailing separator after a UNC share is not
+ * part of the root.  Returns 0 for a relative path, or for an incomplete UNC
+ * path that has no share component. */
+[[nodiscard]] constexpr std::size_t volume_root_end(std::string_view path) noexcept
+{
+    if (path.size() >= 2 && is_path_separator(path[0]) && is_path_separator(path[1])) {
+        if (path.size() >= 4 && path[2] == '?' && is_path_separator(path[3])) {
+            const bool unc = path.size() >= 8 && (path[4] == 'U' || path[4] == 'u') &&
+                             (path[5] == 'N' || path[5] == 'n') &&
+                             (path[6] == 'C' || path[6] == 'c') && is_path_separator(path[7]);
+            if (unc) {
+                const std::size_t server = component_end(path, 8);
+                if (server == path.size())
+                    return 0;
+                return component_end(path, server + 1);
+            }
+            if (path.size() >= 7 && is_drive_letter(path[4]) && path[5] == ':' &&
+                is_path_separator(path[6]))
+                return 7;
+            return 0;
+        }
+        const std::size_t server = component_end(path, 2);
+        if (server == path.size())
+            return 0;
+        return component_end(path, server + 1);
+    }
+    if (path.size() >= 3 && is_drive_letter(path[0]) && path[1] == ':' && is_path_separator(path[2]))
+        return 3;
+    return 0;
+}
+
 static_assert(starts_unc_prefix("\\\\server\\share", 0));
+static_assert(volume_root_end("C:\\foo") == 3);
+static_assert(volume_root_end("\\\\server\\share\\leaf") == 14);
+static_assert(volume_root_end("\\\\?\\C:\\foo") == 7);
+static_assert(volume_root_end("\\\\?\\UNC\\server\\share\\leaf") == 20);
+static_assert(volume_root_end("relative\\path") == 0);
 #else
 constexpr char kPathSep = '/';
 
@@ -155,6 +206,25 @@ static_assert(mkdirp_error(EACCES, ENOENT, true) == EACCES);
     return last == std::string::npos ? 0 : last + 1;
 }
 
+/* The prefix [0, end) without trailing separators, except for a volume root
+ * (`C:\\`) and the POSIX root (`/`), which keep the separator that makes them
+ * rooted.  The CRT can report ENOENT for a directory named with a trailing
+ * separator on legacy msvcrt builds. */
+[[nodiscard]] static std::string prefix_path(const std::string &path, std::size_t end,
+                                             std::size_t root_end)
+{
+    if (root_end > 0) {
+        if (end <= root_end)
+            return path.substr(0, end);
+        while (end > root_end && path[end - 1] == kPathSep)
+            --end;
+        return path.substr(0, end);
+    }
+    while (end > 1 && path[end - 1] == kPathSep)
+        --end;
+    return path.substr(0, end);
+}
+
 } // namespace
 
 extern "C" int mkdirp(const char *path, mode_t mode)
@@ -172,13 +242,33 @@ extern "C" int mkdirp(const char *path, mode_t mode)
      * separators, which is at most strlen(path) — statically verifiable
      * upper bound (adversarial review 2026-05-28 finding #11). */
     const std::size_t leaf = leaf_end(pathname);
-    for (std::size_t pos = 1; pos <= pathname.size(); ++pos) {
+#ifdef _WIN32
+    /* A volume root is not a directory mkdirp() may create: `\\server` is a
+     * server name, not a path, and `\\?\` is a namespace prefix.  Check the
+     * root once and start the walk after it. */
+    const std::size_t root_end = volume_root_end(pathname);
+    if (root_end > 0) {
+        const int root_err = prefix_lookup_error(pathname.substr(0, root_end));
+        if (root_err != 0) {
+            errno = root_err;
+            return -1;
+        }
+    }
+    const std::size_t start =
+        root_end > 0 && root_end < pathname.size() && pathname[root_end] == kPathSep
+            ? root_end + 1
+            : (root_end > 0 ? root_end : 1);
+#else
+    constexpr std::size_t root_end = 0;
+    constexpr std::size_t start = 1;
+#endif
+    for (std::size_t pos = start; pos <= pathname.size(); ++pos) {
         if (pos < pathname.size() && pathname[pos] != kPathSep)
             continue;
         /* Create the prefix [0, pos).  An existing directory is already the
          * desired state; skip mkdir so Windows cannot report EACCES for a
          * directory another process is scanning. */
-        const std::string prefix = pathname.substr(0, pos);
+        const std::string prefix = prefix_path(pathname, pos, root_end);
         if (prefix_lookup_error(prefix) == 0)
             continue;
         const int rc = vmaf_mkdir_utf8(prefix.c_str(), mode);
