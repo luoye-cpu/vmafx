@@ -107,6 +107,7 @@ class ChangelogFragmentLinksTests(unittest.TestCase):
             ],
             check=False,
             capture_output=True,
+            env=self.env,
             text=True,
             timeout=CHECK_TIMEOUT_SECONDS,
         )
@@ -327,6 +328,7 @@ class ChangelogFragmentLinksTests(unittest.TestCase):
                 ],
                 check=False,
                 capture_output=True,
+                env=self.env,
                 text=True,
                 timeout=CHECK_TIMEOUT_SECONDS,
             )
