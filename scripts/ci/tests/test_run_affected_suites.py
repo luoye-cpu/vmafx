@@ -533,7 +533,18 @@ class LoadCapTests(unittest.TestCase):
             None,
             {},
         )
-        self.assertIn("-n", argv)
+        self.assertNotIn("xdist.plugin", argv)
+        self.assertEqual(argv[argv.index("-n") + 1], "4")
+        self.assertEqual(argv[argv.index("--dist") + 1], "worksteal")
+
+        argv = runner._pytest_argv(
+            "python",
+            suite,
+            Path("results.xml"),
+            ["t/test_x.py"],
+            None,
+            {"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"},
+        )
         plugin_index = argv.index("xdist.plugin")
         self.assertEqual(argv[plugin_index - 1], "-p")
         self.assertEqual(argv[argv.index("-n") + 1], "4")

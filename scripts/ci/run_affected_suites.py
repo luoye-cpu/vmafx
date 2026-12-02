@@ -520,7 +520,9 @@ def _pytest_argv(
 ) -> list[str]:
     argv = [python, "-m", "pytest", "-p", "no:cacheprovider", "-rs", "-q", f"--junitxml={junit}"]
     if suite.pytest_workers > 1:
-        argv += ["-p", "xdist.plugin", "-n", str(suite.pytest_workers), "--dist", suite.pytest_dist]
+        if env.get("PYTEST_DISABLE_PLUGIN_AUTOLOAD"):
+            argv += ["-p", "xdist.plugin"]
+        argv += ["-n", str(suite.pytest_workers), "--dist", suite.pytest_dist]
     argv += _timeout_args(suite, timeout, env)
     return _via_env([*argv, *(_rewritten(suite, f) for f in files)])
 
