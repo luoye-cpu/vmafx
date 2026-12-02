@@ -20,8 +20,9 @@ import (
 )
 
 // autoFlags holds flags parsed by the auto subcommand. Inherited names and
-// defaults mirror the Python `vmaf-tune auto` argparse surface; the raw-YUV
-// geometry flags are fork-local additions for issue 3732.
+// defaults mirror the Python `vmaf-tune auto` argparse surface; width, height,
+// pix-fmt and framerate mirror `_add_auto_execute_args` and are fork-local
+// additions for issue 3732.
 type autoFlags struct {
 	src               string
 	width             int
@@ -98,15 +99,14 @@ func registerAutoFlags(cmd *cobra.Command, flags *autoFlags) {
 		"reference video (raw YUV or any FFmpeg-readable container); "+
 			"required unless --smoke, and with --execute")
 	cmd.Flags().IntVar(&flags.width, "width", 0,
-		"source width. Required for raw YUV (.yuv/.raw) sources; auto-probed "+
-			"from ffprobe for container sources when omitted (ADR-0548)")
+		"with --execute: source width. Required for a raw YUV (.yuv/.raw) source; "+
+			"container geometry comes from ffprobe. Ignored for container sources")
 	cmd.Flags().IntVar(&flags.height, "height", 0,
-		"source height. Required for raw YUV sources; auto-probed for "+
-			"container sources when omitted (ADR-0548)")
+		"with --execute: source height (see --width). Ignored for container sources")
 	cmd.Flags().StringVar(&flags.pixFmt, "pix-fmt", "yuv420p",
-		"source pixel format")
-	cmd.Flags().Float64Var(&flags.framerate, "framerate", 25.0,
-		"source framerate for raw YUV sources (default 25)")
+		"with --execute: pixel format of a raw YUV (.yuv/.raw) source")
+	cmd.Flags().Float64Var(&flags.framerate, "framerate", 0,
+		"with --execute: source framerate. Required for a raw YUV (.yuv/.raw) source")
 	cmd.Flags().Float64Var(&flags.targetVMAF, "target-vmaf", 93.0,
 		"target pooled-mean VMAF (default 93)")
 	cmd.Flags().Float64Var(&flags.maxBudgetBitrate, "max-budget-bitrate", 8000.0,
@@ -219,7 +219,7 @@ func validateAutoFlags(flags *autoFlags) ([]string, error) {
 		return nil, asUsageError(errors.New(
 			"--src is required (it may be omitted only with --smoke and without --execute)"))
 	}
-	if flags.src != "" && sourceNeedsRawvideoDemux(flags.src) && (!flags.smoke || flags.execute) {
+	if flags.execute && flags.src != "" && sourceNeedsRawvideoDemux(flags.src) {
 		if flags.width <= 0 || flags.height <= 0 {
 			return nil, asUsageError(errors.New(
 				"--width and --height are required for raw YUV sources (.yuv/.raw)"))

@@ -57,7 +57,7 @@ func TestAutoFlagSurfaceMatchesPython(t *testing.T) {
 		{"width", "0"},
 		{"height", "0"},
 		{"pix-fmt", "yuv420p"},
-		{"framerate", "25"},
+		{"framerate", "0"},
 		{"target-vmaf", "93"},
 		{"max-budget-bitrate", "8000"},
 		{"allow-codecs", "libx264"},
@@ -268,7 +268,9 @@ func TestAutoNonSmokePlanCarriesNaNIntervalWidth(t *testing.T) {
 	}
 }
 
-// TestAutoRawYUVRequiresGeometry pins the usage error for a headerless source.
+// TestAutoRawYUVRequiresGeometry pins the usage errors for a headerless source:
+// plan-only needs no geometry, and every --execute run needs width, height and
+// a positive framerate.
 func TestAutoRawYUVRequiresGeometry(t *testing.T) {
 	t.Parallel()
 
@@ -278,16 +280,65 @@ func TestAutoRawYUVRequiresGeometry(t *testing.T) {
 		framerate:   25,
 		allowCodecs: "libx264",
 	}
-	if _, err := validateAutoFlags(&base); err == nil {
-		t.Fatal("raw YUV without --width/--height should be a usage error")
+	tests := []struct {
+		name    string
+		edit    func(*autoFlags)
+		wantErr bool
+	}{
+		{"plan-only without geometry", func(*autoFlags) {}, false},
+		{"execute without geometry", func(f *autoFlags) { f.execute = true }, true},
+		{
+			"execute with width only",
+			func(f *autoFlags) { f.execute = true; f.width = 320 },
+			true,
+		},
+		{
+			"execute with height only",
+			func(f *autoFlags) { f.execute = true; f.height = 240 },
+			true,
+		},
+		{
+			"execute with geometry",
+			func(f *autoFlags) { f.execute = true; f.width, f.height = 320, 240 },
+			false,
+		},
+		{
+			"execute without a positive framerate",
+			func(f *autoFlags) {
+				f.execute = true
+				f.width, f.height, f.framerate = 320, 240, 0
+			},
+			true,
+		},
+		{
+			"execute with an empty pix-fmt",
+			func(f *autoFlags) {
+				f.execute = true
+				f.width, f.height, f.pixFmt = 320, 240, " "
+			},
+			true,
+		},
+		{
+			"smoke without geometry",
+			func(f *autoFlags) { f.src, f.smoke = "", true },
+			false,
+		},
+		{
+			"smoke with execute without geometry",
+			func(f *autoFlags) { f.src, f.smoke, f.execute = "", true, true },
+			true,
+		},
 	}
-	base.width, base.height = 320, 240
-	if _, err := validateAutoFlags(&base); err != nil {
-		t.Fatalf("valid raw geometry rejected: %v", err)
-	}
-	base.framerate = 0
-	if _, err := validateAutoFlags(&base); err == nil {
-		t.Fatal("raw YUV without a positive --framerate should be a usage error")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			flags := base
+			tc.edit(&flags)
+			_, err := validateAutoFlags(&flags)
+			if gotErr := err != nil; gotErr != tc.wantErr {
+				t.Fatalf("validateAutoFlags() error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
 	}
 }
 
