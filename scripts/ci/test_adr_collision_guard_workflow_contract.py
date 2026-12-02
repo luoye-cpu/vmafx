@@ -373,6 +373,29 @@ class AdrCollisionGuardPhaseTwo(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("Open PR #2 also contains: docs/adr/0900-other.md", out)
 
+    def test_two_new_adrs_with_the_same_number_fail(self) -> None:
+        """A carried ADR and a new ADR with the same number cannot both land."""
+        head = self.branch(
+            "this",
+            {
+                "docs/adr/0900-first.md": "first\n",
+                "docs/adr/0900-second.md": "second\n",
+            },
+        )
+        code, out = self.scan(head, {})
+        self.assertEqual(code, 1, out)
+        self.assertIn("ADR number 0900 is used by more than one file", out)
+
+    def test_same_path_with_another_mode_fails(self) -> None:
+        sibling = self.branch("sibling", {CARRIED_ADR: "carried\n"})
+        self.git("update-index", "--chmod=+x", CARRIED_ADR)
+        self.git("commit", "-q", "-m", "make the ADR executable")
+        sibling = self.git("rev-parse", "HEAD").strip()
+        head = self.branch("this", {CARRIED_ADR: "carried\n", "notes.md": "this\n"})
+        code, out = self.scan(head, {2: sibling})
+        self.assertEqual(code, 1, out)
+        self.assertIn("ADR number collision with open PR #2 (pr-2)", out)
+
     def test_pr_whose_head_this_head_contains_is_skipped(self) -> None:
         merged, head = self.merged_pair()
         code, out = self.scan(head, {2: merged})

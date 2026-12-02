@@ -44,6 +44,9 @@ and plants a 2026-12-12 run that must fail.
 
 ## References
 
+- `req` (paraphrased): renew the expired MEL category C old-organisation
+  exceptions through 2026-12-11 while the vidiko image move is pending,
+  because the Rules step fails on `master` and on every pull request.
 - `scripts/ci/check-old-org-refs.py`: `ENTRY`, `EXPIRY`, `ExceptionRule`.
 - `scripts/ci/tests/test_check_old_org_refs.py`:
   `test_renewed_category_c_window`, `test_planted_day_after_renewal_fails`.

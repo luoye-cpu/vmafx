@@ -780,6 +780,23 @@ jobs:
             exit 0
           fi
 
+          # Two files added by this pull request can share a number, for example
+          # when one came from an open pull request whose head this branch
+          # merged. The open-PR loop below skips that ancestor, so check this
+          # pull request's own additions first.
+          duplicate_prefixes="$(for adr_file in "${added_files[@]}"; do
+            basename "${adr_file}" | grep -oE '^[0-9]{4}'
+          done | sort | uniq -d)"
+          if [ -n "${duplicate_prefixes}" ]; then
+            while IFS= read -r num; do
+              echo "::error::ADR number ${num} is used by more than one file added in this PR."
+              printf '  %s\n' "${added_files[@]}" | grep -E "/${num}-"
+            done <<< "${duplicate_prefixes}"
+            echo ""
+            echo "ADR collision check (phase 2: duplicate prefixes in this PR) failed."
+            exit 1
+          fi
+
           # Fetch the list of open PRs.  Descendant stacked PRs are allowed to
           # contain this PR's ADR files because they are not independent
           # collisions; they are queued children of this exact PR branch.
@@ -861,15 +878,16 @@ jobs:
             # with the same number.
             for f in "${added_files[@]}"; do
               num="$(basename "${f}" | grep -oE '^[0-9]{4}')"
-              ours="$(git rev-parse "${HEAD_SHA}:${f}")"
+              ours="$(git ls-tree "${HEAD_SHA}" -- "${f}" | awk '{ print $1, $2, $3 }')"
               others="$(git ls-tree -r --name-only "${pr_sha}" -- docs/adr/ 2>/dev/null \
                 | keep -E "^docs/adr/${num}-")"
               while IFS= read -r other; do
                 [ -z "${other}" ] && continue
-                # The same ADR file (same path, same blob) carried by both PRs
-                # merges cleanly whichever of them lands first.
+                # The same ADR file (same path, same mode, same blob) carried by
+                # both PRs merges cleanly whichever of them lands first.
                 if [ "${other}" = "${f}" ] \
-                  && [ "$(git rev-parse "${pr_sha}:${other}")" = "${ours}" ]; then
+                  && [ "$(git ls-tree "${pr_sha}" -- "${other}" \
+                    | awk '{ print $1, $2, $3 }')" = "${ours}" ]; then
                   echo "ADR-collision-check phase 2: PR #${pr_num} (${pr_branch}) carries ${f} unchanged; not a collision."
                   continue
                 fi
