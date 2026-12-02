@@ -94,7 +94,8 @@ constexpr char kPathSep = '\\';
             return 0;
         return component_end(path, server + 1);
     }
-    if (path.size() >= 3 && is_drive_letter(path[0]) && path[1] == ':' && is_path_separator(path[2]))
+    if (path.size() >= 3 && is_drive_letter(path[0]) && path[1] == ':' &&
+        is_path_separator(path[2]))
         return 3;
     return 0;
 }
@@ -255,9 +256,9 @@ extern "C" int mkdirp(const char *path, mode_t mode)
         }
     }
     const std::size_t start =
-        root_end > 0 && root_end < pathname.size() && pathname[root_end] == kPathSep
-            ? root_end + 1
-            : (root_end > 0 ? root_end : 1);
+        root_end > 0 && root_end < pathname.size() && pathname[root_end] == kPathSep ?
+            root_end + 1 :
+            (root_end > 0 ? root_end : 1);
 #else
     constexpr std::size_t root_end = 0;
     constexpr std::size_t start = 1;

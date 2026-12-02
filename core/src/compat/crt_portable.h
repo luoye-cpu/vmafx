@@ -100,7 +100,7 @@ static inline FILE *vmaf_tmpfile_portable(void)
  * strerror() and the caller keeps to one thread. */
 static inline const char *vmaf_strerror_portable(int err, char *buf, size_t len)
 {
-    if (buf == NULL || len == 0) {
+    if (!buf || len == 0) {
         return "unknown error";
     }
 #if defined(_MSC_VER)
@@ -108,10 +108,10 @@ static inline const char *vmaf_strerror_portable(int err, char *buf, size_t len)
         return "unknown error";
     }
 #else
-    /* NOLINTNEXTLINE(concurrency-mt-unsafe) — single-threaded callers only, see above. */
+    /* NOLINTNEXTLINE(concurrency-mt-unsafe) — single-threaded callers only (ADR-0141). */
     const char *text = strerror(err);
     /* A text longer than len - 1 bytes is cut; buf stays NUL-terminated. */
-    if (snprintf(buf, len, "%s", text != NULL ? text : "unknown error") < 0) {
+    if (snprintf(buf, len, "%s", text ? text : "unknown error") < 0) {
         return "unknown error";
     }
 #endif
