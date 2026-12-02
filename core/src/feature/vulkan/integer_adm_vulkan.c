@@ -528,9 +528,10 @@ static int create_pipelines(AdmVulkanState *s)
             if (r != VK_SUCCESS) {
                 for (int st2 = 0; st2 < 4; st2++)
                     for (int sc2 = 0; sc2 < ADM_NUM_SCALES; sc2++)
-                        if (s->pipelines[st2][sc2])
-                            vmafx_vk.DestroyPipeline(s->vk->device,
-                                                     s->pipelines[st2][sc2], NULL);
+                        if (s->pipelines[st2][sc2]) {
+                            vmafx_vk.DestroyPipeline(s->vk->device, s->pipelines[st2][sc2], NULL);
+                            s->pipelines[st2][sc2] = NULL;
+                        }
                 vmafx_vk.DestroyShaderModule(s->vk->device, module, NULL);
                 return -ENOMEM;
             }

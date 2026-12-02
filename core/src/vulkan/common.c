@@ -432,6 +432,8 @@ int vmafx_vulkan_create_buffer(VmafVulkanState *s, VkDeviceSize size, int host_v
     if (!s || !out || !size)
         return -EINVAL;
 
+    out->buf = NULL;
+    out->mem = NULL;
     out->mapped = NULL;
     out->size = 0;
     VkBufferCreateInfo bci;
@@ -449,6 +451,7 @@ int vmafx_vulkan_create_buffer(VmafVulkanState *s, VkDeviceSize size, int host_v
     const uint32_t mtype = choose_buffer_memory_type(s, host_visible, mr);
     if (mtype == 0xffffffff) {
         vmafx_vk.DestroyBuffer(s->device, out->buf, NULL);
+        out->buf = NULL;
         return -ENODEV;
     }
 
@@ -460,6 +463,7 @@ int vmafx_vulkan_create_buffer(VmafVulkanState *s, VkDeviceSize size, int host_v
     r = vmafx_vk.AllocateMemory(s->device, &mai, NULL, &out->mem);
     if (r != VK_SUCCESS) {
         vmafx_vk.DestroyBuffer(s->device, out->buf, NULL);
+        out->buf = NULL;
         return -ENOMEM;
     }
     r = vmafx_vk.BindBufferMemory(s->device, out->buf, out->mem, 0);
@@ -470,6 +474,9 @@ int vmafx_vulkan_create_buffer(VmafVulkanState *s, VkDeviceSize size, int host_v
             vmafx_vk.UnmapMemory(s->device, out->mem);
         vmafx_vk.FreeMemory(s->device, out->mem, NULL);
         vmafx_vk.DestroyBuffer(s->device, out->buf, NULL);
+        out->mem = NULL;
+        out->buf = NULL;
+        out->mapped = NULL;
         return -ENOMEM;
     }
     if (host_visible)
