@@ -17,7 +17,8 @@
  * '/').  It also pins the errno contract for an entry that is not a
  * directory (a regular file, a symlink loop, a dangling symlink) in
  * the middle of the path, at the leaf and before a trailing
- * separator, for a real mkdir failure, and for the errno text helper
+ * separator, for a real mkdir failure (an over-long name, a missing
+ * prefix below a read-only directory), and for the errno text helper
  * the failure messages use.
  */
 
@@ -87,19 +88,19 @@ static char *portable_mkdtemp(char *tmpl, size_t tmpl_len)
 }
 #define MKDTEMP(tmpl, len) portable_mkdtemp(tmpl, len)
 
-/* Report a mkdirp() call that failed: print the path and the errno with its
- * text to stderr, then hand the expectation back as the mu_assert message.
- * The message is the caller's string literal, so the runner frees nothing.
- * The errno text lives on the heap (the flawfinder-new gate refuses new
- * fixed-size char arrays). */
+/* Report a mkdirp() call that did not give the expected result: print the
+ * path, the return code and the errno with its text to stderr, then hand the
+ * expectation back as the mu_assert message.  The message is the caller's
+ * string literal, so the runner frees nothing.  The errno text lives on the
+ * heap (the flawfinder-new gate refuses new fixed-size char arrays). */
 #define MKDIRP_ERRTEXT_LEN 128
 
-static char *mkdirp_failure(const char *expect, const char *path, int err)
+static char *mkdirp_failure(const char *expect, const char *path, int rc, int err)
 {
     char *errbuf = (char *)malloc(MKDIRP_ERRTEXT_LEN);
     const char *text = vmaf_strerror_portable(err, errbuf, errbuf != NULL ? MKDIRP_ERRTEXT_LEN : 0);
-    const int written =
-        fprintf(stderr, "%s: mkdirp(\"%s\") failed with errno %d (%s)\n", expect, path, err, text);
+    const int written = fprintf(stderr, "%s: mkdirp(\"%s\") returned %d with errno %d (%s)\n",
+                                expect, path, rc, err, text);
     free(errbuf);
     if (written < 0)
         return "mkdirp failed and its path and errno could not be written to stderr";
@@ -124,6 +125,14 @@ static int join_path(char *out, size_t len, const char *dir, const char *suffix)
     return n > 0 && (size_t)n < len ? 0 : -1;
 }
 
+/* Set the first n bytes of buf to ch: a bounded loop in place of memset(),
+ * whose returned pointer every caller would discard. */
+static void fill_bytes(char *buf, size_t n, char ch)
+{
+    for (size_t i = 0; i < n; ++i)
+        buf[i] = ch;
+}
+
 static char *test_mkdirp_null_path(void)
 {
     int rc = mkdirp(NULL, 0770);
@@ -145,7 +154,7 @@ static char *test_mkdirp_single_level(void)
     errno = 0;
     int rc = mkdirp(path, 0770);
     if (rc != 0)
-        return mkdirp_failure("mkdirp single-level must succeed", path, errno);
+        return mkdirp_failure("mkdirp single-level must succeed", path, rc, errno);
 
     struct stat st;
     int rc_stat = stat(path, &st);
@@ -180,7 +189,7 @@ static char *test_mkdirp_existing_drive_root(void)
     int rc = mkdirp(root, 0770);
     char *msg = NULL;
     if (rc != 0)
-        msg = mkdirp_failure("mkdirp on an existing drive root must return 0", root, errno);
+        msg = mkdirp_failure("mkdirp on an existing drive root must return 0", root, rc, errno);
     free(root);
     free(windir);
     if (msg != NULL)
@@ -315,6 +324,30 @@ static int close_entry_case(struct entry_case *c)
     return entry_gone && dir_gone ? 0 : -1;
 }
 
+/* Close an entry case after its checks: msg, the first failed check, when
+ * there is one, else cleanup_msg when the case could not be removed, else
+ * NULL.  The checks report while the paths still exist. */
+static char *finish_entry_case(struct entry_case *c, char *msg, const char *cleanup_msg)
+{
+    const int closed = close_entry_case(c);
+    if (msg != NULL)
+        return msg;
+    return closed == 0 ? NULL : (char *)cleanup_msg;
+}
+
+/* Run mkdirp(path) and expect it to fail with errno expect: NULL when it
+ * does, else the expect_msg report of mkdirp_failure() with the path, the
+ * return code and the errno mkdirp() left. */
+static char *check_mkdirp_errno(const char *path, int expect, const char *expect_msg)
+{
+    errno = 0;
+    const int rc = mkdirp(path, 0770);
+    const int err = errno;
+    if (rc == -1 && err == expect)
+        return NULL;
+    return mkdirp_failure(expect_msg, path, rc, err);
+}
+
 /* Create the entry of a case at path: a symbolic link to target, or a
  * regular file when target is NULL.  0 on success, -1 on failure (always -1
  * for a link on Windows, which has no POSIX symlink()). */
@@ -350,20 +383,11 @@ static char *check_entry(const char *target, const char *below_suffix, int expec
         return "creating the entry must succeed";
     }
 
-    errno = 0;
-    const int rc_entry = mkdirp(c.entry, 0770);
-    const int errno_entry = errno;
-    errno = 0;
-    const int rc_below = mkdirp(c.below, 0770);
-    const int errno_below = errno;
-    const int closed = close_entry_case(&c);
-
-    mu_assert("mkdirp on an entry that is not a directory must fail with EEXIST",
-              rc_entry == -1 && errno_entry == EEXIST);
-    if (rc_below != -1 || errno_below != expect_below)
-        return (char *)expect_msg;
-    mu_assert("removing the entry case must succeed", closed == 0);
-    return NULL;
+    char *msg = check_mkdirp_errno(
+        c.entry, EEXIST, "mkdirp on an entry that is not a directory must fail with EEXIST");
+    if (msg == NULL)
+        msg = check_mkdirp_errno(c.below, expect_below, expect_msg);
+    return finish_entry_case(&c, msg, "removing the entry case must succeed");
 }
 
 static char *test_mkdirp_regular_file_prefix(void)
@@ -425,13 +449,15 @@ static char *test_mkdirp_dangling_symlink_trailing_separator(void)
 static char *test_mkdirp_name_too_long(void)
 {
     /* A component longer than NAME_MAX (255 on Linux and macOS) makes mkdir
-   * fail with ENAMETOOLONG and leaves the prefix missing: mkdirp must
-   * report that errno, not a lookup errno.  Unlike a permission error,
-   * root cannot bypass it. */
+   * fail with ENAMETOOLONG and leaves the prefix missing.  The lookup of
+   * that prefix fails with ENAMETOOLONG too, so this case pins the errno
+   * for over-long names only; test_mkdirp_read_only_prefix tells the mkdir
+   * errno from the lookup errno.  Unlike a permission error, root cannot
+   * bypass it. */
     char *suffix = (char *)malloc(LONG_NAME_LEN + 7);
     mu_assert("allocating the long-name suffix must succeed", suffix != NULL);
     /* "/", LONG_NAME_LEN times 'a', then the leaf "/aaaa". */
-    memset(suffix, 'a', LONG_NAME_LEN + 6);
+    fill_bytes(suffix, LONG_NAME_LEN + 6, 'a');
     suffix[0] = '/';
     suffix[1 + LONG_NAME_LEN] = '/';
     suffix[LONG_NAME_LEN + 6] = '\0';
@@ -440,14 +466,36 @@ static char *test_mkdirp_name_too_long(void)
     free(suffix);
     mu_assert("preparing the long-name case must succeed", opened == 0);
 
-    errno = 0;
-    const int rc = mkdirp(c.below, 0770);
-    const int err = errno;
-    const int closed = close_entry_case(&c);
-    mu_assert("mkdirp through an over-long component must fail with ENAMETOOLONG",
-              rc == -1 && err == ENAMETOOLONG);
-    mu_assert("removing the long-name case must succeed", closed == 0);
-    return NULL;
+    char *msg = check_mkdirp_errno(
+        c.below, ENAMETOOLONG, "mkdirp through an over-long component must fail with ENAMETOOLONG");
+    return finish_entry_case(&c, msg, "removing the long-name case must succeed");
+}
+
+static char *test_mkdirp_read_only_prefix(void)
+{
+    /* A missing prefix below a read-only directory: mkdir of the prefix
+   * fails with EACCES while its lookup fails with ENOENT, so mkdirp must
+   * report EACCES, the mkdir errno, not the lookup errno.  Root may write
+   * a read-only directory, so under root the case cannot run and says so
+   * on stderr; the static_asserts on mkdirp_error() in mkdirp.cpp pin the
+   * same mapping on every platform. */
+    struct entry_case c = {NULL, NULL, NULL};
+    mu_assert("preparing the read-only case must succeed",
+              open_entry_case(&c, "/entry", "/entry/sub/leaf") == 0);
+    if (mkdir(c.entry, 0500) != 0) {
+        mu_assert("removing the read-only case must succeed", close_entry_case(&c) == 0);
+        return "creating the read-only directory must succeed";
+    }
+
+    char *msg = NULL;
+    if (geteuid() != 0) {
+        msg = check_mkdirp_errno(c.below, EACCES,
+                                 "mkdirp below a read-only directory must fail with EACCES");
+    } else if (fprintf(stderr, "test_mkdirp_read_only_prefix: not run, root may write a "
+                               "read-only directory\n") < 0) {
+        msg = "the note that the read-only case did not run could not be written to stderr";
+    }
+    return finish_entry_case(&c, msg, "removing the read-only case must succeed");
 }
 #endif
 
@@ -457,7 +505,7 @@ static char *test_strerror_portable_no_buffer(void)
    * nothing. */
     char *buf = (char *)malloc(8);
     mu_assert("allocating the errno text buffer must succeed", buf != NULL);
-    memset(buf, 'x', 8);
+    fill_bytes(buf, 8, 'x');
     const char *no_buf = vmaf_strerror_portable(EINVAL, NULL, 8);
     const char *zero_len = vmaf_strerror_portable(EINVAL, buf, 0);
     const int untouched = buf[0] == 'x';
@@ -485,7 +533,7 @@ static char *test_strerror_portable_text_and_cut(void)
     }
     const char *text = vmaf_strerror_portable(ENOENT, full, MKDIRP_ERRTEXT_LEN);
     const int text_ok = text == full && full[0] != '\0';
-    memset(cut, 'x', 8);
+    fill_bytes(cut, 8, 'x');
     const char *short_text = vmaf_strerror_portable(ENOENT, cut, 4);
     const int cut_ok = text_ok && short_text == cut && strncmp(cut, full, 3) == 0 && cut[3] == '\0';
 #if defined(_MSC_VER)
@@ -517,12 +565,14 @@ static const MuTest common_tests[] = {
 };
 
 #ifndef _WIN32
-/* The link cases need POSIX symlink(); the long-name case needs NAME_MAX. */
+/* The link cases need POSIX symlink(); the long-name case needs NAME_MAX;
+ * the read-only case needs POSIX directory permissions. */
 static const MuTest posix_tests[] = {
     MU_TEST(test_mkdirp_symlink_loop_prefix),
     MU_TEST(test_mkdirp_dangling_symlink_prefix),
     MU_TEST(test_mkdirp_dangling_symlink_trailing_separator),
     MU_TEST(test_mkdirp_name_too_long),
+    MU_TEST(test_mkdirp_read_only_prefix),
 };
 #endif
 
