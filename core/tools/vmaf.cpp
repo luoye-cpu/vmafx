@@ -761,7 +761,8 @@ struct GpuStates {
 namespace
 {
 
-#if defined(HAVE_SYCL) || defined(HAVE_CUDA) || defined(HAVE_HIP) || defined(HAVE_METAL) || defined(HAVE_VULKAN)
+#if defined(HAVE_SYCL) || defined(HAVE_CUDA) || defined(HAVE_HIP) || defined(HAVE_METAL) ||        \
+    defined(HAVE_VULKAN)
 [[nodiscard]] bool backend_compiled_in(const char *backend)
 {
     return
@@ -788,7 +789,8 @@ namespace
 {
     if (!explicit_backend_requested(c))
         return 0;
-#if defined(HAVE_SYCL) || defined(HAVE_CUDA) || defined(HAVE_HIP) || defined(HAVE_METAL) || defined(HAVE_VULKAN)
+#if defined(HAVE_SYCL) || defined(HAVE_CUDA) || defined(HAVE_HIP) || defined(HAVE_METAL) ||        \
+    defined(HAVE_VULKAN)
     if (backend_compiled_in(c->backend))
         return 0;
 #endif
@@ -1040,10 +1042,8 @@ namespace
         const char *suffix;
         const char *backend;
     } table[] = {
-        {.suffix = "_cuda", .backend = "cuda"},
-        {.suffix = "_sycl", .backend = "sycl"},
-        {.suffix = "_hip", .backend = "hip"},
-        {.suffix = "_metal", .backend = "metal"},
+        {.suffix = "_cuda", .backend = "cuda"},     {.suffix = "_sycl", .backend = "sycl"},
+        {.suffix = "_hip", .backend = "hip"},       {.suffix = "_metal", .backend = "metal"},
         {.suffix = "_vulkan", .backend = "vulkan"},
     };
     const size_t nlen = strlen(feature_name);
@@ -1066,7 +1066,8 @@ namespace
 namespace
 {
 
-#if defined(HAVE_SYCL) || defined(HAVE_CUDA) || defined(HAVE_HIP) || defined(HAVE_METAL) || defined(HAVE_VULKAN)
+#if defined(HAVE_SYCL) || defined(HAVE_CUDA) || defined(HAVE_HIP) || defined(HAVE_METAL) ||        \
+    defined(HAVE_VULKAN)
 [[nodiscard]] int backend_active(const char *backend, const GpuStates *states)
 {
     if (!strcmp(backend, "sycl")) {
@@ -2391,7 +2392,8 @@ namespace
     }
     const char *requested_backend = nullptr;
     if (feature_backend_suffix(feature.name, &requested_backend)) {
-#if defined(HAVE_SYCL) || defined(HAVE_CUDA) || defined(HAVE_HIP) || defined(HAVE_METAL) || defined(HAVE_VULKAN)
+#if defined(HAVE_SYCL) || defined(HAVE_CUDA) || defined(HAVE_HIP) || defined(HAVE_METAL) ||        \
+    defined(HAVE_VULKAN)
         if (!backend_active(requested_backend, &state->gpu))
             return reject_inactive_feature_backend(state, feature.name, requested_backend);
 #else

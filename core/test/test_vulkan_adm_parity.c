@@ -312,7 +312,6 @@ static VmafFeatureDictionary *model_opts(void)
     return opts_from(pairs, sizeof(pairs) / sizeof(pairs[0]));
 }
 
-
 static char *check_exact(const char *what, const Fixture *fx,
                          VmafFeatureDictionary *(*make_opts)(void), const char *const *keys,
                          size_t count)
@@ -362,8 +361,7 @@ static int read_plane(FILE *f, VmafPicture *pic, unsigned plane)
 {
     uint8_t *base = (uint8_t *)pic->data[plane];
     for (unsigned row = 0; row < pic->h[plane]; row++) {
-        if (fread(base + (size_t)row * pic->stride[plane], 1u, pic->w[plane], f) !=
-            pic->w[plane])
+        if (fread(base + (size_t)row * pic->stride[plane], 1u, pic->w[plane], f) != pic->w[plane])
             return -1;
     }
     return 0;
@@ -382,9 +380,8 @@ static char *read_file_frame(FILE *f, const FileFixture *fx, VmafPicture *pic)
  * key of every frame into `out` ([frame][key], indexed scores). One context
  * and one feature open for the whole run, exactly how the CLI consumes the
  * same files. */
-static char *run_adm_file(bool use_vulkan, const FileFixture *fx,
-                          VmafFeatureDictionary *opts, const char *const *keys,
-                          size_t count, double out[FILE_FRAMES][MAX_KEYS])
+static char *run_adm_file(bool use_vulkan, const FileFixture *fx, VmafFeatureDictionary *opts,
+                          const char *const *keys, size_t count, double out[FILE_FRAMES][MAX_KEYS])
 {
     for (unsigned i = 0; i < FILE_FRAMES; i++)
         for (size_t k = 0; k < count; k++)
@@ -456,8 +453,7 @@ static char *check_file_exact(const char *what, const FileFixture *fx)
             if (cpu[i][k] == vk[i][k])
                 continue;
             mismatches++;
-            (void)fprintf(stderr,
-                          "\n%s frame %u %s: cpu=%.17g vulkan=%.17g delta=%.3e\n", what, i,
+            (void)fprintf(stderr, "\n%s frame %u %s: cpu=%.17g vulkan=%.17g delta=%.3e\n", what, i,
                           DEBUG_KEYS[k], cpu[i][k], vk[i][k], fabs(cpu[i][k] - vk[i][k]));
         }
         mu_assert("adm_vulkan differs from the CPU extractor on the file fixture",
@@ -468,16 +464,14 @@ static char *check_file_exact(const char *what, const FileFixture *fx)
 
 static char *test_adm_vulkan_fixture576_debug_exact(void)
 {
-    const FileFixture fx = {576u, 324u,
-                            VULKAN_ADM_TESTDATA_DIR "/ref_576x324_48f.yuv",
+    const FileFixture fx = {576u, 324u, VULKAN_ADM_TESTDATA_DIR "/ref_576x324_48f.yuv",
                             VULKAN_ADM_TESTDATA_DIR "/dis_576x324_48f.yuv"};
     return check_file_exact("adm vulkan fixture 576x324", &fx);
 }
 
 static char *test_adm_vulkan_fixture640_debug_exact(void)
 {
-    const FileFixture fx = {640u, 480u,
-                            VULKAN_ADM_TESTDATA_DIR "/ref_640x480_48f.yuv",
+    const FileFixture fx = {640u, 480u, VULKAN_ADM_TESTDATA_DIR "/ref_640x480_48f.yuv",
                             VULKAN_ADM_TESTDATA_DIR "/dis_640x480_48f.yuv"};
     return check_file_exact("adm vulkan fixture 640x480", &fx);
 }

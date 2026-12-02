@@ -1644,9 +1644,9 @@ void cli_parse(const int argc, char *const *const argv, CLISettings *const setti
 {
     (void)memset(settings, 0, sizeof(*settings));
     settings->vmafx_mode = detect_vmafx_mode(argv[0]);
-    settings->sycl_device = -1;  // auto-select by default
-    settings->hip_device = -1;   // auto-select by default
-    settings->metal_device = -1; // auto-select by default
+    settings->sycl_device = -1;   // auto-select by default
+    settings->hip_device = -1;    // auto-select by default
+    settings->metal_device = -1;  // auto-select by default
     settings->vulkan_device = -1; // auto-select by default
     settings->precision_n = -1;
     settings->precision_fmt = VMAF_DEFAULT_PRECISION_FMT;

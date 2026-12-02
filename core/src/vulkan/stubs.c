@@ -67,4 +67,6 @@ void vmaf_vulkan_state_free(VmafVulkanState **state)
     }
 }
 
+/* NOLINTEND(modernize-use-nullptr) */
+
 #endif /* !HAVE_VULKAN */

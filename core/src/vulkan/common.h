@@ -39,14 +39,14 @@ struct VmafVulkanState {
     uint32_t compute_queue_family;
     VkQueue queue;
 
-    int device_index;      /* index into the enumeration at bring-up */
+    int device_index; /* index into the enumeration at bring-up */
     char device_name[256];
     uint32_t vendor_id;
     uint32_t device_id;
-    uint32_t api_version;  /* packed VK_API_VERSION_… of the device */
+    uint32_t api_version; /* packed VK_API_VERSION_… of the device */
 
-    int32_t host_visible_mt;  /* HOST_VISIBLE|HOST_COHERENT memory type, -1 n/a */
-    int32_t device_local_mt;  /* DEVICE_LOCAL memory type, -1 when n/a */
+    int32_t host_visible_mt; /* HOST_VISIBLE|HOST_COHERENT memory type, -1 n/a */
+    int32_t device_local_mt; /* DEVICE_LOCAL memory type, -1 when n/a */
 
     /* Buffer sizes the extractor validates its allocations against. */
     VkPhysicalDeviceMemoryProperties memprops;
@@ -58,20 +58,20 @@ typedef struct VmafVulkanState VmafVulkanState;
 typedef struct VmafxVulkanBuffer {
     VkBuffer buf;
     VkDeviceMemory mem;
-    void *mapped;          /* non-NULL for host-visible allocations */
+    void *mapped; /* non-NULL for host-visible allocations */
     VkDeviceSize size;
 } VmafxVulkanBuffer;
 
 /* All functions return 0 or a negative errno. */
-int vmafx_vulkan_load(void);                 /* resolve the loader, once */
+int vmafx_vulkan_load(void);                  /* resolve the loader, once */
 int vmafx_vulkan_resolve(VmafVulkanState *s); /* fill the table against an instance */
 void vmafx_vulkan_unload(void);
 
 int vmafx_vulkan_state_create(VmafVulkanState **state, int device_index);
 int vmafx_vulkan_state_destroy(VmafVulkanState *state);
 
-int vmafx_vulkan_create_buffer(VmafVulkanState *s, VkDeviceSize size,
-                               int host_visible, VmafxVulkanBuffer *out);
+int vmafx_vulkan_create_buffer(VmafVulkanState *s, VkDeviceSize size, int host_visible,
+                               VmafxVulkanBuffer *out);
 void vmafx_vulkan_destroy_buffer(VmafVulkanState *s, VmafxVulkanBuffer *b);
 
 const char *vmafx_vulkan_result_str(VkResult r);

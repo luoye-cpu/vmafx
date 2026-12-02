@@ -128,13 +128,13 @@ typedef struct {
     unsigned thread_cnt;
     unsigned cpumask;
     unsigned gpumask;
-    int sycl_device;  // -1 = not requested (default), 0+ = device index
-    int hip_device;   // -1 = not requested (default), 0+ = device index
-    int metal_device; // -1 = not requested (default), 0+ = device index
+    int sycl_device;   // -1 = not requested (default), 0+ = device index
+    int hip_device;    // -1 = not requested (default), 0+ = device index
+    int metal_device;  // -1 = not requested (default), 0+ = device index
     int vulkan_device; // -1 = not requested (default), 0+ = device index
-    int precision_n;  // -1 = unset (default %.6f), else user N
-    int tiny_threads; /* 0 = ORT default */
-    int tiny_crf;     /* ADR-0519, see tiny_codec */
+    int precision_n;   // -1 = unset (default %.6f), else user N
+    int tiny_threads;  /* 0 = ORT default */
+    int tiny_crf;      /* ADR-0519, see tiny_codec */
 
     /* --- Flags --- */
     bool use_yuv;
