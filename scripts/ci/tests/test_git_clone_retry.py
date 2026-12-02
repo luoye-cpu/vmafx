@@ -76,11 +76,11 @@ class GitCloneRetryTests(unittest.TestCase):
             destination = Path(temporary) / "clone"
             attempts: list[object] = []
 
-            def clone(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
-                attempts.append(args[0])
+            def clone(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+                attempts.append(command)
                 if len(attempts) == 1:
                     destination.mkdir()
-                    raise subprocess.TimeoutExpired(args[0], 1)
+                    raise subprocess.TimeoutExpired(command, 1)
                 return self.result(0)
 
             with mock.patch.object(MODULE.subprocess, "run", side_effect=clone):
@@ -180,11 +180,11 @@ class GitCloneRetryTests(unittest.TestCase):
             destination = worktree / "dest"
             attempts: list[object] = []
 
-            def clone(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
-                attempts.append(args[0])
+            def clone(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+                attempts.append(command)
                 if len(attempts) == 1:
                     destination.mkdir()
-                    raise subprocess.TimeoutExpired(args[0], 1)
+                    raise subprocess.TimeoutExpired(command, 1)
                 return self.result(0)
 
             with mock.patch.object(MODULE.subprocess, "run", side_effect=clone):
