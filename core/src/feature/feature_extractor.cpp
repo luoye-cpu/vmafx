@@ -653,8 +653,7 @@ namespace
  * backends and, since ADR-1713, the Rust twins. */
 constexpr unsigned device_twin_flags = VMAF_FEATURE_EXTRACTOR_CUDA | VMAF_FEATURE_EXTRACTOR_SYCL |
                                        VMAF_FEATURE_EXTRACTOR_HIP | VMAF_FEATURE_EXTRACTOR_METAL |
-                                       VMAF_FEATURE_EXTRACTOR_VULKAN |
-                                       VMAF_FEATURE_EXTRACTOR_RUST;
+                                       VMAF_FEATURE_EXTRACTOR_VULKAN | VMAF_FEATURE_EXTRACTOR_RUST;
 
 /* Whether some CPU extractor's twin lookup returns `twin` for its backend. */
 bool device_twin_is_reachable(const VmafFeatureExtractor *twin)

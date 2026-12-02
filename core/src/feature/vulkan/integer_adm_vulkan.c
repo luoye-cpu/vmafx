@@ -58,8 +58,8 @@ extern const size_t integer_adm_spv_size;
 #define ADM_DIV_LOOKUP_SIZE 65537
 
 static const float dwt_basis_amp[6][4] = {
-    {0.62171f, 0.67234f, 0.72709f, 0.67234f}, {0.34537f, 0.41317f, 0.49428f, 0.41317f},
-    {0.18004f, 0.22727f, 0.28688f, 0.22727f}, {0.091401f, 0.11792f, 0.15214f, 0.11792f},
+    {0.62171f, 0.67234f, 0.72709f, 0.67234f},     {0.34537f, 0.41317f, 0.49428f, 0.41317f},
+    {0.18004f, 0.22727f, 0.28688f, 0.22727f},     {0.091401f, 0.11792f, 0.15214f, 0.11792f},
     {0.045943f, 0.059758f, 0.077727f, 0.059758f}, {0.023013f, 0.030018f, 0.039156f, 0.030018f},
 };
 static const struct DwtModelParams {
@@ -79,8 +79,8 @@ static float dwt_quant_step_cpu(int lambda, int theta, double nvd, int rdh)
     float temp = (float)log10(pow(2.0, (double)(lambda + 1)) * (double)dwt_model_Y.f0 *
                               (double)dwt_model_Y.g[theta] / (double)r);
     float kt = dwt_model_Y.k * temp * temp; /* float chain (k*temp)*temp */
-    double q = 2.0 * (double)dwt_model_Y.a * pow(10.0, (double)kt) /
-               (double)dwt_basis_amp[lambda][theta];
+    double q =
+        2.0 * (double)dwt_model_Y.a * pow(10.0, (double)kt) / (double)dwt_basis_amp[lambda][theta];
     return (float)q;
 }
 
@@ -186,8 +186,7 @@ static void conclude_csf_den_host(const uint64_t accum[3], int hh, int hw, int s
     float factor2 = 1.0f / dwt_quant_step_cpu(scale, 2, nvd, rdh);
     const float rfactor[3] = {factor1, factor1, factor2};
 
-    float powf_add =
-        powf((float)((double)((bottom - top) * (right - left)) * nw), 1.0f / 3.0f);
+    float powf_add = powf((float)((double)((bottom - top) * (right - left)) * nw), 1.0f / 3.0f);
 
     float den_scale = 0.0f;
     for (int b = 0; b < 3; b++) {
@@ -221,22 +220,17 @@ static void conclude_cm_host(const int64_t accum[3], int hh, int hw, int scale, 
     int top = (int)((double)hh * ADM_BORDER_FACTOR - 0.5);
     int right = hw - left;
     int bottom = hh - top;
-    float powf_add =
-        powf((float)((double)((bottom - top) * (right - left)) * nw), 1.0f / 3.0f);
+    float powf_add = powf((float)((double)((bottom - top) * (right - left)) * nw), 1.0f / 3.0f);
 
     float num_scale = 0.0f;
     if (scale == 0) {
         uint32_t shift_inner = (uint32_t)ceil(log2((double)hh));
         uint32_t xhcub = (uint32_t)(ceil(log2((double)hw)) - 4.0);
         uint32_t xdcub = (uint32_t)(ceil(log2((double)hw)) - 3.0);
-        float f_h = (float)((double)accum[0] /
-                            pow(2.0, (double)(52u - xhcub - shift_inner)));
-        float f_v = (float)((double)accum[1] /
-                            pow(2.0, (double)(52u - xhcub - shift_inner)));
-        float f_d = (float)((double)accum[2] /
-                            pow(2.0, (double)(57u - xdcub - shift_inner)));
-        num_scale = ((powf(f_h, 1.0f / 3.0f) + powf_add) +
-                     (powf(f_v, 1.0f / 3.0f) + powf_add)) +
+        float f_h = (float)((double)accum[0] / pow(2.0, (double)(52u - xhcub - shift_inner)));
+        float f_v = (float)((double)accum[1] / pow(2.0, (double)(52u - xhcub - shift_inner)));
+        float f_d = (float)((double)accum[2] / pow(2.0, (double)(57u - xdcub - shift_inner)));
+        num_scale = ((powf(f_h, 1.0f / 3.0f) + powf_add) + (powf(f_v, 1.0f / 3.0f) + powf_add)) +
                     (powf(f_d, 1.0f / 3.0f) + powf_add);
     } else {
         static const uint32_t cm_final_shift[3] = {45u, 39u, 36u};
@@ -246,8 +240,7 @@ static void conclude_cm_host(const int64_t accum[3], int hh, int hw, int scale, 
         float f_h = (float)(accum[0] / fs);
         float f_v = (float)(accum[1] / fs);
         float f_d = (float)(accum[2] / fs);
-        num_scale = ((powf(f_h, 1.0f / 3.0f) + powf_add) +
-                     (powf(f_v, 1.0f / 3.0f) + powf_add)) +
+        num_scale = ((powf(f_h, 1.0f / 3.0f) + powf_add) + (powf(f_v, 1.0f / 3.0f) + powf_add)) +
                     (powf(f_d, 1.0f / 3.0f) + powf_add);
     }
     *result = num_scale;
@@ -448,8 +441,7 @@ static const VmafOption options[] = {
         .max = 20.0,
         .flags = VMAF_OPT_FLAG_FEATURE_PARAM,
     },
-    {0}
-};
+    {0}};
 
 /* The draft honours the configuration the bit-exactness gate validated:
  * every FEATURE_PARAM option must be at its default (the conclude math and
@@ -459,17 +451,13 @@ static const VmafOption options[] = {
 static int check_default_configuration(const AdmVulkanState *s)
 {
     if (s->adm_csf_scale != DEFAULT_ADM_CSF_SCALE ||
-        s->adm_csf_diag_scale != DEFAULT_ADM_CSF_DIAG_SCALE ||
-        s->adm_dlm_weight != 0.5 ||
+        s->adm_csf_diag_scale != DEFAULT_ADM_CSF_DIAG_SCALE || s->adm_dlm_weight != 0.5 ||
         s->adm_enhn_gain_limit != DEFAULT_ADM_ENHN_GAIN_LIMIT ||
-        s->adm_norm_view_dist != DEFAULT_ADM_NORM_VIEW_DIST ||
-        s->adm_norm_view_dist_extra != 0.0 ||
+        s->adm_norm_view_dist != DEFAULT_ADM_NORM_VIEW_DIST || s->adm_norm_view_dist_extra != 0.0 ||
         s->adm_ref_display_height != DEFAULT_ADM_REF_DISPLAY_HEIGHT ||
         s->adm_csf_mode != DEFAULT_ADM_CSF_MODE ||
-        s->adm_noise_weight != DEFAULT_ADM_NOISE_WEIGHT ||
-        s->adm_skip_aim || s->adm_skip_scale0 ||
-        s->adm_min_val != DEFAULT_ADM_MIN_VAL ||
-        s->adm_p_norm != 3.0) {
+        s->adm_noise_weight != DEFAULT_ADM_NOISE_WEIGHT || s->adm_skip_aim || s->adm_skip_scale0 ||
+        s->adm_min_val != DEFAULT_ADM_MIN_VAL || s->adm_p_norm != 3.0) {
         vmaf_log(VMAF_LOG_LEVEL_ERROR,
                  "integer_adm_vulkan: draft honours the default configuration "
                  "only (non-default ADM option; see #3319 Known follow-ups)\n");
@@ -564,8 +552,7 @@ static void set_integer_rfactors(AdmVulkanState *s)
     const double csf_scale = DEFAULT_ADM_CSF_SCALE;
     const double diag_scale = DEFAULT_ADM_CSF_DIAG_SCALE;
     const int hardcode =
-        (fabs(nvd * rdh - DEFAULT_ADM_NORM_VIEW_DIST * DEFAULT_ADM_REF_DISPLAY_HEIGHT) <
-         1.0e-8);
+        (fabs(nvd * rdh - DEFAULT_ADM_NORM_VIEW_DIST * DEFAULT_ADM_REF_DISPLAY_HEIGHT) < 1.0e-8);
     for (int sc = 0; sc < ADM_NUM_SCALES; sc++) {
         float f1 = csf_scale / dwt_quant_step_cpu(sc, 1, nvd, rdh);
         float f2 = diag_scale / dwt_quant_step_cpu(sc, 2, nvd, rdh);
@@ -801,8 +788,8 @@ static int release_extractor_resources(AdmVulkanState *s, int err)
     return err;
 }
 
-static int init(VmafFeatureExtractor *fex, enum VmafPixelFormat pix_fmt, unsigned bpc,
-                unsigned w, unsigned h)
+static int init(VmafFeatureExtractor *fex, enum VmafPixelFormat pix_fmt, unsigned bpc, unsigned w,
+                unsigned h)
 {
     AdmVulkanState *s = fex->priv;
     s->w = w;
@@ -812,7 +799,8 @@ static int init(VmafFeatureExtractor *fex, enum VmafPixelFormat pix_fmt, unsigne
     if (bpc != 8 || pix_fmt != VMAF_PIX_FMT_YUV420P) {
         vmaf_log(VMAF_LOG_LEVEL_ERROR,
                  "integer_adm_vulkan: draft supports 8-bit 4:2:0 only "
-                 "(got bpc=%u fmt=%d; see #3319 Known follow-ups)\n", bpc, (int)pix_fmt);
+                 "(got bpc=%u fmt=%d; see #3319 Known follow-ups)\n",
+                 bpc, (int)pix_fmt);
         return -ENOSYS;
     }
 
@@ -881,13 +869,21 @@ static void fill_push_constants(AdmVulkanState *s, int sc, AdmPushConsts *pc)
     const unsigned hw = s->scale_hw[sc], hh = s->scale_hh[sc];
     uint32_t v_shift, v_add, h_shift;
     if (sc == 0) {
-        v_shift = 8; v_add = 128; h_shift = 16;
+        v_shift = 8;
+        v_add = 128;
+        h_shift = 16;
     } else if (sc == 1) {
-        v_shift = 0; v_add = 0; h_shift = 15;
+        v_shift = 0;
+        v_add = 0;
+        h_shift = 15;
     } else if (sc == 2) {
-        v_shift = 16; v_add = 32768; h_shift = 16;
+        v_shift = 16;
+        v_add = 32768;
+        h_shift = 16;
     } else {
-        v_shift = 16; v_add = 32768; h_shift = 15;
+        v_shift = 16;
+        v_add = 32768;
+        h_shift = 15;
     }
     int left = (int)((double)hw * ADM_BORDER_FACTOR - 0.5);
     int top = (int)((double)hh * ADM_BORDER_FACTOR - 0.5);
@@ -940,25 +936,21 @@ static void dispatch_scale(AdmVulkanState *s, int sc)
                               &pc);
     vmafx_vk.CmdDispatch(s->cmd, (s->scale_w[sc] + 15u) / 16u, (s->scale_hh[sc] + 15u) / 16u, 2);
     vmafx_vk.CmdPipelineBarrier(s->cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0,
-                                NULL);
+                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
     vmafx_vk.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s->pipelines[1][sc]);
     vmafx_vk.CmdDispatch(s->cmd, (s->scale_hw[sc] + 15u) / 16u, (s->scale_hh[sc] + 15u) / 16u, 2);
     vmafx_vk.CmdPipelineBarrier(s->cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0,
-                                NULL);
+                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
     vmafx_vk.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s->pipelines[2][sc]);
     vmafx_vk.CmdDispatch(s->cmd, (s->scale_hw[sc] + 15u) / 16u, (s->scale_hh[sc] + 15u) / 16u, 1);
     vmafx_vk.CmdPipelineBarrier(s->cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0,
-                                NULL);
+                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
     const int active_h = pc.active_bottom - pc.active_top;
     const unsigned num_rows = active_h > 0 ? (unsigned)active_h : 1;
     vmafx_vk.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s->pipelines[3][sc]);
     vmafx_vk.CmdDispatch(s->cmd, 3u * num_rows, 1u, 1u);
     vmafx_vk.CmdPipelineBarrier(s->cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0,
-                                NULL);
+                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
 }
 
 static int record_frame(AdmVulkanState *s)
@@ -1042,16 +1034,14 @@ static void reduce_scores(AdmVulkanState *s, float num_scale[ADM_NUM_SCALES],
         uint64_t cu[3];
         for (int b = 0; b < 3; b++)
             cu[b] = (uint64_t)csf_tot[sc][b];
-        conclude_csf_den_host(cu, (int)s->scale_hh[sc], (int)s->scale_hw[sc], sc,
-                              &den_scale[sc]);
+        conclude_csf_den_host(cu, (int)s->scale_hh[sc], (int)s->scale_hw[sc], sc, &den_scale[sc]);
         conclude_cm_host(cm_tot[sc], (int)s->scale_hh[sc], (int)s->scale_hw[sc], sc,
                          &num_scale[sc]);
     }
 }
 
 static double sum_scores(AdmVulkanState *s, const float num_scale[ADM_NUM_SCALES],
-                         const float den_scale[ADM_NUM_SCALES], double *num_out,
-                         double *den_out)
+                         const float den_scale[ADM_NUM_SCALES], double *num_out, double *den_out)
 {
     double num = 0.0, den = 0.0;
     for (int sc = 0; sc < ADM_NUM_SCALES; sc++) {
@@ -1069,8 +1059,7 @@ static double sum_scores(AdmVulkanState *s, const float num_scale[ADM_NUM_SCALES
 }
 
 static int emit_scores(AdmVulkanState *s, VmafFeatureCollector *feature_collector, unsigned index,
-                       double score, double num, double den,
-                       const float num_scale[ADM_NUM_SCALES],
+                       double score, double num, double den, const float num_scale[ADM_NUM_SCALES],
                        const float den_scale[ADM_NUM_SCALES])
 {
     double scale_scores[ADM_NUM_SCALES];
@@ -1083,13 +1072,21 @@ static int emit_scores(AdmVulkanState *s, VmafFeatureCollector *feature_collecto
      * these, and stack buffers would alias across the loops. */
     static const char *const value_names[] = {
         "VMAF_integer_feature_adm2_score",
-        "integer_adm_scale0", "integer_adm_scale1", "integer_adm_scale2",
+        "integer_adm_scale0",
+        "integer_adm_scale1",
+        "integer_adm_scale2",
         "integer_adm_scale3",
-        "integer_adm", "integer_adm_num", "integer_adm_den",
-        "integer_adm_num_scale0", "integer_adm_den_scale0",
-        "integer_adm_num_scale1", "integer_adm_den_scale1",
-        "integer_adm_num_scale2", "integer_adm_den_scale2",
-        "integer_adm_num_scale3", "integer_adm_den_scale3",
+        "integer_adm",
+        "integer_adm_num",
+        "integer_adm_den",
+        "integer_adm_num_scale0",
+        "integer_adm_den_scale0",
+        "integer_adm_num_scale1",
+        "integer_adm_den_scale1",
+        "integer_adm_num_scale2",
+        "integer_adm_den_scale2",
+        "integer_adm_num_scale3",
+        "integer_adm_den_scale3",
     };
     VmafNamedScore values[16];
     size_t value_count = 0;
@@ -1104,8 +1101,8 @@ static int emit_scores(AdmVulkanState *s, VmafFeatureCollector *feature_collecto
         values[value_count++] = (VmafNamedScore){value_names[9 + sc * 2], den_scale[sc]};
     }
 
-    return vmaf_feature_emit_finite_scores(feature_collector, s->feature_name_dict,
-                                           "integer_adm", values, value_count, index);
+    return vmaf_feature_emit_finite_scores(feature_collector, s->feature_name_dict, "integer_adm",
+                                           values, value_count, index);
 }
 
 static int extract(VmafFeatureExtractor *fex, VmafPicture *ref_pic, VmafPicture *ref_pic_90,
