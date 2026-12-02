@@ -51,7 +51,9 @@ extern const size_t integer_adm_spv_size;
 /* CPU contract constants (core/src/feature/integer_adm.h).            */
 /* ------------------------------------------------------------------ */
 
+#ifndef ADM_BORDER_FACTOR
 #define ADM_BORDER_FACTOR 0.1
+#endif // !ADM_BORDER_FACTOR
 #define ONE_BY_15 8738 /* integer_adm.h:210 */
 #define ADM_NUM_SCALES 4
 #define ADM_NUM_BANDS 3
