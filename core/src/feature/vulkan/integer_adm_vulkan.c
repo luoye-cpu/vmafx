@@ -540,8 +540,268 @@ static int create_pipelines(AdmVulkanState *s)
     return 0;
 }
 
-static int init( VmafFeatureExtractor *fex, enum VmafPixelFormat pix_fmt,
-                 unsigned bpc, unsigned w, unsigned h)
+static void set_scale_geometry(AdmVulkanState *s, unsigned w, unsigned h)
+{
+    unsigned cw = w, ch = h;
+    for (int sc = 0; sc < ADM_NUM_SCALES; sc++) {
+        s->scale_w[sc] = cw;
+        s->scale_h[sc] = ch;
+        s->scale_hw[sc] = (cw + 1) / 2;
+        s->scale_hh[sc] = (ch + 1) / 2;
+        cw = s->scale_hw[sc];
+        ch = s->scale_hh[sc];
+    }
+    s->half_w0 = s->scale_hw[0];
+    s->half_h0 = s->scale_hh[0];
+    s->buf_stride = (s->half_w0 + 3u) & ~3u;
+}
+
+static void set_integer_rfactors(AdmVulkanState *s)
+{
+    const double nvd = DEFAULT_ADM_NORM_VIEW_DIST;
+    const int rdh = DEFAULT_ADM_REF_DISPLAY_HEIGHT;
+    const double csf_scale = DEFAULT_ADM_CSF_SCALE;
+    const double diag_scale = DEFAULT_ADM_CSF_DIAG_SCALE;
+    const int hardcode =
+        (fabs(nvd * rdh - DEFAULT_ADM_NORM_VIEW_DIST * DEFAULT_ADM_REF_DISPLAY_HEIGHT) <
+         1.0e-8);
+    for (int sc = 0; sc < ADM_NUM_SCALES; sc++) {
+        float f1 = csf_scale / dwt_quant_step_cpu(sc, 1, nvd, rdh);
+        float f2 = diag_scale / dwt_quant_step_cpu(sc, 2, nvd, rdh);
+        if (sc == 0 && hardcode) {
+            /* CPU tabulates {36453,36453,49417} for default geometry +
+             * WATSON97 (adm_csf_fixed_point.h:221-223). */
+            s->i_rfactor[0][0] = 36453;
+            s->i_rfactor[0][1] = 36453;
+            s->i_rfactor[0][2] = 49417;
+        } else if (sc == 0) {
+            s->i_rfactor[0][0] = (uint32_t)((double)f1 * pow(2.0, 21.0));
+            s->i_rfactor[0][1] = (uint32_t)((double)f1 * pow(2.0, 21.0));
+            s->i_rfactor[0][2] = (uint32_t)((double)f2 * pow(2.0, 23.0));
+        } else {
+            s->i_rfactor[sc][0] = (uint32_t)((double)f1 * pow(2.0, 32.0));
+            s->i_rfactor[sc][1] = (uint32_t)((double)f1 * pow(2.0, 32.0));
+            s->i_rfactor[sc][2] = (uint32_t)((double)f2 * pow(2.0, 32.0));
+        }
+    }
+}
+
+static int create_work_buffers(AdmVulkanState *s)
+{
+    const unsigned w = s->w, h = s->h;
+    const VkDeviceSize src_row_bytes = (VkDeviceSize)(((w + 3u) >> 2) * 4u);
+    int err = vmafx_vulkan_create_buffer(s->vk, src_row_bytes * h, true, &s->src_ref);
+    if (!err)
+        err = vmafx_vulkan_create_buffer(s->vk, src_row_bytes * h, true, &s->src_dis);
+    if (!err)
+        err = vmafx_vulkan_create_buffer(s->vk, (VkDeviceSize)w * 2 * s->half_h0 * 4, true,
+                                         &s->dwt_tmp_ref);
+    if (!err)
+        err = vmafx_vulkan_create_buffer(s->vk, (VkDeviceSize)w * 2 * s->half_h0 * 4, true,
+                                         &s->dwt_tmp_dis);
+    if (!err)
+        err = vmafx_vulkan_create_buffer(s->vk, (VkDeviceSize)4 * s->buf_stride * s->half_h0 * 4,
+                                         true, &s->ref_band);
+    if (!err)
+        err = vmafx_vulkan_create_buffer(s->vk, (VkDeviceSize)4 * s->buf_stride * s->half_h0 * 4,
+                                         true, &s->dis_band);
+    if (!err)
+        err = vmafx_vulkan_create_buffer(s->vk, (VkDeviceSize)3 * s->buf_stride * s->half_h0 * 4,
+                                         true, &s->csf_f);
+    if (!err)
+        err = vmafx_vulkan_create_buffer(s->vk, (VkDeviceSize)ADM_DIV_LOOKUP_SIZE * 4, true,
+                                         &s->div_lookup);
+    for (int sc = 0; sc < ADM_NUM_SCALES && !err; sc++) {
+        int top = (int)((double)s->scale_hh[sc] * ADM_BORDER_FACTOR - 0.5);
+        if (top < 0)
+            top = 0;
+        int bottom = (int)s->scale_hh[sc] - top;
+        unsigned num_rows = (unsigned)(bottom - top);
+        if (num_rows == 0)
+            num_rows = 1;
+        s->wg_count[sc] = 3u * num_rows;
+        err = vmafx_vulkan_create_buffer(s->vk, (VkDeviceSize)s->wg_count[sc] * 6 * 8, true,
+                                         &s->accum[sc]);
+    }
+    return err;
+}
+
+static void fill_div_lookup(AdmVulkanState *s)
+{
+    int32_t *lut = (int32_t *)s->div_lookup.mapped;
+    const int32_t Q = 1073741824;
+    for (int i = 1; i <= 32768; i++) {
+        int32_t recip = (int32_t)(Q / i);
+        lut[32768 + i] = recip;
+        lut[32768 - i] = 0 - recip;
+    }
+}
+
+static int create_descriptor_layout(AdmVulkanState *s)
+{
+    VkDescriptorSetLayoutBinding bindings[9];
+    for (int b = 0; b < 9; b++) {
+        memset(&bindings[b], 0, sizeof(bindings[b]));
+        bindings[b].binding = (uint32_t)b;
+        bindings[b].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bindings[b].descriptorCount = 1;
+        bindings[b].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    }
+    VkDescriptorSetLayoutCreateInfo dlci;
+    memset(&dlci, 0, sizeof(dlci));
+    dlci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    dlci.bindingCount = 9;
+    dlci.pBindings = bindings;
+    if (vmafx_vk.CreateDescriptorSetLayout(s->vk->device, &dlci, NULL, &s->dsl) != VK_SUCCESS)
+        return -ENOMEM;
+
+    VkDescriptorPoolSize ps;
+    memset(&ps, 0, sizeof(ps));
+    ps.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    ps.descriptorCount = 9 * ADM_NUM_SCALES;
+    VkDescriptorPoolCreateInfo pci;
+    memset(&pci, 0, sizeof(pci));
+    pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    pci.maxSets = ADM_NUM_SCALES;
+    pci.poolSizeCount = 1;
+    pci.pPoolSizes = &ps;
+    if (vmafx_vk.CreateDescriptorPool(s->vk->device, &pci, NULL, &s->pool) != VK_SUCCESS)
+        return -ENOMEM;
+    return 0;
+}
+
+static int allocate_descriptor_sets(AdmVulkanState *s)
+{
+    VkDescriptorSetLayout layouts[ADM_NUM_SCALES];
+    for (int sc = 0; sc < ADM_NUM_SCALES; sc++)
+        layouts[sc] = s->dsl;
+    VkDescriptorSetAllocateInfo sai;
+    memset(&sai, 0, sizeof(sai));
+    sai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    sai.descriptorPool = s->pool;
+    sai.descriptorSetCount = ADM_NUM_SCALES;
+    sai.pSetLayouts = layouts;
+    if (vmafx_vk.AllocateDescriptorSets(s->vk->device, &sai, s->sets) != VK_SUCCESS)
+        return -ENOMEM;
+    return 0;
+}
+
+static void write_descriptor_sets(AdmVulkanState *s)
+{
+    for (int sc = 0; sc < ADM_NUM_SCALES; sc++) {
+        VkDescriptorBufferInfo dbi[9] = {
+            {s->src_ref.buf, 0, VK_WHOLE_SIZE},     /* 0 ref_src */
+            {s->dwt_tmp_ref.buf, 0, VK_WHOLE_SIZE}, /* 1 dwt_tmp_ref */
+            {s->dwt_tmp_dis.buf, 0, VK_WHOLE_SIZE}, /* 2 dwt_tmp_dis */
+            {s->ref_band.buf, 0, VK_WHOLE_SIZE},    /* 3 ref_band */
+            {s->dis_band.buf, 0, VK_WHOLE_SIZE},    /* 4 dis_band */
+            {s->csf_f.buf, 0, VK_WHOLE_SIZE},       /* 5 csf_f */
+            {s->div_lookup.buf, 0, VK_WHOLE_SIZE},  /* 6 div_lookup */
+            {s->accum[sc].buf, 0, VK_WHOLE_SIZE},   /* 7 accum_out */
+            {s->src_dis.buf, 0, VK_WHOLE_SIZE},     /* 8 dis_src */
+        };
+        VkWriteDescriptorSet writes[9];
+        for (int b = 0; b < 9; b++) {
+            memset(&writes[b], 0, sizeof(writes[b]));
+            writes[b].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[b].dstSet = s->sets[sc];
+            writes[b].dstBinding = (uint32_t)b;
+            writes[b].descriptorCount = 1;
+            writes[b].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[b].pBufferInfo = &dbi[b];
+        }
+        vmafx_vk.UpdateDescriptorSets(s->vk->device, 9, writes, 0, NULL);
+    }
+}
+
+static int create_descriptors(AdmVulkanState *s)
+{
+    int err = create_descriptor_layout(s);
+    if (err)
+        return err;
+    err = allocate_descriptor_sets(s);
+    if (err)
+        return err;
+    write_descriptor_sets(s);
+    return 0;
+}
+
+static int create_pipeline_layout(AdmVulkanState *s)
+{
+    VkPushConstantRange pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, (uint32_t)sizeof(AdmPushConsts)};
+    VkPipelineLayoutCreateInfo plci;
+    memset(&plci, 0, sizeof(plci));
+    plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    plci.setLayoutCount = 1;
+    plci.pSetLayouts = &s->dsl;
+    plci.pushConstantRangeCount = 1;
+    plci.pPushConstantRanges = &pcr;
+    if (vmafx_vk.CreatePipelineLayout(s->vk->device, &plci, NULL, &s->pipe_layout) != VK_SUCCESS)
+        return -ENOMEM;
+    return 0;
+}
+
+static int create_command_resources(AdmVulkanState *s)
+{
+    VkCommandPoolCreateInfo cpoi;
+    memset(&cpoi, 0, sizeof(cpoi));
+    cpoi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    cpoi.queueFamilyIndex = s->vk->compute_queue_family;
+    if (vmafx_vk.CreateCommandPool(s->vk->device, &cpoi, NULL, &s->cmd_pool) != VK_SUCCESS)
+        return -ENOMEM;
+    VkCommandBufferAllocateInfo cbai;
+    memset(&cbai, 0, sizeof(cbai));
+    cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    cbai.commandPool = s->cmd_pool;
+    cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cbai.commandBufferCount = 1;
+    if (vmafx_vk.AllocateCommandBuffers(s->vk->device, &cbai, &s->cmd) != VK_SUCCESS)
+        return -ENOMEM;
+    VkFenceCreateInfo fci;
+    memset(&fci, 0, sizeof(fci));
+    if (vmafx_vk.CreateFence(s->vk->device, &fci, NULL, &s->fence) != VK_SUCCESS)
+        return -ENOMEM;
+    return 0;
+}
+
+static int release_extractor_resources(AdmVulkanState *s, int err)
+{
+    if (s->vk) {
+        (void)vmaf_dictionary_free(&s->feature_name_dict);
+        if (s->fence)
+            vmafx_vk.DestroyFence(s->vk->device, s->fence, NULL);
+        if (s->cmd_pool)
+            vmafx_vk.DestroyCommandPool(s->vk->device, s->cmd_pool, NULL);
+        for (int st = 0; st < 4; st++)
+            for (int sc = 0; sc < ADM_NUM_SCALES; sc++)
+                if (s->pipelines[st][sc])
+                    vmafx_vk.DestroyPipeline(s->vk->device, s->pipelines[st][sc], NULL);
+        if (s->pipe_layout)
+            vmafx_vk.DestroyPipelineLayout(s->vk->device, s->pipe_layout, NULL);
+        if (s->pool)
+            vmafx_vk.DestroyDescriptorPool(s->vk->device, s->pool, NULL);
+        if (s->dsl)
+            vmafx_vk.DestroyDescriptorSetLayout(s->vk->device, s->dsl, NULL);
+        for (int sc = 0; sc < ADM_NUM_SCALES; sc++)
+            vmafx_vulkan_destroy_buffer(s->vk, &s->accum[sc]);
+        vmafx_vulkan_destroy_buffer(s->vk, &s->div_lookup);
+        vmafx_vulkan_destroy_buffer(s->vk, &s->csf_f);
+        vmafx_vulkan_destroy_buffer(s->vk, &s->dis_band);
+        vmafx_vulkan_destroy_buffer(s->vk, &s->ref_band);
+        vmafx_vulkan_destroy_buffer(s->vk, &s->dwt_tmp_dis);
+        vmafx_vulkan_destroy_buffer(s->vk, &s->dwt_tmp_ref);
+        vmafx_vulkan_destroy_buffer(s->vk, &s->src_dis);
+        vmafx_vulkan_destroy_buffer(s->vk, &s->src_ref);
+    }
+    if (s->vk_owned) {
+        vmafx_vulkan_state_destroy(s->vk);
+        s->vk = NULL;
+    }
+    return err;
+}
+
+static int init(VmafFeatureExtractor *fex, enum VmafPixelFormat pix_fmt, unsigned bpc,
+                unsigned w, unsigned h)
 {
     AdmVulkanState *s = fex->priv;
     s->w = w;
@@ -571,257 +831,32 @@ static int init( VmafFeatureExtractor *fex, enum VmafPixelFormat pix_fmt,
         s->vk_owned = true;
     }
 
-    /* Per-scale geometry (PoC host). */
-    {
-        unsigned cw = w, ch = h;
-        for (int sc = 0; sc < ADM_NUM_SCALES; sc++) {
-            s->scale_w[sc] = cw;
-            s->scale_h[sc] = ch;
-            s->scale_hw[sc] = (cw + 1) / 2;
-            s->scale_hh[sc] = (ch + 1) / 2;
-            cw = s->scale_hw[sc];
-            ch = s->scale_hh[sc];
-        }
-        s->half_w0 = s->scale_hw[0];
-        s->half_h0 = s->scale_hh[0];
-        s->buf_stride = (s->half_w0 + 3u) & ~3u;
-    }
-
-    /* Integer rfactors (CPU adm_csf/adm_cm/i4_adm_csf). */
-    {
-        const double nvd = DEFAULT_ADM_NORM_VIEW_DIST;
-        const int rdh = DEFAULT_ADM_REF_DISPLAY_HEIGHT;
-        const double csf_scale = DEFAULT_ADM_CSF_SCALE;
-        const double diag_scale = DEFAULT_ADM_CSF_DIAG_SCALE;
-        const int hardcode =
-            (fabs(nvd * rdh - DEFAULT_ADM_NORM_VIEW_DIST * DEFAULT_ADM_REF_DISPLAY_HEIGHT) <
-             1.0e-8);
-        for (int sc = 0; sc < ADM_NUM_SCALES; sc++) {
-            float f1 = csf_scale / dwt_quant_step_cpu(sc, 1, nvd, rdh);
-            float f2 = diag_scale / dwt_quant_step_cpu(sc, 2, nvd, rdh);
-            if (sc == 0 && hardcode) {
-                /* CPU tabulates {36453,36453,49417} for default geometry +
-                 * WATSON97 (adm_csf_fixed_point.h:221-223). */
-                s->i_rfactor[0][0] = 36453;
-                s->i_rfactor[0][1] = 36453;
-                s->i_rfactor[0][2] = 49417;
-            } else if (sc == 0) {
-                s->i_rfactor[0][0] = (uint32_t)((double)f1 * pow(2.0, 21.0));
-                s->i_rfactor[0][1] = (uint32_t)((double)f1 * pow(2.0, 21.0));
-                s->i_rfactor[0][2] = (uint32_t)((double)f2 * pow(2.0, 23.0));
-            } else {
-                s->i_rfactor[sc][0] = (uint32_t)((double)f1 * pow(2.0, 32.0));
-                s->i_rfactor[sc][1] = (uint32_t)((double)f1 * pow(2.0, 32.0));
-                s->i_rfactor[sc][2] = (uint32_t)((double)f2 * pow(2.0, 32.0));
-            }
-        }
-    }
+    set_scale_geometry(s, w, h);
+    set_integer_rfactors(s);
     s->gq = gain_to_q31(DEFAULT_ADM_ENHN_GAIN_LIMIT);
 
-    /* Buffers. */
-    const VkDeviceSize src_row_bytes =
-        (VkDeviceSize)(((w + 3u) >> 2) * 4u);
-    err = vmafx_vulkan_create_buffer(s->vk, src_row_bytes * h, true, &s->src_ref);
-    if (!err) err = vmafx_vulkan_create_buffer(s->vk, src_row_bytes * h, true, &s->src_dis);
-    if (!err) err = vmafx_vulkan_create_buffer(s->vk, (VkDeviceSize)w * 2 * s->half_h0 * 4,
-                                               true, &s->dwt_tmp_ref);
-    if (!err) err = vmafx_vulkan_create_buffer(s->vk, (VkDeviceSize)w * 2 * s->half_h0 * 4,
-                                               true, &s->dwt_tmp_dis);
-    if (!err) err = vmafx_vulkan_create_buffer(s->vk, (VkDeviceSize)4 * s->buf_stride * s->half_h0 * 4,
-                                               true, &s->ref_band);
-    if (!err) err = vmafx_vulkan_create_buffer(s->vk, (VkDeviceSize)4 * s->buf_stride * s->half_h0 * 4,
-                                               true, &s->dis_band);
-    if (!err) err = vmafx_vulkan_create_buffer(s->vk, (VkDeviceSize)3 * s->buf_stride * s->half_h0 * 4,
-                                               true, &s->csf_f);
-    if (!err) err = vmafx_vulkan_create_buffer(s->vk, (VkDeviceSize)ADM_DIV_LOOKUP_SIZE * 4,
-                                               true, &s->div_lookup);
-    for (int sc = 0; sc < ADM_NUM_SCALES && !err; sc++) {
-        int top = (int)((double)s->scale_hh[sc] * ADM_BORDER_FACTOR - 0.5);
-        if (top < 0)
-            top = 0;
-        int bottom = (int)s->scale_hh[sc] - top;
-        unsigned num_rows = (unsigned)(bottom - top);
-        if (num_rows == 0)
-            num_rows = 1;
-        s->wg_count[sc] = 3u * num_rows;
-        err = vmafx_vulkan_create_buffer(s->vk, (VkDeviceSize)s->wg_count[sc] * 6 * 8,
-                                         true, &s->accum[sc]);
-    }
+    err = create_work_buffers(s);
     if (err)
-        goto free_buffers_fail;
+        return release_extractor_resources(s, err);
+    fill_div_lookup(s);
+    err = create_descriptors(s);
+    if (err)
+        return release_extractor_resources(s, err);
+    err = create_pipeline_layout(s);
+    if (err)
+        return release_extractor_resources(s, err);
+    err = create_pipelines(s);
+    if (err)
+        return release_extractor_resources(s, err);
+    err = create_command_resources(s);
+    if (err)
+        return release_extractor_resources(s, err);
 
-    /* Divisor lookup (CPU integer_adm.h:12, Q = 2^30). */
-    {
-        int32_t *lut = (int32_t *)s->div_lookup.mapped;
-        const int32_t Q = 1073741824;
-        for (int i = 1; i <= 32768; i++) {
-            int32_t recip = (int32_t)(Q / i);
-            lut[32768 + i] = recip;
-            lut[32768 - i] = 0 - recip;
-        }
-    }
-
-    /* Descriptor sets: 9 storage buffers, per scale (accum differs). */
-    {
-        VkDescriptorSetLayoutBinding bindings[9];
-        for (int b = 0; b < 9; b++) {
-            memset(&bindings[b], 0, sizeof(bindings[b]));
-            bindings[b].binding = (uint32_t)b;
-            bindings[b].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            bindings[b].descriptorCount = 1;
-            bindings[b].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-        }
-        VkDescriptorSetLayoutCreateInfo dlci;
-        memset(&dlci, 0, sizeof(dlci));
-        dlci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-        dlci.bindingCount = 9;
-        dlci.pBindings = bindings;
-        if (vmafx_vk.CreateDescriptorSetLayout(s->vk->device, &dlci, NULL, &s->dsl) !=
-            VK_SUCCESS) {
-            err = -ENOMEM;
-            goto free_buffers_fail;
-        }
-        VkDescriptorPoolSize ps;
-        memset(&ps, 0, sizeof(ps));
-        ps.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        ps.descriptorCount = 9 * ADM_NUM_SCALES;
-        VkDescriptorPoolCreateInfo pci;
-        memset(&pci, 0, sizeof(pci));
-        pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        pci.maxSets = ADM_NUM_SCALES;
-        pci.poolSizeCount = 1;
-        pci.pPoolSizes = &ps;
-        if (vmafx_vk.CreateDescriptorPool(s->vk->device, &pci, NULL, &s->pool) !=
-            VK_SUCCESS) {
-            err = -ENOMEM;
-            goto free_dsl_fail;
-        }
-        VkDescriptorSetLayout layouts[ADM_NUM_SCALES];
-        for (int sc = 0; sc < ADM_NUM_SCALES; sc++)
-            layouts[sc] = s->dsl;
-        VkDescriptorSetAllocateInfo sai;
-        memset(&sai, 0, sizeof(sai));
-        sai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        sai.descriptorPool = s->pool;
-        sai.descriptorSetCount = ADM_NUM_SCALES;
-        sai.pSetLayouts = layouts;
-        if (vmafx_vk.AllocateDescriptorSets(s->vk->device, &sai, s->sets) != VK_SUCCESS) {
-            err = -ENOMEM;
-            goto free_pool_fail;
-        }
-        for (int sc = 0; sc < ADM_NUM_SCALES; sc++) {
-            VkDescriptorBufferInfo dbi[9] = {
-                {s->src_ref.buf, 0, VK_WHOLE_SIZE},     /* 0 ref_src */
-                {s->dwt_tmp_ref.buf, 0, VK_WHOLE_SIZE}, /* 1 dwt_tmp_ref */
-                {s->dwt_tmp_dis.buf, 0, VK_WHOLE_SIZE}, /* 2 dwt_tmp_dis */
-                {s->ref_band.buf, 0, VK_WHOLE_SIZE},    /* 3 ref_band */
-                {s->dis_band.buf, 0, VK_WHOLE_SIZE},    /* 4 dis_band */
-                {s->csf_f.buf, 0, VK_WHOLE_SIZE},       /* 5 csf_f */
-                {s->div_lookup.buf, 0, VK_WHOLE_SIZE},  /* 6 div_lookup */
-                {s->accum[sc].buf, 0, VK_WHOLE_SIZE},   /* 7 accum_out */
-                {s->src_dis.buf, 0, VK_WHOLE_SIZE},     /* 8 dis_src */
-            };
-            VkWriteDescriptorSet writes[9];
-            for (int b = 0; b < 9; b++) {
-                memset(&writes[b], 0, sizeof(writes[b]));
-                writes[b].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-                writes[b].dstSet = s->sets[sc];
-                writes[b].dstBinding = (uint32_t)b;
-                writes[b].descriptorCount = 1;
-                writes[b].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-                writes[b].pBufferInfo = &dbi[b];
-            }
-            vmafx_vk.UpdateDescriptorSets(s->vk->device, 9, writes, 0, NULL);
-        }
-    }
-
-    /* Pipeline layout + pipelines + command infrastructure. */
-    {
-        VkPushConstantRange pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0,
-                                   (uint32_t)sizeof(AdmPushConsts)};
-        VkPipelineLayoutCreateInfo plci;
-        memset(&plci, 0, sizeof(plci));
-        plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-        plci.setLayoutCount = 1;
-        plci.pSetLayouts = &s->dsl;
-        plci.pushConstantRangeCount = 1;
-        plci.pPushConstantRanges = &pcr;
-        if (vmafx_vk.CreatePipelineLayout(s->vk->device, &plci, NULL,
-                                          &s->pipe_layout) != VK_SUCCESS) {
-            err = -ENOMEM;
-            goto free_pool_fail;
-        }
-        err = create_pipelines(s);
-        if (err)
-            goto free_pl_fail;
-
-        VkCommandPoolCreateInfo cpoi;
-        memset(&cpoi, 0, sizeof(cpoi));
-        cpoi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-        cpoi.queueFamilyIndex = s->vk->compute_queue_family;
-        if (vmafx_vk.CreateCommandPool(s->vk->device, &cpoi, NULL, &s->cmd_pool) !=
-            VK_SUCCESS) {
-            err = -ENOMEM;
-            goto free_pipes_fail;
-        }
-        VkCommandBufferAllocateInfo cbai;
-        memset(&cbai, 0, sizeof(cbai));
-        cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-        cbai.commandPool = s->cmd_pool;
-        cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        cbai.commandBufferCount = 1;
-        if (vmafx_vk.AllocateCommandBuffers(s->vk->device, &cbai, &s->cmd) != VK_SUCCESS) {
-            err = -ENOMEM;
-            goto free_cmdpool_fail;
-        }
-        VkFenceCreateInfo fci;
-        memset(&fci, 0, sizeof(fci));
-        if (vmafx_vk.CreateFence(s->vk->device, &fci, NULL, &s->fence) != VK_SUCCESS) {
-            err = -ENOMEM;
-            goto free_cmdpool_fail;
-        }
-    }
-
-    s->feature_name_dict = vmaf_feature_name_dict_from_provided_features(
-        fex->provided_features, options, s);
-    if (!s->feature_name_dict) {
-        err = -ENOMEM;
-        goto free_fence_fail;
-    }
-
+    s->feature_name_dict =
+        vmaf_feature_name_dict_from_provided_features(fex->provided_features, options, s);
+    if (!s->feature_name_dict)
+        return release_extractor_resources(s, -ENOMEM);
     return 0;
-
-free_fence_fail:
-    vmafx_vk.DestroyFence(s->vk->device, s->fence, NULL);
-free_cmdpool_fail:
-    vmafx_vk.DestroyCommandPool(s->vk->device, s->cmd_pool, NULL);
-free_pipes_fail:
-    for (int st = 0; st < 4; st++)
-        for (int sc = 0; sc < ADM_NUM_SCALES; sc++)
-            if (s->pipelines[st][sc])
-                vmafx_vk.DestroyPipeline(s->vk->device, s->pipelines[st][sc], NULL);
-free_pl_fail:
-    vmafx_vk.DestroyPipelineLayout(s->vk->device, s->pipe_layout, NULL);
-free_pool_fail:
-    vmafx_vk.DestroyDescriptorPool(s->vk->device, s->pool, NULL);
-free_dsl_fail:
-    vmafx_vk.DestroyDescriptorSetLayout(s->vk->device, s->dsl, NULL);
-free_buffers_fail:
-    for (int sc = 0; sc < ADM_NUM_SCALES; sc++)
-        vmafx_vulkan_destroy_buffer(s->vk, &s->accum[sc]);
-    vmafx_vulkan_destroy_buffer(s->vk, &s->div_lookup);
-    vmafx_vulkan_destroy_buffer(s->vk, &s->csf_f);
-    vmafx_vulkan_destroy_buffer(s->vk, &s->dis_band);
-    vmafx_vulkan_destroy_buffer(s->vk, &s->ref_band);
-    vmafx_vulkan_destroy_buffer(s->vk, &s->dwt_tmp_dis);
-    vmafx_vulkan_destroy_buffer(s->vk, &s->dwt_tmp_ref);
-    vmafx_vulkan_destroy_buffer(s->vk, &s->src_dis);
-    vmafx_vulkan_destroy_buffer(s->vk, &s->src_ref);
-    if (s->vk_owned) {
-        vmafx_vulkan_state_destroy(s->vk);
-        s->vk = NULL;
-    }
-    return err;
 }
 
 static int close_fex(VmafFeatureExtractor *fex)
@@ -829,34 +864,9 @@ static int close_fex(VmafFeatureExtractor *fex)
     AdmVulkanState *s = fex->priv;
     if (!s)
         return 0;
-
-    (void)vmaf_dictionary_free(&s->feature_name_dict);
-
-    if (s->vk) {
+    if (s->vk && s->vk->device)
         vmafx_vk.DeviceWaitIdle(s->vk->device);
-        vmafx_vk.DestroyFence(s->vk->device, s->fence, NULL);
-        vmafx_vk.DestroyCommandPool(s->vk->device, s->cmd_pool, NULL);
-        for (int st = 0; st < 4; st++)
-            for (int sc = 0; sc < ADM_NUM_SCALES; sc++)
-                vmafx_vk.DestroyPipeline(s->vk->device, s->pipelines[st][sc], NULL);
-        vmafx_vk.DestroyPipelineLayout(s->vk->device, s->pipe_layout, NULL);
-        vmafx_vk.DestroyDescriptorPool(s->vk->device, s->pool, NULL);
-        vmafx_vk.DestroyDescriptorSetLayout(s->vk->device, s->dsl, NULL);
-        for (int sc = 0; sc < ADM_NUM_SCALES; sc++)
-            vmafx_vulkan_destroy_buffer(s->vk, &s->accum[sc]);
-        vmafx_vulkan_destroy_buffer(s->vk, &s->div_lookup);
-        vmafx_vulkan_destroy_buffer(s->vk, &s->csf_f);
-        vmafx_vulkan_destroy_buffer(s->vk, &s->dis_band);
-        vmafx_vulkan_destroy_buffer(s->vk, &s->ref_band);
-        vmafx_vulkan_destroy_buffer(s->vk, &s->dwt_tmp_dis);
-        vmafx_vulkan_destroy_buffer(s->vk, &s->dwt_tmp_ref);
-        vmafx_vulkan_destroy_buffer(s->vk, &s->src_dis);
-        vmafx_vulkan_destroy_buffer(s->vk, &s->src_ref);
-    }
-    if (s->vk_owned) {
-        vmafx_vulkan_state_destroy(s->vk);
-        s->vk = NULL;
-    }
+    release_extractor_resources(s, 0);
     return 0;
 }
 
@@ -864,110 +874,106 @@ static int close_fex(VmafFeatureExtractor *fex)
 /* extract: upload -> record 16 dispatches -> wait -> reduce -> emit   */
 /* ------------------------------------------------------------------ */
 
+static void fill_push_constants(AdmVulkanState *s, int sc, AdmPushConsts *pc)
+{
+    const unsigned cw = s->scale_w[sc], ch = s->scale_h[sc];
+    const unsigned hw = s->scale_hw[sc], hh = s->scale_hh[sc];
+    uint32_t v_shift, v_add, h_shift;
+    if (sc == 0) {
+        v_shift = 8; v_add = 128; h_shift = 16;
+    } else if (sc == 1) {
+        v_shift = 0; v_add = 0; h_shift = 15;
+    } else if (sc == 2) {
+        v_shift = 16; v_add = 32768; h_shift = 16;
+    } else {
+        v_shift = 16; v_add = 32768; h_shift = 15;
+    }
+    int left = (int)((double)hw * ADM_BORDER_FACTOR - 0.5);
+    int top = (int)((double)hh * ADM_BORDER_FACTOR - 0.5);
+    if (left < 0)
+        left = 0;
+    if (top < 0)
+        top = 0;
+    int right = (int)hw - left;
+    int bottom = (int)hh - top;
+    int active_w = right - left, active_h = bottom - top;
+    unsigned in_stride = (sc == 0) ? s->w : s->buf_stride;
+
+    memset(pc, 0, sizeof(*pc));
+    pc->cur_w = cw;
+    pc->cur_h = ch;
+    pc->half_w = hw;
+    pc->half_h = hh;
+    pc->buf_stride = s->buf_stride;
+    pc->in_stride = in_stride;
+    pc->v_shift = v_shift;
+    pc->v_add = v_add;
+    pc->h_shift = h_shift;
+    pc->i_rfactor_h = s->i_rfactor[sc][0];
+    pc->i_rfactor_v = s->i_rfactor[sc][1];
+    pc->i_rfactor_d = s->i_rfactor[sc][2];
+    pc->num_workgroups_x = 1;
+    pc->gain_hi = s->gq.gain_hi;
+    pc->gain_lo = s->gq.gain_lo;
+    pc->active_left = left;
+    pc->active_top = top;
+    pc->active_right = right;
+    pc->active_bottom = bottom;
+    compute_csf_cm_shifts(hw, hh, sc, active_w, active_h, pc);
+}
+
+static void dispatch_scale(AdmVulkanState *s, int sc)
+{
+    AdmPushConsts pc;
+    fill_push_constants(s, sc, &pc);
+    VkMemoryBarrier mb;
+    memset(&mb, 0, sizeof(mb));
+    mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+
+    vmafx_vk.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s->pipelines[0][sc]);
+    vmafx_vk.CmdBindDescriptorSets(s->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s->pipe_layout, 0, 1,
+                                   &s->sets[sc], 0, NULL);
+    vmafx_vk.CmdPushConstants(s->cmd, s->pipe_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc),
+                              &pc);
+    vmafx_vk.CmdDispatch(s->cmd, (s->scale_w[sc] + 15u) / 16u, (s->scale_hh[sc] + 15u) / 16u, 2);
+    vmafx_vk.CmdPipelineBarrier(s->cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0,
+                                NULL);
+    vmafx_vk.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s->pipelines[1][sc]);
+    vmafx_vk.CmdDispatch(s->cmd, (s->scale_hw[sc] + 15u) / 16u, (s->scale_hh[sc] + 15u) / 16u, 2);
+    vmafx_vk.CmdPipelineBarrier(s->cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0,
+                                NULL);
+    vmafx_vk.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s->pipelines[2][sc]);
+    vmafx_vk.CmdDispatch(s->cmd, (s->scale_hw[sc] + 15u) / 16u, (s->scale_hh[sc] + 15u) / 16u, 1);
+    vmafx_vk.CmdPipelineBarrier(s->cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0,
+                                NULL);
+    const int active_h = pc.active_bottom - pc.active_top;
+    const unsigned num_rows = active_h > 0 ? (unsigned)active_h : 1;
+    vmafx_vk.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s->pipelines[3][sc]);
+    vmafx_vk.CmdDispatch(s->cmd, 3u * num_rows, 1u, 1u);
+    vmafx_vk.CmdPipelineBarrier(s->cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0,
+                                NULL);
+}
+
 static int record_frame(AdmVulkanState *s)
 {
     VkCommandBufferBeginInfo bbi;
     memset(&bbi, 0, sizeof(bbi));
     bbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     vmafx_vk.BeginCommandBuffer(s->cmd, &bbi);
-
-    for (int sc = 0; sc < ADM_NUM_SCALES; sc++) {
-        unsigned cw = s->scale_w[sc], ch = s->scale_h[sc];
-        unsigned hw = s->scale_hw[sc], hh = s->scale_hh[sc];
-        uint32_t v_shift, v_add, h_shift;
-        if (sc == 0) {
-            v_shift = 8; v_add = 128; h_shift = 16;
-        } else if (sc == 1) {
-            v_shift = 0; v_add = 0; h_shift = 15;
-        } else if (sc == 2) {
-            v_shift = 16; v_add = 32768; h_shift = 16;
-        } else {
-            v_shift = 16; v_add = 32768; h_shift = 15;
-        }
-        int left = (int)((double)hw * ADM_BORDER_FACTOR - 0.5);
-        int top = (int)((double)hh * ADM_BORDER_FACTOR - 0.5);
-        if (left < 0)
-            left = 0;
-        if (top < 0)
-            top = 0;
-        int right = (int)hw - left;
-        int bottom = (int)hh - top;
-        int active_w = right - left, active_h = bottom - top;
-        unsigned in_stride = (sc == 0) ? s->w : s->buf_stride;
-
-        AdmPushConsts pc;
-        memset(&pc, 0, sizeof(pc));
-        pc.cur_w = cw;
-        pc.cur_h = ch;
-        pc.half_w = hw;
-        pc.half_h = hh;
-        pc.buf_stride = s->buf_stride;
-        pc.in_stride = in_stride;
-        pc.v_shift = v_shift;
-        pc.v_add = v_add;
-        pc.h_shift = h_shift;
-        pc.i_rfactor_h = s->i_rfactor[sc][0];
-        pc.i_rfactor_v = s->i_rfactor[sc][1];
-        pc.i_rfactor_d = s->i_rfactor[sc][2];
-        pc.num_workgroups_x = 1;
-        pc.gain_hi = s->gq.gain_hi;
-        pc.gain_lo = s->gq.gain_lo;
-        pc.active_left = left;
-        pc.active_top = top;
-        pc.active_right = right;
-        pc.active_bottom = bottom;
-        compute_csf_cm_shifts(hw, hh, sc, active_w, active_h, &pc);
-
-        VkMemoryBarrier mb;
-        memset(&mb, 0, sizeof(mb));
-        mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-
-        vmafx_vk.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                 s->pipelines[0][sc]);
-        vmafx_vk.CmdBindDescriptorSets(s->cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                       s->pipe_layout, 0, 1, &s->sets[sc], 0, NULL);
-        vmafx_vk.CmdPushConstants(s->cmd, s->pipe_layout, VK_SHADER_STAGE_COMPUTE_BIT,
-                                  0, sizeof(pc), &pc);
-        vmafx_vk.CmdDispatch(s->cmd, (cw + 15u) / 16u, (hh + 15u) / 16u, 2);
-        vmafx_vk.CmdPipelineBarrier(s->cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb,
-                                    0, NULL, 0, NULL);
-        vmafx_vk.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                 s->pipelines[1][sc]);
-        vmafx_vk.CmdDispatch(s->cmd, (hw + 15u) / 16u, (hh + 15u) / 16u, 2);
-        vmafx_vk.CmdPipelineBarrier(s->cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb,
-                                    0, NULL, 0, NULL);
-        vmafx_vk.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                 s->pipelines[2][sc]);
-        vmafx_vk.CmdDispatch(s->cmd, (hw + 15u) / 16u, (hh + 15u) / 16u, 1);
-        vmafx_vk.CmdPipelineBarrier(s->cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb,
-                                    0, NULL, 0, NULL);
-        unsigned num_rows = (unsigned)(active_h > 0 ? active_h : 1);
-        vmafx_vk.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                 s->pipelines[3][sc]);
-        vmafx_vk.CmdDispatch(s->cmd, 3u * num_rows, 1u, 1u);
-        vmafx_vk.CmdPipelineBarrier(s->cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb,
-                                    0, NULL, 0, NULL);
-    }
+    for (int sc = 0; sc < ADM_NUM_SCALES; sc++)
+        dispatch_scale(s, sc);
     vmafx_vk.EndCommandBuffer(s->cmd);
     return 0;
 }
 
-static int extract(VmafFeatureExtractor *fex, VmafPicture *ref_pic,
-                   VmafPicture *ref_pic_90, VmafPicture *dist_pic,
-                   VmafPicture *dist_pic_90, unsigned index,
-                   VmafFeatureCollector *feature_collector)
+static void upload_planes(AdmVulkanState *s, VmafPicture *ref_pic, VmafPicture *dist_pic)
 {
-    (void)ref_pic_90;
-    (void)dist_pic_90;
-    AdmVulkanState *s = fex->priv;
-
-    /* Upload the Y planes with the padded word stride the shader expects. */
     const VkDeviceSize row_bytes = (VkDeviceSize)(((s->w + 3u) >> 2) * 4u);
     uint8_t *refm = (uint8_t *)s->src_ref.mapped;
     uint8_t *dism = (uint8_t *)s->src_dis.mapped;
@@ -979,10 +985,16 @@ static int extract(VmafFeatureExtractor *fex, VmafPicture *ref_pic,
         memcpy(refm + (size_t)y * row_bytes, refy + (size_t)y * ref_pic->stride[0], s->w);
         memcpy(dism + (size_t)y * row_bytes, disy + (size_t)y * dist_pic->stride[0], s->w);
     }
+}
 
+static void clear_accumulators(AdmVulkanState *s)
+{
     for (int sc = 0; sc < ADM_NUM_SCALES; sc++)
         memset(s->accum[sc].mapped, 0, (size_t)s->wg_count[sc] * 6 * 8);
+}
 
+static int submit_frame(AdmVulkanState *s)
+{
     int err = record_frame(s);
     if (err)
         return err;
@@ -1006,8 +1018,12 @@ static int extract(VmafFeatureExtractor *fex, VmafPicture *ref_pic,
                  vmafx_vulkan_result_str(r));
         return -EIO;
     }
+    return 0;
+}
 
-    /* Host reduction of the per-WG slots + CPU-exact conclude. */
+static void reduce_scores(AdmVulkanState *s, float num_scale[ADM_NUM_SCALES],
+                          float den_scale[ADM_NUM_SCALES])
+{
     int64_t csf_tot[ADM_NUM_SCALES][3], cm_tot[ADM_NUM_SCALES][3];
     for (int sc = 0; sc < ADM_NUM_SCALES; sc++) {
         const int64_t *acc = (const int64_t *)s->accum[sc].mapped;
@@ -1021,8 +1037,6 @@ static int extract(VmafFeatureExtractor *fex, VmafPicture *ref_pic,
             cm_tot[sc][b] = m;
         }
     }
-
-    float num_scale[ADM_NUM_SCALES], den_scale[ADM_NUM_SCALES];
     for (int sc = 0; sc < ADM_NUM_SCALES; sc++) {
         uint64_t cu[3];
         for (int b = 0; b < 3; b++)
@@ -1032,21 +1046,32 @@ static int extract(VmafFeatureExtractor *fex, VmafPicture *ref_pic,
         conclude_cm_host(cm_tot[sc], (int)s->scale_hh[sc], (int)s->scale_hw[sc], sc,
                          &num_scale[sc]);
     }
+}
 
-    /* CPU integer_compute_adm: float per-scale values summed into doubles
-     * in scale order; numden_limit uses the BASE frame. */
+static double sum_scores(AdmVulkanState *s, const float num_scale[ADM_NUM_SCALES],
+                         const float den_scale[ADM_NUM_SCALES], double *num_out,
+                         double *den_out)
+{
     double num = 0.0, den = 0.0;
     for (int sc = 0; sc < ADM_NUM_SCALES; sc++) {
         num += num_scale[sc];
         den += den_scale[sc];
     }
-    double numden_limit = 1e-10 * (double)((long long)s->w * s->h) / (1920.0 * 1080.0);
+    const double numden_limit = 1e-10 * (double)((long long)s->w * s->h) / (1920.0 * 1080.0);
     if (num < numden_limit)
         num = 0.0;
     if (den < numden_limit)
         den = 0.0;
-    double score = (den == 0.0) ? 1.0 : num / den;
+    *num_out = num;
+    *den_out = den;
+    return (den == 0.0) ? 1.0 : num / den;
+}
 
+static int emit_scores(AdmVulkanState *s, VmafFeatureCollector *feature_collector, unsigned index,
+                       double score, double num, double den,
+                       const float num_scale[ADM_NUM_SCALES],
+                       const float den_scale[ADM_NUM_SCALES])
+{
     double scale_scores[ADM_NUM_SCALES];
     for (int sc = 0; sc < ADM_NUM_SCALES; sc++)
         scale_scores[sc] = (den_scale[sc] == 0.0f) ? 1.0 : (double)num_scale[sc] / den_scale[sc];
@@ -1080,6 +1105,27 @@ static int extract(VmafFeatureExtractor *fex, VmafPicture *ref_pic,
 
     return vmaf_feature_emit_finite_scores(feature_collector, s->feature_name_dict,
                                            "integer_adm", values, value_count, index);
+}
+
+static int extract(VmafFeatureExtractor *fex, VmafPicture *ref_pic, VmafPicture *ref_pic_90,
+                   VmafPicture *dist_pic, VmafPicture *dist_pic_90, unsigned index,
+                   VmafFeatureCollector *feature_collector)
+{
+    (void)ref_pic_90;
+    (void)dist_pic_90;
+    AdmVulkanState *s = fex->priv;
+
+    upload_planes(s, ref_pic, dist_pic);
+    clear_accumulators(s);
+    const int err = submit_frame(s);
+    if (err)
+        return err;
+
+    float num_scale[ADM_NUM_SCALES], den_scale[ADM_NUM_SCALES];
+    reduce_scores(s, num_scale, den_scale);
+    double num = 0.0, den = 0.0;
+    const double score = sum_scores(s, num_scale, den_scale, &num, &den);
+    return emit_scores(s, feature_collector, index, score, num, den, num_scale, den_scale);
 }
 
 /* ------------------------------------------------------------------ */

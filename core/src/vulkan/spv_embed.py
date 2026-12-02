@@ -37,7 +37,7 @@ const uint32_t {name}[] = {{
 """
 
 
-def main(argv):
+def main(argv: list[str]) -> int:
     if len(argv) != ARGC:
         print(__doc__, file=sys.stderr)
         return 2

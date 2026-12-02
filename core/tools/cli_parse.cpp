@@ -1215,16 +1215,21 @@ void handle_backend_device_flag(const int o, const char *const optarg, const cha
     }
 }
 
+static void enable_default_gpumask(CLISettings *const settings)
+{
+    if (!settings->no_cuda && !settings->use_gpumask) {
+        settings->gpumask = 0;
+        settings->use_gpumask = true;
+    }
+}
+
 void apply_backend_settings(const char *const app, CLISettings *const settings)
 {
     if (settings->backend) {
         using sv = std::string_view;
         const sv be{settings->backend};
         if (be == "auto") {
-            if (!settings->no_cuda && !settings->use_gpumask) {
-                settings->gpumask = 0;
-                settings->use_gpumask = true;
-            }
+            enable_default_gpumask(settings);
         } else if (be == "cpu") {
             settings->no_cuda = true;
             settings->no_sycl = true;
@@ -1271,10 +1276,7 @@ void apply_backend_settings(const char *const app, CLISettings *const settings)
                   settings->backend);
         }
     } else {
-        if (!settings->no_cuda && !settings->use_gpumask) {
-            settings->gpumask = 0;
-            settings->use_gpumask = true;
-        }
+        enable_default_gpumask(settings);
     }
 }
 
