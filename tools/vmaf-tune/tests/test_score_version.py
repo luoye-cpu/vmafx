@@ -1,0 +1,153 @@
+# Copyright 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+"""Version capture for a piped run (#3733).
+
+``print_cli_banner`` in the CLI returns early when stderr is not a terminal,
+and every runner here captures stderr through a pipe, so the banner these
+drivers used to parse is never present on a real run. The version therefore
+comes from the JSON report the binary writes, then from the banner (VMAF or
+VMAFX spelling), then from a ``vmaf --version`` probe.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from vmaftune.score import (
+    ScoreRequest,
+    parse_version_text,
+    probe_vmaf_version,
+    run_score,
+    version_from_report,
+)
+
+REPORT_VERSION = "v1.0.0-rc.3-858-g7a1f53bbca"
+
+
+def _request(tmp_path: Path) -> ScoreRequest:
+    ref = tmp_path / "ref.yuv"
+    dist = tmp_path / "dist.yuv"
+    ref.touch()
+    dist.touch()
+    return ScoreRequest(
+        reference=ref, distorted=dist, width=320, height=240, pix_fmt="yuv420p"
+    )
+
+
+def _write_report(cmd: list[str], *, version: Any = None) -> None:
+    out = Path(cmd[cmd.index("--output") + 1])
+    out.parent.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, Any] = {"pooled_metrics": {"vmaf": {"mean": 91.5}}}
+    if version is not None:
+        payload["version"] = version
+    out.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_piped_run_records_the_report_version(tmp_path: Path) -> None:
+    """The regression: empty stderr, version straight out of the report."""
+    probes: list[list[str]] = []
+
+    def _runner(cmd: list[str], **kw: Any) -> Any:
+        if cmd[1:] == ["--version"]:
+            probes.append(cmd)
+        _write_report(cmd, version=REPORT_VERSION)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    result = run_score(
+        _request(tmp_path), vmaf_bin="vmaf-report", runner=_runner, workdir=tmp_path
+    )
+    assert result.vmaf_binary_version == REPORT_VERSION
+    assert result.exit_status == 0
+    assert probes == [], "the probe must not run when the report carries a version"
+
+
+def test_vmafx_banner_form_is_parsed(tmp_path: Path) -> None:
+    """VMAFx mode spells the banner ``VMAFX version``; the old regex missed it."""
+
+    def _runner(cmd: list[str], **kw: Any) -> Any:
+        _write_report(cmd)
+        return SimpleNamespace(
+            returncode=0, stdout="", stderr="VMAFX version 3.2.1 (precision=max)\n"
+        )
+
+    result = run_score(
+        _request(tmp_path), vmaf_bin="vmaf-banner", runner=_runner, workdir=tmp_path
+    )
+    assert result.vmaf_binary_version == "3.2.1"
+
+
+def test_failed_run_falls_back_to_the_version_probe(tmp_path: Path) -> None:
+    """A crash row still names the binary that produced it."""
+    calls: list[list[str]] = []
+
+    def _runner(cmd: list[str], **kw: Any) -> Any:
+        calls.append(cmd)
+        if cmd[1:] == ["--version"]:
+            return SimpleNamespace(
+                returncode=0,
+                stdout="",
+                stderr=f"VMAFX {REPORT_VERSION} (auto-backend, precision=max)\n",
+            )
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    result = run_score(
+        _request(tmp_path), vmaf_bin="vmaf-probe", runner=_runner, workdir=tmp_path
+    )
+    assert result.vmaf_binary_version == REPORT_VERSION
+    assert result.exit_status == 1
+    assert sum(1 for c in calls if c[1:] == ["--version"]) == 1
+
+    # A second failed row reuses the cached probe.
+    run_score(
+        _request(tmp_path), vmaf_bin="vmaf-probe", runner=_runner, workdir=tmp_path
+    )
+    assert sum(1 for c in calls if c[1:] == ["--version"]) == 1
+
+
+def test_unknown_is_kept_when_no_read_succeeds(tmp_path: Path) -> None:
+    def _runner(cmd: list[str], **kw: Any) -> Any:
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    result = run_score(
+        _request(tmp_path), vmaf_bin="vmaf-silent", runner=_runner, workdir=tmp_path
+    )
+    assert result.vmaf_binary_version == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("v1.0.0-rc.3-858-g7a1f53bbca\n", "v1.0.0-rc.3-858-g7a1f53bbca"),
+        ("3.2.0\n", "3.2.0"),
+        (
+            "VMAFX v1.0.0-rc.3-858-g7a1f53bbca (auto-backend, precision=max)\n",
+            "v1.0.0-rc.3-858-g7a1f53bbca",
+        ),
+        ("VMAFX version 3.2.1\n", "3.2.1"),
+        ("warning: something\n3.1.0\n", "3.1.0"),
+        ("", ""),
+        ("usage: vmaf [options]\n", ""),
+    ],
+)
+def test_parse_version_text(text: str, want: str) -> None:
+    assert parse_version_text(text) == want
+
+
+def test_version_from_report_rejects_non_strings() -> None:
+    assert version_from_report({"version": 3}) == ""
+    assert version_from_report({"version": "  3.2.1  "}) == "3.2.1"
+    assert version_from_report({}) == ""
+
+
+def test_probe_survives_a_failing_runner() -> None:
+    """The probe is best effort: a broken runner must not break scoring."""
+
+    def _runner(cmd: list[str], **kw: Any) -> Any:
+        raise OSError("vmaf missing")
+
+    assert probe_vmaf_version("vmaf-missing-binary", _runner) == ""

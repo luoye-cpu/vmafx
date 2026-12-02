@@ -100,7 +100,75 @@ class ScoreResult:
     feature_stds: dict[str, float] = dataclasses.field(default_factory=dict)
 
 
-_VMAF_VERSION_RE = re.compile(r"VMAF version[: ]+(\S+)")
+# Fallback only: the CLI banner is printed just when stderr is a terminal
+# (``print_cli_banner`` returns early otherwise) and every caller here captures
+# stderr through a pipe, so a real run carries no banner. VMAFx mode spells it
+# ``VMAFX version``, hence the optional ``X``. See ``version_from_report`` and
+# ``probe_vmaf_version`` for the reads that do work on a piped run (#3733).
+_VMAF_VERSION_RE = re.compile(r"VMAFX? version[: ]+(\S+)")
+
+# ``vmaf --version`` cannot change within a process; a crash-heavy run would
+# otherwise re-probe for every failed row.
+_VERSION_PROBE_CACHE: dict[str, str] = {}
+
+
+def version_from_report(payload: dict[str, Any]) -> str:
+    """Return libvmaf's top-level ``version`` from its JSON report, or ``""``.
+
+    This is the authoritative value for a run that produced a report: the
+    binary writes it itself, whether or not stderr is a terminal.
+    """
+    value = payload.get("version")
+    if isinstance(value, str):
+        return value.strip()
+    return ""
+
+
+def parse_version_text(text: str) -> str:
+    """Extract the version token from ``vmaf --version`` output.
+
+    A stock build prints the bare version on stderr; VMAFx mode prints
+    ``VMAFX <version> (auto-backend, precision=max)``. Unrelated lines are
+    skipped.
+    """
+    for line in text.splitlines():
+        fields = line.split()
+        if not fields:
+            continue
+        head = fields[0].lower()
+        if head in ("vmaf", "vmafx"):
+            if len(fields) >= 3 and fields[1].lower() == "version":
+                return fields[2]
+            if len(fields) >= 2:
+                return fields[1]
+        elif len(fields) == 1 and any(ch.isdigit() for ch in fields[0]):
+            return fields[0]
+    return ""
+
+
+def probe_vmaf_version(vmaf_bin: str, runner_fn: Any) -> str:
+    """Best-effort ``vmaf --version`` probe, memoised per binary path.
+
+    Used for rows whose scoring failed before a JSON report existed, where
+    knowing which binary produced the failure is the whole point. Any failure
+    degrades to ``""`` so the caller keeps ``unknown``.
+    """
+    key = vmaf_bin or "vmaf"
+    cached = _VERSION_PROBE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    version = ""
+    try:
+        completed = runner_fn(
+            [key, "--version"], capture_output=True, text=True, check=False
+        )
+        version = parse_version_text(getattr(completed, "stdout", "") or "")
+        if not version:
+            version = parse_version_text(getattr(completed, "stderr", "") or "")
+    except Exception:  # the probe is best effort by contract
+        version = ""
+    _VERSION_PROBE_CACHE[key] = version
+    return version
 
 
 def build_vmaf_command(
@@ -234,7 +302,9 @@ def parse_vmaf_json(payload: dict[str, Any]) -> float:
     raise ValueError("vmaf JSON missing pooled_metrics.vmaf.mean")
 
 
-def _find_pooled_block(pooled: dict[str, Any], name: str, pooled_key: str) -> dict[str, Any] | None:
+def _find_pooled_block(
+    pooled: dict[str, Any], name: str, pooled_key: str
+) -> dict[str, Any] | None:
     """Return the pooled block for ``name``: integer_* key, bare name, then prefix."""
     block = pooled.get(pooled_key)
     if not isinstance(block, dict):
@@ -421,18 +491,23 @@ def maybe_decode_distorted(
 
 def _read_score_payload(
     json_path: Path, rc: int
-) -> tuple[int, float, dict[str, float], dict[str, float]]:
-    """Parse the vmaf JSON at ``json_path``; returns ``(rc, score, means, stds)``."""
+) -> tuple[int, float, dict[str, float], dict[str, float], str]:
+    """Parse the vmaf JSON at ``json_path``.
+
+    Returns ``(rc, score, means, stds, report_version)``; ``report_version``
+    is the payload's top-level ``version`` (``""`` when no usable report
+    exists).
+    """
     score = float("nan")
     if rc != 0 or not json_path.exists():
-        return rc, score, {}, {}
+        return rc, score, {}, {}, ""
     try:
         with json_path.open("r", encoding="utf-8") as fh:
             payload = json.load(fh)
     except json.JSONDecodeError:
         # vmaf exited 0 but wrote corrupt/partial JSON (e.g. killed
         # mid-write): NaN score and a non-zero status, not a crash.
-        return 65, score, {}, {}
+        return 65, score, {}, {}, ""
     try:
         score = parse_vmaf_json(payload)
     except ValueError:
@@ -440,7 +515,7 @@ def _read_score_payload(
     # Per-feature aggregates are best-effort: a cambi-only model exposes no
     # ``adm2``; the corpus row writer fills missing entries with NaN.
     means, stds = parse_feature_aggregates(payload, CANONICAL6_FEATURES)
-    return rc, score, means, stds
+    return rc, score, means, stds, version_from_report(payload)
 
 
 def _run_vmaf_once(
@@ -456,15 +531,20 @@ def _run_vmaf_once(
     completed = runner_fn(cmd, capture_output=True, text=True, check=False)
     elapsed_ms = (time.monotonic() - started) * 1000.0
     stderr = getattr(completed, "stderr", "") or ""
-    rc, score, means, stds = _read_score_payload(
+    rc, score, means, stds, report_version = _read_score_payload(
         json_path, int(getattr(completed, "returncode", 1))
     )
-    match = _VMAF_VERSION_RE.search(stderr)
+    version = report_version
+    if not version:
+        match = _VMAF_VERSION_RE.search(stderr)
+        version = match.group(1) if match else ""
+    if not version:
+        version = probe_vmaf_version(vmaf_bin, runner_fn)
     return ScoreResult(
         request=req,
         vmaf_score=score,
         score_time_ms=elapsed_ms,
-        vmaf_binary_version=match.group(1) if match else "unknown",
+        vmaf_binary_version=version or "unknown",
         exit_status=rc,
         stderr_tail=stderr[-2048:],
         feature_means=means,
@@ -493,6 +573,8 @@ def run_score(
     runner_fn = runner or subprocess.run
     if workdir is None:
         with tempfile.TemporaryDirectory() as tmp:
-            return _run_vmaf_once(req, Path(tmp) / "vmaf.json", runner_fn, vmaf_bin, backend)
+            return _run_vmaf_once(
+                req, Path(tmp) / "vmaf.json", runner_fn, vmaf_bin, backend
+            )
     workdir.mkdir(parents=True, exist_ok=True)
     return _run_vmaf_once(req, workdir / "vmaf.json", runner_fn, vmaf_bin, backend)

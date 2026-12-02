@@ -159,7 +159,104 @@ func BuildFFmpegCommand(req EncodeRequest, ffmpegBin string) ([]string, error) {
 // Version parsing.
 // ---------------------------------------------------------------------------
 
-var vmafVersionRE = regexp.MustCompile(`VMAF version[: ]+(\S+)`)
+// vmafVersionRE matches the CLI banner. It is a fallback only: the banner is
+// printed just when stderr is a terminal (print_cli_banner returns early
+// otherwise) and the tune drivers always capture through a pipe, so a real run
+// normally carries no banner at all. VMAFx mode spells it `VMAFX version`,
+// hence the optional `X`. See VMAFVersionFromReport and ProbeVMAFVersion for
+// the two reads that do work on a piped run (#3733).
+var vmafVersionRE = regexp.MustCompile(`VMAFX? version[: ]+(\S+)`)
+
+// VMAFVersionFromReport returns the version libvmaf writes at the top of its
+// JSON report — the authoritative value for a run that produced a report,
+// because the binary writes it itself whether or not stderr is a terminal.
+// An absent or non-string value returns "".
+func VMAFVersionFromReport(payload map[string]any) string {
+	if s, ok := payload["version"].(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return ""
+}
+
+// ParseVMAFVersionText extracts the version token from `vmaf --version`
+// output. A stock build prints the bare version on stderr; VMAFx mode prints
+// `VMAFX <version> (auto-backend, precision=max)`; either stream may also
+// carry unrelated lines, which are skipped.
+func ParseVMAFVersionText(text string) string {
+	for _, line := range strings.Split(text, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		switch {
+		case strings.EqualFold(fields[0], "VMAF"), strings.EqualFold(fields[0], "VMAFX"):
+			if len(fields) >= 3 && strings.EqualFold(fields[1], "version") {
+				return fields[2]
+			}
+			if len(fields) >= 2 {
+				return fields[1]
+			}
+		case len(fields) == 1 && strings.ContainsAny(fields[0], "0123456789"):
+			return fields[0]
+		}
+	}
+	return ""
+}
+
+// probeVMAFCache memoises the `vmaf --version` probe, keyed by binary path.
+// The answer cannot change within a process and a crash-heavy run would
+// otherwise re-probe for every failed row.
+var (
+	probeVMAFCacheMu sync.Mutex
+	probeVMAFCache   = map[string]string{}
+)
+
+// ProbeVMAFVersion returns the binary's own version string, or "" when the
+// probe cannot be run or parsed. It exists for rows whose scoring failed
+// before a JSON report was written — the case where knowing a stale system
+// `vmaf` produced the failure is the whole point (#3733).
+func ProbeVMAFVersion(ctx context.Context, vmafBin string, run Runner) string {
+	if vmafBin == "" {
+		vmafBin = "vmaf"
+	}
+	if run == nil {
+		run = ExecRunner
+	}
+	probeVMAFCacheMu.Lock()
+	cached, hit := probeVMAFCache[vmafBin]
+	probeVMAFCacheMu.Unlock()
+	if hit {
+		return cached
+	}
+
+	version := ""
+	if res, err := run(ctx, []string{vmafBin, "--version"}); err == nil {
+		version = ParseVMAFVersionText(res.Stdout)
+		if version == "" {
+			version = ParseVMAFVersionText(res.Stderr)
+		}
+	}
+
+	probeVMAFCacheMu.Lock()
+	probeVMAFCache[vmafBin] = version
+	probeVMAFCacheMu.Unlock()
+	return version
+}
+
+// resolveVMAFVersion applies the read precedence: report first, banner second,
+// `--version` probe third, and "unknown" only when all three miss.
+func resolveVMAFVersion(ctx context.Context, reportVersion, stderr, vmafBin string, run Runner) string {
+	if reportVersion != "" {
+		return reportVersion
+	}
+	if m := vmafVersionRE.FindStringSubmatch(stderr); m != nil {
+		return m[1]
+	}
+	if probed := ProbeVMAFVersion(ctx, vmafBin, run); probed != "" {
+		return probed
+	}
+	return "unknown"
+}
 
 // ParseVersions extracts (ffmpegVersion, encoderVersion) from an ffmpeg
 // stderr capture. It is ffencode.ParseVersions — the one port of
@@ -376,36 +473,37 @@ func RunScore(ctx context.Context, req ScoreRequest, vmafBin, workDir string, ru
 	}
 
 	out := ScoreResult{
-		VMAFScore:     math.NaN(),
-		TimeMS:        elapsed,
-		BinaryVersion: "unknown",
-		ExitStatus:    res.ExitCode,
-		StderrTail:    tail(res.Stderr, 2048),
-		FeatureMeans:  map[string]float64{},
-		FeatureStds:   map[string]float64{},
+		VMAFScore:    math.NaN(),
+		TimeMS:       elapsed,
+		ExitStatus:   res.ExitCode,
+		StderrTail:   tail(res.Stderr, 2048),
+		FeatureMeans: map[string]float64{},
+		FeatureStds:  map[string]float64{},
 	}
-	if m := vmafVersionRE.FindStringSubmatch(res.Stderr); m != nil {
-		out.BinaryVersion = m[1]
+	// The version comes from the JSON report whenever the run produced one:
+	// libvmaf writes it there itself, so a piped run records the real binary
+	// instead of "unknown" (#3733). The banner and the `--version` probe are
+	// fallbacks for a failed run that never wrote a report.
+	reportVersion := ""
+	if res.ExitCode == 0 {
+		data, readErr := os.ReadFile(jsonPath) // #nosec G304 -- workDir is created by RunPlan
+		if readErr == nil {
+			var payload map[string]any
+			if err := json.Unmarshal(data, &payload); err != nil {
+				out.ExitStatus = 65
+			} else {
+				reportVersion = VMAFVersionFromReport(payload)
+				score, ok := ParseVMAFScore(payload)
+				if !ok {
+					out.ExitStatus = 65
+				} else {
+					out.VMAFScore = score
+				}
+				out.FeatureMeans, out.FeatureStds = ParseFeatureAggregates(payload, Canonical6Features)
+			}
+		}
 	}
-	if res.ExitCode != 0 {
-		return out
-	}
-	data, readErr := os.ReadFile(jsonPath) // #nosec G304 -- workDir is created by RunPlan
-	if readErr != nil {
-		return out
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(data, &payload); err != nil {
-		out.ExitStatus = 65
-		return out
-	}
-	score, ok := ParseVMAFScore(payload)
-	if !ok {
-		out.ExitStatus = 65
-	} else {
-		out.VMAFScore = score
-	}
-	out.FeatureMeans, out.FeatureStds = ParseFeatureAggregates(payload, Canonical6Features)
+	out.BinaryVersion = resolveVMAFVersion(ctx, reportVersion, res.Stderr, vmafBin, run)
 	return out
 }
 
