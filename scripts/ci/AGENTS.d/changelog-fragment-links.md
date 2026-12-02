@@ -19,7 +19,11 @@ area: gates
   links resolve through their definitions.
 - The checker runs in the blocking `Deliverables Checklist` job. Kept here so
   the gate has one blocking owner and the release contract does not fail for a
-  fragment problem.
+  fragment problem. As a step in that job it inherits the port, release and
+  dependency-only skip conditions; a fragment added by such a pull request is
+  not checked.
+- `make lint` runs the checker through `docs-fragments-check` against
+  `origin/master`, so an unlinked fragment fails before push.
 - A base revision that predates the checker is exempt (the job reports
   `base predates the gate; skipped`), so landing the gate does not turn every
   already-open fragment PR red; once the base contains the gate, it enforces.

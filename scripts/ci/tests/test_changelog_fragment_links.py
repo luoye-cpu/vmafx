@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -19,13 +18,19 @@ GIT = shutil.which("git")
 GIT_TIMEOUT_SECONDS = 60
 CHECK_TIMEOUT_SECONDS = 120
 
+sys.path.insert(0, str(ROOT))
+
+from scripts.lib.safe_subprocess import TextCommandResult  # noqa: E402
+from scripts.lib.safe_subprocess import run as run_command  # noqa: E402
+
 
 class ChangelogFragmentLinksTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         # The git-fixture isolation gate copies this file into a scratch
-        # directory outside the repository; the checker is not present there.
-        if not CHECKER.is_file():
+        # directory outside the repository; only there may the checker be
+        # absent.  Inside a checkout a missing checker is a real failure.
+        if not (ROOT / ".git").exists():
             raise unittest.SkipTest("checker is not present in this scratch copy")
 
     def setUp(self) -> None:
@@ -55,19 +60,19 @@ class ChangelogFragmentLinksTests(unittest.TestCase):
         )
         self.commit("gate")
 
-    def git_result(self, *args: str) -> subprocess.CompletedProcess[str]:
+    def git_result(self, *args: str) -> TextCommandResult:
         if GIT is None:
             self.skipTest("git is required to build the fixture repository")
-        return subprocess.run(  # noqa: S603 - fixed git argv in a temporary repository
+        return run_command(
             [GIT, "-C", str(self.repo), *args],
-            check=False,
+            allowed_executables=(GIT,),
             capture_output=True,
             env=self.env,
             text=True,
-            timeout=GIT_TIMEOUT_SECONDS,
+            timeout_seconds=GIT_TIMEOUT_SECONDS,
         )
 
-    def git(self, *args: str) -> subprocess.CompletedProcess[str]:
+    def git(self, *args: str) -> TextCommandResult:
         result = self.git_result(*args)
         if result.returncode != 0:
             raise AssertionError(f"git {' '.join(args)} failed: {result.stderr}")
@@ -95,8 +100,8 @@ class ChangelogFragmentLinksTests(unittest.TestCase):
         ref.parent.mkdir(parents=True, exist_ok=True)
         ref.write_text(commit + "\n", encoding="utf-8")
 
-    def run_check(self, base_ref: str = "HEAD^") -> subprocess.CompletedProcess[str]:
-        return subprocess.run(  # noqa: S603 - this interpreter runs the checker under test
+    def run_check(self, base_ref: str = "HEAD^") -> TextCommandResult:
+        return run_command(
             [
                 sys.executable,
                 str(CHECKER),
@@ -105,14 +110,14 @@ class ChangelogFragmentLinksTests(unittest.TestCase):
                 "--base-ref",
                 base_ref,
             ],
-            check=False,
+            allowed_executables=(sys.executable,),
             capture_output=True,
             env=self.env,
             text=True,
-            timeout=CHECK_TIMEOUT_SECONDS,
+            timeout_seconds=CHECK_TIMEOUT_SECONDS,
         )
 
-    def assert_fails(self, result: subprocess.CompletedProcess[str], fragment: str) -> None:
+    def assert_fails(self, result: TextCommandResult, fragment: str) -> None:
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(fragment, result.stderr)
 
@@ -294,17 +299,18 @@ class ChangelogFragmentLinksTests(unittest.TestCase):
     def test_base_without_the_gate_is_exempt(self) -> None:
         if GIT is None:
             self.skipTest("git is required to build the fixture repository")
+        git_path = GIT
         with tempfile.TemporaryDirectory(prefix="changelog-pregate-") as tmp:
             repo = Path(tmp)
 
             def git(*args: str) -> None:
-                result = subprocess.run(  # noqa: S603 - fixed git argv in a temporary repository
-                    [GIT, "-C", str(repo), *args],
-                    check=False,
+                result = run_command(
+                    [git_path, "-C", str(repo), *args],
+                    allowed_executables=(git_path,),
                     capture_output=True,
                     env=self.env,
                     text=True,
-                    timeout=GIT_TIMEOUT_SECONDS,
+                    timeout_seconds=GIT_TIMEOUT_SECONDS,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -317,7 +323,7 @@ class ChangelogFragmentLinksTests(unittest.TestCase):
             fragment.write_text("- no link here\n", encoding="utf-8")
             git("add", "-A")
             git("commit", "-m", "fragment")
-            result = subprocess.run(  # noqa: S603 - this interpreter runs the checker
+            result = run_command(
                 [
                     sys.executable,
                     str(CHECKER),
@@ -326,11 +332,11 @@ class ChangelogFragmentLinksTests(unittest.TestCase):
                     "--base-ref",
                     "HEAD^",
                 ],
-                check=False,
+                allowed_executables=(sys.executable,),
                 capture_output=True,
                 env=self.env,
                 text=True,
-                timeout=CHECK_TIMEOUT_SECONDS,
+                timeout_seconds=CHECK_TIMEOUT_SECONDS,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("base predates the gate", result.stdout)

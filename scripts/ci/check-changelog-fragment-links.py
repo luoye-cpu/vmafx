@@ -23,10 +23,14 @@ import argparse
 import posixpath
 import re
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 from typing import Sequence
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from scripts.lib.safe_subprocess import CommandTimedOut, TextCommandResult
+from scripts.lib.safe_subprocess import run as run_command
 
 FRAGMENT_ROOT = "changelog.d"
 FRAGMENT_PARTS = 3
@@ -46,18 +50,18 @@ GIT_TIMEOUT_SECONDS = 60
 CHECKER_PATH = "scripts/ci/check-changelog-fragment-links.py"
 
 
-def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def _git(root: Path, *args: str) -> TextCommandResult:
     if GIT is None:
         raise RuntimeError("git is not on PATH")
     try:
-        return subprocess.run(  # noqa: S603 - fixed git argv in the checked repository
+        return run_command(
             [GIT, "-C", str(root), *args],
-            check=False,
+            allowed_executables=(GIT,),
             capture_output=True,
             text=True,
-            timeout=GIT_TIMEOUT_SECONDS,
+            timeout_seconds=GIT_TIMEOUT_SECONDS,
         )
-    except subprocess.TimeoutExpired as exc:
+    except CommandTimedOut as exc:
         raise RuntimeError(f"git {args[0]} timed out after {GIT_TIMEOUT_SECONDS}s") from exc
 
 
