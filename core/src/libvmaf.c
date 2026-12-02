@@ -201,12 +201,12 @@ typedef struct VmafContext {
         unsigned bpc;
         enum VmafPictureBufferType buf_type;
     } pic_params;
-    /* The format of the pictures the caller submits, fixed by the first pair.
-     * `pic_params` is the format of the context's own picture pool and can be
-     * the model's conversion target instead (16-bit ICtCp for HDR-VMAF): the
-     * two are separate so a 10-bit host input can convert to a 16-bit device
-     * pool without `validate_pic_params()` rejecting it. Zero until the first
-     * pair. */
+    /* The format of the pictures the caller submits, fixed by the first
+     * accepted pair and recorded before the model's conversion_target runs.
+     * Provenance reports this submitted format; `pic_params` remains the
+     * format every converted picture must have, including a preallocated
+     * CUDA/SYCL pool's target (16-bit ICtCp for HDR-VMAF). Zero until the
+     * first accepted pair. */
     struct {
         unsigned w, h;
         enum VmafPixelFormat pix_fmt;
@@ -331,8 +331,8 @@ static void run_note_frame(VmafContext *vmaf)
         const unsigned w = vmaf->input_params.w ? vmaf->input_params.w : vmaf->pic_params.w;
         const unsigned h = vmaf->input_params.h ? vmaf->input_params.h : vmaf->pic_params.h;
         const unsigned bpc = vmaf->input_params.w ? vmaf->input_params.bpc : vmaf->pic_params.bpc;
-        const unsigned pix_fmt = vmaf->input_params.w ? (unsigned)vmaf->input_params.pix_fmt
-                                                     : (unsigned)vmaf->pic_params.pix_fmt;
+        const unsigned pix_fmt = vmaf->input_params.w ? (unsigned)vmaf->input_params.pix_fmt :
+                                                        (unsigned)vmaf->pic_params.pix_fmt;
         const uint64_t size = ((uint64_t)w << 32) | h;
         const uint32_t format = (bpc << 8) | (pix_fmt & 0xffu);
         atomic_store_explicit(&vmaf->run.size, size, memory_order_relaxed);
@@ -3183,9 +3183,10 @@ static int threaded_read_pictures_batch(VmafContext *vmaf, VmafPicture *ref, Vma
 }
 
 /* Pictures reaching the extractors are the same size as each other and as
- * the first frame (Netflix/vmaf cf9a6ec51b): a model's display resolution
+ * the context's format (Netflix/vmaf cf9a6ec51b): a model's display resolution
  * scales different-sized inputs before this check, so it only fails when no
- * scaling is set or the stream changes size. */
+ * scaling is set or the stream changes size. A preallocated pool fixes
+ * `pic_params` even when its size is the model's conversion target. */
 static int validate_pic_size(const VmafContext *vmaf, const VmafPicture *ref,
                              const VmafPicture *dist)
 {
@@ -3197,11 +3198,11 @@ static int validate_pic_size(const VmafContext *vmaf, const VmafPicture *ref,
                  ref->w[0], ref->h[0], dist->w[0], dist->h[0]);
         return -EINVAL;
     }
-    if ((ref->w[0] != vmaf->input_params.w) || (ref->h[0] != vmaf->input_params.h)) {
+    if ((ref->w[0] != vmaf->pic_params.w) || (ref->h[0] != vmaf->pic_params.h)) {
         vmaf_log(VMAF_LOG_LEVEL_ERROR,
-                 "the picture size changed from %ux%u to %ux%u; every picture "
-                 "must be the size of the first\n",
-                 vmaf->input_params.w, vmaf->input_params.h, ref->w[0], ref->h[0]);
+                 "the picture size %ux%u does not match the context's %ux%u "
+                 "format; every picture must have the context's size\n",
+                 ref->w[0], ref->h[0], vmaf->pic_params.w, vmaf->pic_params.h);
         return -EINVAL;
     }
     return 0;
@@ -3212,16 +3213,10 @@ static int validate_pic_params(VmafContext *vmaf, const VmafPicture *ref, const 
     const VmafPicturePrivate *ref_priv = ref->priv;
     const VmafPicturePrivate *dist_priv = dist->priv;
 
-    if (!vmaf->input_params.w) {
-        vmaf->input_params.w = ref->w[0];
-        vmaf->input_params.h = ref->h[0];
-        vmaf->input_params.pix_fmt = ref->pix_fmt;
-        vmaf->input_params.bpc = ref->bpc;
-    }
-    /* Without a preallocated pool `pic_params` still describes the input; a
-     * CUDA/SYCL pool may already have set it to the model's conversion target
-     * (for example 16-bit ICtCp for HDR-VMAF), which must not be overwritten
-     * by the 10-bit host input. */
+    /* Without a preallocated pool `pic_params` still describes the converted
+     * input; a CUDA/SYCL pool may already have set it to the model's
+     * conversion target (for example 16-bit ICtCp for HDR-VMAF), which must
+     * not be overwritten by the converted 10-bit host picture. */
     if (!vmaf->pic_params.w) {
         vmaf->pic_params.w = ref->w[0];
         vmaf->pic_params.h = ref->h[0];
@@ -3229,15 +3224,14 @@ static int validate_pic_params(VmafContext *vmaf, const VmafPicture *ref, const 
         vmaf->pic_params.bpc = ref->bpc;
     }
     vmaf->pic_params.buf_type = ref_priv->buf_type;
-    vmaf->input_params.buf_type = ref_priv->buf_type;
 
     const int size_err = validate_pic_size(vmaf, ref, dist);
     if (size_err)
         return size_err;
-    if ((ref->pix_fmt != dist->pix_fmt) || (ref->pix_fmt != vmaf->input_params.pix_fmt)) {
+    if ((ref->pix_fmt != dist->pix_fmt) || (ref->pix_fmt != vmaf->pic_params.pix_fmt)) {
         return -EINVAL;
     }
-    if ((ref->bpc != dist->bpc) || (ref->bpc != vmaf->input_params.bpc))
+    if ((ref->bpc != dist->bpc) || (ref->bpc != vmaf->pic_params.bpc))
         return -EINVAL;
     if (ref_priv->buf_type != dist_priv->buf_type)
         return -EINVAL;
@@ -4375,6 +4369,21 @@ static int read_pictures_frame_cleanup_after_batch(VmafContext *vmaf, ReadPictur
     return err;
 }
 
+/* Fix the submitted format of the first accepted pair for the provenance
+ * record. The caller passes values saved before conversion_target ran. */
+static void note_submitted_params(VmafContext *vmaf, unsigned w, unsigned h,
+                                  enum VmafPixelFormat pix_fmt, unsigned bpc,
+                                  enum VmafPictureBufferType buf_type)
+{
+    if (vmaf->input_params.w)
+        return;
+    vmaf->input_params.w = w;
+    vmaf->input_params.h = h;
+    vmaf->input_params.pix_fmt = pix_fmt;
+    vmaf->input_params.bpc = bpc;
+    vmaf->input_params.buf_type = buf_type;
+}
+
 static int read_pictures_owned(VmafContext *vmaf, VmafPicture *ref, VmafPicture *dist,
                                unsigned index)
 {
@@ -4385,6 +4394,13 @@ static int read_pictures_owned(VmafContext *vmaf, VmafPicture *ref, VmafPicture 
     ReadPicturesFrame fr = {.ref = ref, .dist = dist};
     if (vmaf->flushed)
         return read_pictures_frame_cleanup(vmaf, &fr, -EINVAL);
+    /* The submitted format, before conversion_target changes the pictures. */
+    const unsigned submitted_w = ref->w[0];
+    const unsigned submitted_h = ref->h[0];
+    const enum VmafPixelFormat submitted_pix_fmt = ref->pix_fmt;
+    const unsigned submitted_bpc = ref->bpc;
+    const VmafPicturePrivate *submitted_priv = ref->priv;
+    const enum VmafPictureBufferType submitted_buf_type = submitted_priv->buf_type;
     /* Before validation and before any device upload: the model's
      * conversion_target (Netflix/vmaf a6c0ba6d5) changes the format the rest
      * of the call sees. */
@@ -4394,6 +4410,8 @@ static int read_pictures_owned(VmafContext *vmaf, VmafPicture *ref, VmafPicture 
     err = read_pictures_validate_and_prep(vmaf, ref, dist, index);
     if (err)
         return read_pictures_frame_cleanup(vmaf, &fr, err);
+    note_submitted_params(vmaf, submitted_w, submitted_h, submitted_pix_fmt, submitted_bpc,
+                          submitted_buf_type);
     err = resolve_context_fallbacks(vmaf);
     if (err)
         return read_pictures_frame_cleanup(vmaf, &fr, err);
