@@ -318,6 +318,27 @@ def _is_yaml_candidate(relative: Path) -> bool:
     )
 
 
+def _sort_entry(
+    entry: os.DirEntry[str],
+    github: Path,
+    directories: list[Path],
+    files: set[Path],
+    findings: list[str],
+) -> None:
+    """File one scandir entry as a directory to walk, a YAML file or a symlink finding."""
+    path = Path(entry.path)
+    if getattr(entry, "is_symlink", None) and entry.is_symlink():
+        # The old glob walk followed symlinks, which brings back
+        # cycles and paths outside .github; refuse them instead
+        # (issue #3674 review).
+        findings.append(f"{path}: symlink under .github is not supported")
+        return
+    if entry.is_dir(follow_symlinks=False):
+        directories.append(path)
+    elif entry.is_file(follow_symlinks=False) and _is_yaml_candidate(path.relative_to(github)):
+        files.add(path)
+
+
 def _github_yaml_files(
     github: Path,
     scandir: object = os.scandir,
@@ -343,19 +364,7 @@ def _github_yaml_files(
                 entries += 1
                 if entries > MAX_GITHUB_ENTRIES:
                     return None
-                path = Path(entry.path)
-                if getattr(entry, "is_symlink", None) and entry.is_symlink():
-                    # The old glob walk followed symlinks, which brings back
-                    # cycles and paths outside .github; refuse them instead
-                    # (issue #3674 review).
-                    findings.append(f"{path}: symlink under .github is not supported")
-                    continue
-                if entry.is_dir(follow_symlinks=False):
-                    directories.append(path)
-                elif entry.is_file(follow_symlinks=False) and _is_yaml_candidate(
-                    path.relative_to(github)
-                ):
-                    files.add(path)
+                _sort_entry(entry, github, directories, files, findings)
         except OSError as error:
             findings.append(f"{directory}: cannot scan directory: {error.strerror}")
         finally:
