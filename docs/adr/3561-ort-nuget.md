@@ -124,7 +124,10 @@ a `defaults`, `run` or `shell` key on that path repeats.
 
 ### Status update 2026-12-02
 
-Non-helper heredoc payloads in container files are blanked before scanning, so a
-`#` or escaped `<<` in a `RUN cat`, `RUN echo` or `RUN printf` header cannot make
-the payload look like instructions or hide a later `ARG`/`ENV` pin. A heredoc
-that itself names the helper remains refused by the canonical `RUN` grammar.
+Non-helper heredoc payloads in container files are blanked for instruction
+parsing only, so a `#` or escaped `<<` in a `RUN cat`, `RUN echo` or `RUN printf`
+header cannot make the payload look like instructions or hide a later
+`ARG`/`ENV` pin. The address rules still run on payload lines, because a payload
+may run (`RUN <<EOF`, `RUN bash <<EOF`) or be written to a file and run later
+(`RUN cat <<EOF >file`, `COPY <<EOF file`). A heredoc that itself names the
+helper remains refused by the canonical `RUN` grammar.

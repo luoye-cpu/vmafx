@@ -1,1 +1,1 @@
-- **CI:** the ONNX Runtime container guard skips non-helper heredoc payloads, so a `#` or escaped `<<` in a `RUN cat` header no longer hides a later ARG pin or reads payload text as instructions (issue 3560).
+- **CI:** the ONNX Runtime container guard no longer parses non-helper heredoc payloads as instructions, so a `#` or escaped `<<` in a `RUN cat` header no longer hides a later ARG pin; ONNX Runtime addresses inside payloads are still refused (issue 3560).

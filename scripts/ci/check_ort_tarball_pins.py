@@ -1883,6 +1883,20 @@ def _container_scan_lines(lines: list[str], is_workflow: bool) -> list[str]:
     return lines if is_workflow else _blank_container_heredoc_bodies(lines)
 
 
+def _scan_container_views(
+    scan_lines: list[str],
+    lines: list[str],
+    idx: int,
+    path: Path,
+    packages: dict[str, dict[str, Any]] | None,
+) -> list[str]:
+    """Scan instructions on the blanked view and addresses on blanked payload lines."""
+    findings = _scan_container_line(scan_lines, idx, path, packages)
+    if scan_lines[idx] != lines[idx]:
+        findings.extend(_scan_container_line(lines, idx, path, None))
+    return findings
+
+
 def scan_file(
     path: Path,
     packages: dict[str, dict[str, Any]] | None = None,
@@ -1897,7 +1911,7 @@ def scan_file(
     if len(lines) > MAX_RUN_LINES:
         return [f"{path}:1: file exceeds {MAX_RUN_LINES} lines"], []
     is_workflow = path.suffix in (".yml", ".yaml")
-    lines = _container_scan_lines(lines, is_workflow)
+    scan_lines = _container_scan_lines(lines, is_workflow)
     blocked_steps, parse_findings = _prepare_workflow_scan(content, path, is_workflow)
     if parse_findings is not None:
         return parse_findings, []
@@ -1918,7 +1932,7 @@ def scan_file(
                 workflow_skip_until, step_findings = _scan_workflow_line(lines, i, path, packages)
                 findings.extend(step_findings)
         else:
-            findings.extend(_scan_container_line(lines, i, path, packages))
+            findings.extend(_scan_container_views(scan_lines, lines, i, path, packages))
         tar_findings, record = _check_tracked_tarball_line(lines, i, path, is_workflow)
         findings.extend(tar_findings)
         if record is not None:

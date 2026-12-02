@@ -816,7 +816,7 @@ class TestOrtGuard(unittest.TestCase):
                     "FROM base\nARG ORT_VERSION=1.30.0\n"
                     + header
                     + "\nFROM payload\n"
-                    + "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.99.0\n"
+                    + "ARG ORT_VERSION=1.99.0\n"
                     + "EOF\n"
                     + call,
                     encoding="utf-8",
@@ -824,6 +824,30 @@ class TestOrtGuard(unittest.TestCase):
                 self.assertEqual(
                     guard.check_tarball_pins(files=[container]),
                     (0, []),
+                )
+
+    def test_container_heredoc_payload_addresses_still_refused(self) -> None:
+        container = Path(self.temp.name) / "Containerfile"
+        url = (
+            "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.99.0/"
+            "microsoft.ml.onnxruntime.1.99.0.nupkg"
+        )
+        cases = (
+            ("RUN <<EOF", ""),
+            ("RUN bash <<EOF", ""),
+            ("RUN cat <<EOF >/tmp/fetch.sh", "RUN sh /tmp/fetch.sh\n"),
+            ("COPY <<EOF /tmp/fetch.sh", "RUN sh /tmp/fetch.sh\n"),
+        )
+        for header, tail in cases:
+            with self.subTest(header=header):
+                container.write_text(
+                    f"FROM base\n{header}\ncurl -fsSL -o /tmp/o.nupkg {url}\nEOF\n{tail}",
+                    encoding="utf-8",
+                )
+                rc, findings = guard.check_tarball_pins(files=[container])
+                self.assertEqual(rc, 1)
+                self.assertEqual(
+                    findings, [f"{container}:3: ONNX Runtime download must use helper"]
                 )
 
     def test_container_canonical_shapes_and_installer_flags_accepted(self) -> None:
