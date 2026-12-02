@@ -10313,7 +10313,10 @@ test('test_feature_collector_coverage', test_feature_collector_coverage, suite :
 # 2026-05-30 Coverage Gate baseline because the only in-tree caller is
 # cambi.c's `heatmaps_path` sidecar, which no unit test exercises.  This
 # binary drives the public `mkdirp` symbol directly with NULL guard,
-# single-level mkdir, EEXIST idempotence, and double-slash normalization.
+# single-level mkdir, EEXIST idempotence, and double-slash normalization;
+# on Windows also the extended-length tree and the EINVAL refusal of an
+# incomplete volume root.  The shared fixtures live in
+# vmafx_mkdirp_test_util.h.
 # Compiles `mkdirp.cpp` and its UTF-8 path dependency into the binary directly.
 # The file is part of
 # libvmaf_feature_static_lib so linking against libvmaf would also work,
@@ -10326,6 +10329,21 @@ test_mkdirp = executable('test_mkdirp',
     kwargs : test_link_kwargs,
 )
 test('test_mkdirp', test_mkdirp, suite : ['fast'])
+
+# mkdirp() through the plain UNC path \\localhost\<drive>$ (Windows only).
+# Its own binary: when the administrative share is unavailable it exits 77,
+# which meson reports as SKIP, and that skip must not hide the test_mkdirp
+# results.
+if host_machine.system() == 'windows'
+    test_mkdirp_unc = executable('test_mkdirp_unc',
+        ['test.c', 'test_mkdirp_unc.c', '../src/feature/mkdirp.cpp',
+         '../src/compat/path_utf8.c'],
+        include_directories : [libvmaf_inc, test_inc, include_directories('../src/')],
+        dependencies: [pthread_dependency, sycl_dependency],
+        kwargs : test_link_kwargs,
+    )
+    test('test_mkdirp_unc', test_mkdirp_unc, suite : ['fast'])
+endif
 
 # cambi.c's exported heatmap writers, which the Metal twin calls for
 # `heatmaps_path` (T-METAL-CAMBI-SCORE-NAME-SUFFIXED-2026-10-05).

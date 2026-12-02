@@ -19,7 +19,11 @@
  * the middle of the path, at the leaf and before a trailing
  * separator, for a real mkdir failure (an over-long name, a missing
  * prefix below a read-only directory), and for the errno text helper
- * the failure messages use.
+ * the failure messages use.  On Windows it pins EINVAL for a path that
+ * starts with two separators but holds no complete volume root, and
+ * creates a tree through an extended-length path; test_mkdirp_unc.c
+ * covers the plain UNC spelling.  The fixtures live in
+ * vmafx_mkdirp_test_util.h.
  */
 
 #include <errno.h>
@@ -53,136 +57,7 @@
 #include "mu_table.h"
 #include "test.h"
 #include "test_fopen.h"
-
-/* Portable mkdtemp replacement: MSYS2/MinGW64 in GitHub Actions does not
- * expose a usable /tmp from the MINGW64 shell.  On _WIN32 we query
- * GetTempPathA() and create a uniquely-named subdirectory with
- * CreateDirectoryA().  On POSIX we initialise the buffer with a
- * /tmp/vmaf_mkdirp_XXXXXX template and delegate to mkdtemp(3).
- * The caller passes an uninitialised char buffer + its size; the helper
- * fills it and returns a pointer to it on success (NULL on failure).
- * The caller must remove the resulting directory via remove_dir(). */
-static char *portable_mkdtemp(char *tmpl, size_t tmpl_len)
-{
-#ifdef _WIN32
-    char base[MAX_PATH];
-    DWORD baselen = GetTempPathA((DWORD)sizeof(base), base);
-    if (baselen == 0 || baselen >= (DWORD)sizeof(base))
-        return NULL;
-    /* Windows can defer the delete of a parent until after _rmdir returns.
-     * A per-call sequence keeps later tests from colliding with that
-     * delete-pending name even when the PID is unchanged. */
-    static unsigned long mkdtemp_seq;
-    int n = snprintf(tmpl, tmpl_len, "%svmaf_mkdirp_%lu_%lu", base,
-                     (unsigned long)GetCurrentProcessId(), ++mkdtemp_seq);
-    if (n <= 0 || (size_t)n >= tmpl_len)
-        return NULL;
-    if (!CreateDirectoryA(tmpl, NULL))
-        return NULL;
-    return tmpl;
-#else
-    int n = snprintf(tmpl, tmpl_len, "/tmp/vmaf_mkdirp_XXXXXX");
-    if (n <= 0 || (size_t)n >= tmpl_len)
-        return NULL;
-    return mkdtemp(tmpl);
-#endif
-}
-#define MKDTEMP(tmpl, len) portable_mkdtemp(tmpl, len)
-
-/* Report a mkdirp() call that did not give the expected result: print the
- * path, the return code and the errno with its text to stderr, then hand the
- * expectation back as the mu_assert message.  The message is the caller's
- * string literal, so the runner frees nothing.  The errno text lives on the
- * heap (the flawfinder-new gate refuses new fixed-size char arrays). */
-#define MKDIRP_ERRTEXT_LEN 128
-
-/* Print every prefix of path with its lookup result, so a failed mkdirp()
- * names the component that is not a directory or cannot be looked up.  The
- * public mkdirp() surface does not return the failing prefix; a diagnostic
- * that walks the same boundaries is the most a test can report. */
-static void print_prefix_diagnostics(const char *path)
-{
-    char *copy = VMAF_STRDUP(path);
-    if (copy == NULL) {
-        fprintf(stderr, "  prefix diagnostics unavailable: strdup failed\n");
-        return;
-    }
-    fprintf(stderr, "  prefix diagnostics:\n");
-    for (char *p = copy + 1;; ++p) {
-        if (*p != '/' && *p != '\\' && *p != '\0')
-            continue;
-        const char saved = *p;
-        *p = '\0';
-        if (copy[0] != '\0') {
-            VmafPathInfo info = {0};
-            errno = 0;
-            const int rc = vmaf_path_info_utf8(copy, &info);
-            const int lookup_errno = errno;
-            if (rc == 0) {
-                fprintf(stderr, "    \"%s\": %s\n", copy,
-                        info.is_directory ? "directory" : "not a directory");
-            } else {
-                fprintf(stderr, "    \"%s\": lookup failed with errno %d\n", copy, lookup_errno);
-            }
-        }
-        *p = saved;
-        if (saved == '\0')
-            break;
-    }
-    free(copy);
-}
-
-static char *mkdirp_failure(const char *expect, const char *path, int rc, int err)
-{
-    char *errbuf = (char *)malloc(MKDIRP_ERRTEXT_LEN);
-    const char *text = vmaf_strerror_portable(err, errbuf, errbuf != NULL ? MKDIRP_ERRTEXT_LEN : 0);
-    const int written = fprintf(stderr, "%s: mkdirp(\"%s\") returned %d with errno %d (%s)\n",
-                                expect, path, rc, err, text);
-    free(errbuf);
-    if (written < 0)
-        return "mkdirp failed and its path and errno could not be written to stderr";
-    print_prefix_diagnostics(path);
-    return (char *)expect;
-}
-
-/* Remove an empty directory; 0 on success, -1 with errno set on failure. */
-static int remove_dir(const char *path)
-{
-#ifdef _WIN32
-    /* RemoveDirectoryA can return success while the directory is still
-     * delete-pending: a scanner or the filesystem may hold it briefly.  Wait
-     * for the name to disappear before the caller removes its parent. */
-    for (int attempt = 0; attempt < 50; ++attempt) {
-        if (RemoveDirectoryA(path)) {
-            for (int poll = 0; poll < 50; ++poll) {
-                if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES)
-                    return 0;
-                Sleep(10);
-            }
-            errno = EACCES;
-            return -1;
-        }
-        const DWORD err = GetLastError();
-        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
-            return 0;
-        if (err != ERROR_DIR_NOT_EMPTY && err != ERROR_ACCESS_DENIED)
-            break;
-        Sleep(10);
-    }
-    errno = EACCES;
-    return -1;
-#else
-    return rmdir(path);
-#endif
-}
-
-/* Write "<dir><suffix>" into out; 0 when it fits in len bytes, -1 when it
- * was cut or could not be formatted. */
-static int join_path(char *out, size_t len, const char *dir, const char *suffix)
-{
-    const int n = snprintf(out, len, "%s%s", dir, suffix);
-    return n > 0 && (size_t)n < len ? 0 : -1;
-}
+#include "vmafx_mkdirp_test_util.h"
 
 /* Set the first n bytes of buf to ch: a bounded loop in place of memset(),
  * whose returned pointer every caller would discard. */
@@ -264,97 +139,6 @@ static char *test_mkdirp_existing_drive_root(void)
     return NULL;
 }
 
-static char *test_mkdirp_extended_path(void)
-{
-#ifdef _WIN32
-    /* The prefix walk must skip the \\?\ namespace marker and the drive root;
-     * it must not call mkdir on \\? or \\?\C:.  A local extended-length path
-     * reaches a real volume without needing a network share. */
-    char tmpl[260];
-    char *parent = MKDTEMP(tmpl, sizeof(tmpl));
-    mu_assert("mkdtemp must succeed", parent != NULL);
-
-    char path[512];
-    const int n = snprintf(path, sizeof(path), "\\\\?\\%s\\leaf\\sub", parent);
-    mu_assert("the extended-length path must fit its buffer", n > 0 && (size_t)n < sizeof(path));
-
-    errno = 0;
-    int rc = mkdirp(path, 0770);
-    if (rc != 0)
-        return mkdirp_failure("mkdirp on an extended-length path must succeed", path, rc, errno);
-
-    const DWORD attrs = GetFileAttributesA(path);
-    mu_assert("mkdirp must create the extended-length leaf",
-              attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0);
-
-    /* Remove the leaf, its parent, and the temporary directory.  The extended
-     * path names the same directories as parent\leaf\sub. */
-    char sub[512];
-    mu_assert("the sub directory path must fit its buffer",
-              join_path(sub, sizeof(sub), parent, "\\leaf\\sub") == 0);
-    char mid[512];
-    mu_assert("the middle directory path must fit its buffer",
-              join_path(mid, sizeof(mid), parent, "\\leaf") == 0);
-
-    const int sub_gone = remove_dir(sub) == 0;
-    const int mid_gone = remove_dir(mid) == 0;
-    const int parent_gone = remove_dir(parent) == 0;
-    mu_assert("removing the extended-length path must succeed", sub_gone);
-    mu_assert("removing the extended-length middle directory must succeed", mid_gone);
-    mu_assert("removing the extended-length parent must succeed", parent_gone);
-#else
-    (void)0;
-#endif
-    return NULL;
-}
-
-static char *test_mkdirp_unc_path(void)
-{
-#ifdef _WIN32
-    /* A plain UNC path has no \\?\ prefix: the walk must treat the server and
-     * share as one root and start creating directories below the share.  Use
-     * the local administrative share so the test does not need a second host;
-     * when that share is unavailable the pure root parser is still covered by
-     * the static_asserts in mkdirp.cpp. */
-    char parent[260];
-    mu_assert("mkdtemp must return a drive-rooted directory",
-              MKDTEMP(parent, sizeof(parent)) != NULL && strlen(parent) > 2 &&
-                  parent[1] == ':' && (parent[2] == '\\' || parent[2] == '/'));
-
-    char root[32];
-    (void)snprintf(root, sizeof(root), "\\\\localhost\\%c$", parent[0]);
-    if (GetFileAttributesA(root) == INVALID_FILE_ATTRIBUTES) {
-        fprintf(stderr, "  plain UNC share %s is unavailable; skipping\n", root);
-        (void)remove_dir(parent);
-        return NULL;
-    }
-
-    char path[512];
-    (void)snprintf(path, sizeof(path), "%s%s\\leaf\\sub", root, parent + 2);
-    errno = 0;
-    const int rc = mkdirp(path, 0770);
-    if (rc != 0)
-        return mkdirp_failure("mkdirp on a plain UNC path must succeed", path, rc, errno);
-
-    const DWORD attrs = GetFileAttributesA(path);
-    mu_assert("mkdirp must create the UNC leaf",
-              attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0);
-
-    char sub[512];
-    char mid[512];
-    (void)snprintf(sub, sizeof(sub), "%s\\leaf\\sub", parent);
-    (void)snprintf(mid, sizeof(mid), "%s\\leaf", parent);
-    int removed = 1;
-    removed &= (remove_dir(sub) == 0);
-    removed &= (remove_dir(mid) == 0);
-    removed &= (remove_dir(parent) == 0);
-    mu_assert("removing the UNC tree must succeed", removed);
-#else
-    (void)0;
-#endif
-    return NULL;
-}
-
 static char *test_mkdirp_idempotent_eexist(void)
 {
     char tmpl[260];
@@ -367,6 +151,7 @@ static char *test_mkdirp_idempotent_eexist(void)
 
     int rc = mkdirp(path, 0770);
     mu_assert("first mkdirp must succeed", rc == 0);
+    mu_assert("first mkdirp must create the leaf directory", dir_exists(path));
 
     /* Second call must also return success (EEXIST is treated as 0). */
     rc = mkdirp(path, 0770);
@@ -376,6 +161,23 @@ static char *test_mkdirp_idempotent_eexist(void)
     const int parent_gone = remove_dir(parent) == 0;
     mu_assert("removing the leaf must succeed", leaf_gone);
     mu_assert("removing the parent must succeed", parent_gone);
+    return NULL;
+}
+
+/* Remove the double-slash case tree deepest-first: the leaf, its parent, the
+ * first nested directory, then the temporary parent.  Every removal is
+ * attempted; NULL, or the message of the first one that failed. */
+static char *remove_nested_tree(const char *leaf, const char *middle, const char *first,
+                                const char *parent)
+{
+    const int leaf_gone = remove_dir(leaf) == 0;
+    const int middle_gone = remove_dir(middle) == 0;
+    const int first_gone = remove_dir(first) == 0;
+    const int parent_gone = remove_dir(parent) == 0;
+    mu_assert("removing the nested path must succeed", leaf_gone);
+    mu_assert("removing the middle nested path must succeed", middle_gone);
+    mu_assert("removing the first nested path must succeed", first_gone);
+    mu_assert("removing the temporary parent must succeed", parent_gone);
     return NULL;
 }
 
@@ -408,74 +210,7 @@ static char *test_mkdirp_normalize_double_slash(void)
     mu_assert("the cleanup paths must fit their buffers",
               join_path(d2, sizeof(d2), parent, "/a/b") == 0 &&
                   join_path(d1, sizeof(d1), parent, "/a") == 0);
-    /* Attempt every removal deepest-first; do not stop at the first failure. */
-    const int clean_gone = remove_dir(clean) == 0;
-    const int d2_gone = remove_dir(d2) == 0;
-    const int d1_gone = remove_dir(d1) == 0;
-    const int parent_gone = remove_dir(parent) == 0;
-    mu_assert("removing the nested path must succeed", clean_gone);
-    mu_assert("removing the middle nested path must succeed", d2_gone);
-    mu_assert("removing the first nested path must succeed", d1_gone);
-    mu_assert("removing the temporary parent must succeed", parent_gone);
-    return NULL;
-}
-
-#define CASE_DIR_LEN 260
-#define CASE_PATH_LEN 512
-
-/* One temporary directory holding one entry: dir, dir/<entry> and a path
- * below the entry.  Every member is NULL or a heap buffer the case owns. */
-struct entry_case {
-    char *dir;
-    char *entry;
-    char *below;
-};
-
-/* "<dir><suffix>" in a new heap buffer; NULL on allocation failure or when
- * the path does not fit. */
-static char *case_path(const char *dir, const char *suffix)
-{
-    char *out = (char *)malloc(CASE_PATH_LEN);
-    if (out == NULL)
-        return NULL;
-    if (join_path(out, CASE_PATH_LEN, dir, suffix) == 0)
-        return out;
-    free(out);
-    return NULL;
-}
-
-static void free_entry_case(struct entry_case *c)
-{
-    free(c->below);
-    free(c->entry);
-    free(c->dir);
-    c->below = NULL;
-    c->entry = NULL;
-    c->dir = NULL;
-}
-
-/* Create the temporary directory of an entry case and the paths
- * dir<entry_suffix> and dir<below_suffix>.  0 on success; -1 on failure,
- * after which the directory is gone and every buffer is freed (-2 when the
- * directory could not be removed either). */
-static int open_entry_case(struct entry_case *c, const char *entry_suffix, const char *below_suffix)
-{
-    c->entry = NULL;
-    c->below = NULL;
-    c->dir = (char *)malloc(CASE_DIR_LEN);
-    if (c->dir == NULL)
-        return -1;
-    if (MKDTEMP(c->dir, CASE_DIR_LEN) == NULL) {
-        free_entry_case(c);
-        return -1;
-    }
-    c->entry = case_path(c->dir, entry_suffix);
-    c->below = case_path(c->dir, below_suffix);
-    if (c->entry != NULL && c->below != NULL)
-        return 0;
-    const int removed = remove_dir(c->dir);
-    free_entry_case(c);
-    return removed == 0 ? -1 : -2;
+    return remove_nested_tree(clean, d2, d1, parent);
 }
 
 /* Remove the entry (if any) and the directory of an entry case, then free its
@@ -494,10 +229,7 @@ static int close_entry_case(struct entry_case *c)
  * NULL.  The checks report while the paths still exist. */
 static char *finish_entry_case(struct entry_case *c, char *msg, const char *cleanup_msg)
 {
-    const int closed = close_entry_case(c);
-    if (msg != NULL)
-        return msg;
-    return closed == 0 ? NULL : (char *)cleanup_msg;
+    return finish_case(close_entry_case(c), msg, cleanup_msg);
 }
 
 /* Run mkdirp(path) and expect it to fail with errno expect: NULL when it
@@ -512,6 +244,78 @@ static char *check_mkdirp_errno(const char *path, int expect, const char *expect
         return NULL;
     return mkdirp_failure(expect_msg, path, rc, err);
 }
+
+#ifdef _WIN32
+/* "\\?\<dir><suffix>" in a new heap buffer, or NULL. */
+static char *extended_path(const char *dir, const char *suffix)
+{
+    char *out = (char *)malloc(CASE_PATH_LEN);
+    if (out == NULL)
+        return NULL;
+    const int n = snprintf(out, CASE_PATH_LEN, "\\\\?\\%s%s", dir, suffix);
+    if (n > 0 && n < CASE_PATH_LEN)
+        return out;
+    free(out);
+    return NULL;
+}
+
+static char *test_mkdirp_extended_path(void)
+{
+    /* The prefix walk must skip the \\?\ namespace marker and the drive root;
+     * it must not call mkdir on \\? or \\?\C:.  A local extended-length path
+     * reaches a real volume without needing a network share.  The teardown
+     * removes the extended spelling of leaf\sub and leaf, which name the
+     * same directories as the local ones the check looks up. */
+    struct entry_case c = {NULL, NULL, NULL};
+    mu_assert("preparing the extended-length case must succeed", open_tree_case(&c) == 0);
+    char *target = extended_path(c.dir, MKDIRP_LEAF_SUB);
+    char *ext_entry = extended_path(c.dir, MKDIRP_LEAF);
+    char *msg = "spelling the extended-length paths must succeed";
+    if (target != NULL && ext_entry != NULL) {
+        msg = check_tree_mkdirp(&c, target, "mkdirp on an extended-length path must succeed");
+        free(c.below);
+        free(c.entry);
+        c.below = target;
+        c.entry = ext_entry;
+        target = NULL;
+        ext_entry = NULL;
+    }
+    free(target);
+    free(ext_entry);
+    return finish_case(close_tree_case(&c), msg, "removing the extended-length tree must succeed");
+}
+
+/* Paths that start with two separators but hold no complete volume root: an
+ * empty or missing server or share, a bare `\\?\` prefix, or an
+ * extended-length prefix without a drive or UNC root.  mkdirp() refuses each
+ * with EINVAL before it looks anything up, so it creates nothing.  Before
+ * the fix `\\` and `//` returned 0 and the server-only forms failed with
+ * ENOENT after a lookup. */
+static const char *const incomplete_roots[] = {
+    "\\\\",
+    "//",
+    "\\\\localhost",
+    "\\\\localhost\\",
+    "//localhost/",
+    "\\\\?",
+    "\\\\?\\",
+    "\\\\?\\C:",
+    "\\\\?\\name\\leaf",
+    "\\\\?\\UNC",
+    "\\\\?\\UNC\\localhost",
+    "\\\\?\\UNC\\localhost\\",
+};
+
+static char *test_mkdirp_incomplete_root(void)
+{
+    for (size_t i = 0; i < sizeof(incomplete_roots) / sizeof(incomplete_roots[0]); ++i) {
+        mu_assert_msg(check_mkdirp_errno(incomplete_roots[i], EINVAL,
+                                         "mkdirp on a path without a complete volume root "
+                                         "must fail with EINVAL"));
+    }
+    return NULL;
+}
+#endif
 
 /* Create the entry of a case at path: a symbolic link to target, or a
  * regular file when target is NULL.  0 on success, -1 on failure (always -1
@@ -720,8 +524,6 @@ static char *test_strerror_portable_text_and_cut(void)
 static const MuTest common_tests[] = {
     MU_TEST(test_mkdirp_null_path),
     MU_TEST(test_mkdirp_existing_drive_root),
-    MU_TEST(test_mkdirp_unc_path),
-    MU_TEST(test_mkdirp_extended_path),
     MU_TEST(test_mkdirp_single_level),
     MU_TEST(test_mkdirp_idempotent_eexist),
     MU_TEST(test_mkdirp_normalize_double_slash),
@@ -731,7 +533,13 @@ static const MuTest common_tests[] = {
     MU_TEST(test_strerror_portable_text_and_cut),
 };
 
-#ifndef _WIN32
+#ifdef _WIN32
+/* The volume-root cases need the Windows path syntax. */
+static const MuTest windows_tests[] = {
+    MU_TEST(test_mkdirp_extended_path),
+    MU_TEST(test_mkdirp_incomplete_root),
+};
+#else
 /* The link cases need POSIX symlink(); the long-name case needs NAME_MAX;
  * the read-only case needs POSIX directory permissions. */
 static const MuTest posix_tests[] = {
@@ -750,10 +558,10 @@ char *run_tests(void)
     char *msg = mu_run_table(common_tests, MU_TABLE_LEN(common_tests));
     if (msg)
         return msg;
-#ifndef _WIN32
-    return mu_run_table(posix_tests, MU_TABLE_LEN(posix_tests));
+#ifdef _WIN32
+    return mu_run_table(windows_tests, MU_TABLE_LEN(windows_tests));
 #else
-    return NULL;
+    return mu_run_table(posix_tests, MU_TABLE_LEN(posix_tests));
 #endif
 }
 
