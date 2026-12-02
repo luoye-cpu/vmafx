@@ -86,18 +86,24 @@ constexpr char kPathSep = '/';
 }
 
 /* The errno mkdirp() reports after mkdir(prefix) failed with mkdir_errno and
- * the prefix is not a directory (lookup_error from prefix_lookup_error()).
- * Only EEXIST in the middle of the path is replaced: by ENOTDIR for an entry
- * that is not a directory, as `mkdir -p` reports it, or by the lookup errno
- * for a link that does not resolve, as mkdir on the next component reports
- * it.  The leaf keeps EEXIST. */
+ * the second lookup returned lookup_error (from prefix_lookup_error()), or 0
+ * when that lookup found a directory: a concurrent creator, or a scanner
+ * holding the new directory, made mkdir fail after the directory existed,
+ * and the walk goes on.  Only EEXIST in the middle of the path is replaced:
+ * by ENOTDIR for an entry that is not a directory, as `mkdir -p` reports it,
+ * or by the lookup errno for a link that does not resolve, as mkdir on the
+ * next component reports it.  The leaf keeps EEXIST, as mkdir() reports it. */
 [[nodiscard]] constexpr int mkdirp_error(int mkdir_errno, int lookup_error, bool mid_path) noexcept
 {
+    if (lookup_error == 0)
+        return 0;
     if (mkdir_errno != EEXIST || !mid_path)
         return mkdir_errno;
     return lookup_error;
 }
 
+static_assert(mkdirp_error(EEXIST, 0, true) == 0);
+static_assert(mkdirp_error(EACCES, 0, false) == 0);
 static_assert(mkdirp_error(EEXIST, ENOTDIR, true) == ENOTDIR);
 static_assert(mkdirp_error(EEXIST, ELOOP, true) == ELOOP);
 static_assert(mkdirp_error(EEXIST, ENOENT, true) == ENOENT);
@@ -139,6 +145,16 @@ static_assert(mkdirp_error(EACCES, ENOENT, true) == EACCES);
     return out;
 }
 
+/* One past the last character of the leaf, the last path component.  A
+ * trailing separator belongs to the leaf: `file/` names the leaf `file`, so
+ * mkdir on `file` is not in the middle of the path.  0 when the path holds
+ * only separators. */
+[[nodiscard]] static std::size_t leaf_end(const std::string &path) noexcept
+{
+    const std::size_t last = path.find_last_not_of(kPathSep);
+    return last == std::string::npos ? 0 : last + 1;
+}
+
 } // namespace
 
 extern "C" int mkdirp(const char *path, mode_t mode)
@@ -155,6 +171,7 @@ extern "C" int mkdirp(const char *path, mode_t mode)
      * before attempting the final directory.  Bounded by the number of '/'
      * separators, which is at most strlen(path) — statically verifiable
      * upper bound (adversarial review 2026-05-28 finding #11). */
+    const std::size_t leaf = leaf_end(pathname);
     for (std::size_t pos = 1; pos <= pathname.size(); ++pos) {
         if (pos < pathname.size() && pathname[pos] != kPathSep)
             continue;
@@ -167,13 +184,12 @@ extern "C" int mkdirp(const char *path, mode_t mode)
         const int rc = vmaf_mkdir_utf8(prefix.c_str(), mode);
         if (rc != 0) {
             const int mkdir_errno = errno;
-            /* A concurrent creator (or a scanner holding the new directory)
-             * can make mkdir fail after the directory exists.  Accept that
-             * state, but keep the original error for a file or a real failure. */
-            const int lookup_error = prefix_lookup_error(prefix);
-            if (lookup_error == 0)
+            /* Look again: a prefix that is a directory now is accepted (see
+             * mkdirp_error()); a file or a real failure keeps its errno. */
+            const int err = mkdirp_error(mkdir_errno, prefix_lookup_error(prefix), pos < leaf);
+            if (err == 0)
                 continue;
-            errno = mkdirp_error(mkdir_errno, lookup_error, pos < pathname.size());
+            errno = err;
             return -1;
         }
     }
