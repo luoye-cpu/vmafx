@@ -449,6 +449,46 @@ static char *check_invalid_utf8_error_paths(void)
 }
 #endif
 
+#ifdef _WIN32
+/* A vmaf_path_utf8_to_wide() call that must fail with err. */
+struct utf8_to_wide_refusal {
+    const char *path;
+    int with_buffer; /* pass the 4-unit buffer, else NULL */
+    size_t len;
+    int err;
+    char *msg;
+};
+
+static const struct utf8_to_wide_refusal utf8_to_wide_refusals[] = {
+    {"a\xC3\xA9", 1, 2, ENAMETOOLONG, "a buffer one unit short must fail with ENAMETOOLONG"},
+    {"\xFF\xFE", 1, 4, EILSEQ, "invalid UTF-8 must fail with EILSEQ"},
+    {"a", 1, 0, EINVAL, "a zero capacity must fail with EINVAL"},
+    {NULL, 1, 4, EINVAL, "a NULL path must fail with EINVAL"},
+    {"a", 0, 4, EINVAL, "a NULL buffer must fail with EINVAL"},
+};
+
+/* vmaf_path_utf8_to_wide(): a path that fits converts to UTF-16, and each
+ * refusal in the table returns -1 with its errno. */
+static char *test_utf8_to_wide(void)
+{
+    wchar_t *wide = (wchar_t *)calloc(4, sizeof(wchar_t));
+    mu_assert("allocating the UTF-16 buffer must succeed", wide != NULL);
+    const int fits = vmaf_path_utf8_to_wide("a\xC3\xA9", wide, 3);
+    const int spelled = wide[0] == L'a' && wide[1] == 0x00E9 && wide[2] == L'\0';
+    char *msg = fits == 0 && spelled ? NULL : "a path that fits must convert to UTF-16";
+    const size_t count = sizeof(utf8_to_wide_refusals) / sizeof(utf8_to_wide_refusals[0]);
+    for (size_t i = 0; i < count && msg == NULL; i++) {
+        const struct utf8_to_wide_refusal *r = &utf8_to_wide_refusals[i];
+        errno = 0;
+        const int rc = vmaf_path_utf8_to_wide(r->path, r->with_buffer ? wide : NULL, r->len);
+        if (rc != -1 || errno != r->err)
+            msg = r->msg;
+    }
+    free(wide);
+    return msg;
+}
+#endif
+
 static char *test_utf8_error_paths(void)
 {
     mu_assert_msg(check_utf8_null_error_paths());
@@ -465,6 +505,9 @@ char *run_tests(void)
     mu_run_test(test_open_utf8_roundtrip);
     mu_run_test(test_utf8_path_operations);
     mu_run_test(test_utf8_error_paths);
+#ifdef _WIN32
+    mu_run_test(test_utf8_to_wide);
+#endif
     return NULL;
 }
 

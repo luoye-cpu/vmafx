@@ -9,8 +9,10 @@
  * Fixtures shared by the mkdirp tests: test_mkdirp.c on every platform and
  * test_mkdirp_unc.c on Windows.  Paths built here live on the heap (the
  * flawfinder-new gate refuses new fixed-size char arrays), formatting and
- * diagnostic output are checked, and a tree case spells its cleanup paths
- * before the call under test so every exit can remove the tree.
+ * diagnostic output are checked, and a case spells every path its teardown
+ * removes before the call under test, so every exit can remove the tree.
+ * Fixture paths are UTF-8, as mkdirp() takes them; on Windows the fixtures
+ * create and remove them through the wide Win32 calls.
  */
 
 #ifndef VMAFX_MKDIRP_TEST_UTIL_H
@@ -50,34 +52,103 @@
 #define MKDIRP_LEAF_SUB "/leaf/sub"
 #endif
 
+#ifdef _WIN32
+/* The errno for the Win32 error of a removal or lookup. */
+static inline int win32_path_errno(DWORD err)
+{
+    switch (err) {
+    case ERROR_FILE_NOT_FOUND:
+    case ERROR_PATH_NOT_FOUND:
+        return ENOENT;
+    case ERROR_ACCESS_DENIED:
+    case ERROR_SHARING_VIOLATION:
+        return EACCES;
+    case ERROR_DIR_NOT_EMPTY:
+        return ENOTEMPTY;
+    default:
+        return EIO;
+    }
+}
+
+/* The UTF-16 spelling of a UTF-8 case path in a new heap buffer of
+ * CASE_PATH_LEN units, converted by vmaf_path_utf8_to_wide() in
+ * path_utf8.c (a case path is shorter than CASE_PATH_LEN bytes, and its
+ * UTF-16 spelling has no more units than it has bytes); NULL with the errno
+ * of that call, or ENOMEM. */
+static inline wchar_t *case_wide_path(const char *path)
+{
+    wchar_t *out = (wchar_t *)malloc(CASE_PATH_LEN * sizeof(wchar_t));
+    if (out == NULL) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    if (vmaf_path_utf8_to_wide(path, out, CASE_PATH_LEN) == 0)
+        return out;
+    const int err = errno;
+    free(out);
+    errno = err;
+    return NULL;
+}
+
+/* The temporary directory, with its trailing separator, as UTF-8 in a new
+ * heap buffer, or NULL.  GetTempPathW() returns at most MAX_PATH + 1
+ * characters. */
+static inline char *temp_base_utf8(void)
+{
+    wchar_t *wide = (wchar_t *)malloc((MAX_PATH + 2) * sizeof(wchar_t));
+    if (wide == NULL)
+        return NULL;
+    char *out = NULL;
+    const DWORD len = GetTempPathW((DWORD)(MAX_PATH + 2), wide);
+    if (len > 0 && len < (DWORD)(MAX_PATH + 2)) {
+        const int size =
+            WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, NULL, 0, NULL, NULL);
+        out = size > 0 ? (char *)malloc((size_t)size) : NULL;
+        if (out != NULL && WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, out, size,
+                                               NULL, NULL) != size) {
+            free(out);
+            out = NULL;
+        }
+    }
+    free(wide);
+    return out;
+}
+#endif
+
 /* Portable mkdtemp replacement: MSYS2/MinGW64 in GitHub Actions does not
- * expose a usable /tmp from the MINGW64 shell.  On _WIN32 we query
- * GetTempPathA() and create a uniquely-named subdirectory with
- * CreateDirectoryA().  On POSIX we initialise the buffer with a
- * /tmp/vmaf_mkdirp_XXXXXX template and delegate to mkdtemp(3).
- * The caller passes an uninitialised char buffer + its size; the helper
- * fills it and returns a pointer to it on success (NULL on failure).
- * The caller must remove the resulting directory via remove_dir(). */
+ * expose a usable /tmp from the MINGW64 shell.  On _WIN32 the helper takes
+ * the temporary directory from GetTempPathW() as UTF-8 and creates a
+ * uniquely named subdirectory with vmaf_mkdir_utf8(), so a non-ASCII
+ * temporary path reaches mkdirp() in the encoding it expects.  On POSIX it
+ * fills the buffer with a /tmp/vmaf_mkdirp_XXXXXX template and delegates to
+ * mkdtemp(3).  The caller passes a buffer and its size; the helper fills it
+ * and returns it on success (NULL on failure).  The caller removes the
+ * directory with remove_dir(). */
 static inline char *portable_mkdtemp(char *tmpl, size_t tmpl_len)
 {
 #ifdef _WIN32
-    /* Windows can defer the delete of a parent until after _rmdir returns.
-   * A per-call sequence keeps later tests from colliding with that
-   * delete-pending name even when the PID is unchanged. */
+    /* Windows can defer the delete of a parent until after its removal
+     * returns.  A per-call sequence keeps later tests from colliding with
+     * that delete-pending name even when the PID is unchanged, and a name
+     * that already exists (left by an earlier run under the same PID) moves
+     * on to the next number, at most 100 times. */
     static unsigned long mkdtemp_seq;
-    char *base = (char *)malloc(MAX_PATH);
+    char *base = temp_base_utf8();
     if (base == NULL)
         return NULL;
-    const DWORD baselen = GetTempPathA((DWORD)MAX_PATH, base);
-    char *out = NULL;
-    if (baselen > 0 && baselen < (DWORD)MAX_PATH) {
+    char *made = NULL;
+    for (int attempt = 0; attempt < 100 && made == NULL; ++attempt) {
         const int n = snprintf(tmpl, tmpl_len, "%svmaf_mkdirp_%lu_%lu", base,
                                (unsigned long)GetCurrentProcessId(), ++mkdtemp_seq);
-        if (n > 0 && (size_t)n < tmpl_len && CreateDirectoryA(tmpl, NULL))
-            out = tmpl;
+        if (n <= 0 || (size_t)n >= tmpl_len)
+            break;
+        if (vmaf_mkdir_utf8(tmpl, 0700) == 0)
+            made = tmpl;
+        else if (errno != EEXIST)
+            break;
     }
     free(base);
-    return out;
+    return made;
 #else
     int n = snprintf(tmpl, tmpl_len, "/tmp/vmaf_mkdirp_XXXXXX");
     if (n <= 0 || (size_t)n >= tmpl_len)
@@ -97,60 +168,12 @@ static inline int mkdirp_is_separator(char c)
 #endif
 }
 
-/* Print one prefix with its lookup result; 0, or -1 when stderr refused it. */
-static inline int print_prefix_lookup(const char *prefix)
-{
-    VmafPathInfo info = {0};
-    errno = 0;
-    const int rc = vmaf_path_info_utf8(prefix, &info);
-    const int lookup_errno = errno;
-    int written = 0;
-    if (rc == 0) {
-        written = fprintf(stderr, "    \"%s\": %s\n", prefix,
-                          info.is_directory ? "directory" : "not a directory");
-    } else {
-        written =
-            fprintf(stderr, "    \"%s\": lookup failed with errno %d\n", prefix, lookup_errno);
-    }
-    return written < 0 ? -1 : 0;
-}
-
-/* Print the raw prefix of path at each platform separator with its lookup
- * result, so a failed mkdirp() names the component that is not a directory
- * or cannot be looked up.  The public mkdirp() surface does not return the
- * failing prefix.  The prefixes are raw text: mkdirp() normalizes the path
- * first and never looks up a prefix inside a Windows volume root (`\\?`,
- * `\\server`).  0, or -1 when stderr refused the report. */
-static inline int print_prefix_diagnostics(const char *path)
-{
-    if (path == NULL || path[0] == '\0')
-        return fprintf(stderr, "  prefix diagnostics: no path\n") < 0 ? -1 : 0;
-    char *copy = VMAF_STRDUP(path);
-    if (copy == NULL)
-        return fprintf(stderr, "  prefix diagnostics unavailable: strdup failed\n") < 0 ? -1 : 0;
-    int status = 0;
-    if (fprintf(stderr, "  raw prefixes at each separator (mkdirp() looks up those past "
-                        "the volume root):\n") < 0)
-        status = -1;
-    /* copy holds at least one character before its terminator. */
-    for (char *p = copy + 1; status == 0; ++p) {
-        if (!mkdirp_is_separator(*p) && *p != '\0')
-            continue;
-        const char saved = *p;
-        *p = '\0';
-        status = print_prefix_lookup(copy);
-        *p = saved;
-        if (saved == '\0')
-            break;
-    }
-    free(copy);
-    return status;
-}
-
 /* Report a mkdirp() call that did not give the expected result: print the
  * path, the return code and the errno with its text to stderr, then hand the
  * expectation back as the mu_assert message.  The message is the caller's
- * string literal, so the runner frees nothing. */
+ * string literal, so the runner frees nothing.  The public mkdirp() surface
+ * does not return the prefix that failed, so the report names the input
+ * path only. */
 static inline char *mkdirp_failure(const char *expect, const char *path, int rc, int err)
 {
     char *errbuf = (char *)malloc(MKDIRP_ERRTEXT_LEN);
@@ -162,82 +185,158 @@ static inline char *mkdirp_failure(const char *expect, const char *path, int rc,
         return "mkdirp failed and its path and errno could not be written to "
                "stderr";
     }
-    if (print_prefix_diagnostics(path) != 0) {
-        return "mkdirp failed and its prefix diagnostics could not be written to "
-               "stderr";
-    }
     return (char *)expect;
 }
 
 #ifdef _WIN32
-/* The errno for the Win32 error of a directory removal or lookup. */
-static inline int win32_dir_errno(DWORD err)
+/* Wait until a directory RemoveDirectoryW() accepted is gone: 0 once its
+ * lookup reports the name missing.  RemoveDirectoryW() only marks the
+ * directory for deletion, which happens when the last handle to it closes
+ * (a scanner or an indexer can hold one); until then opening the name fails
+ * with ERROR_ACCESS_DENIED (RemoveDirectoryW and DeleteFileW
+ * documentation).  That error is the expected sign of the pending delete,
+ * not proof of it, so polling goes on.  Any other lookup error ends the
+ * wait.  On failure errno is set and *sys_err holds the last Win32 error,
+ * ERROR_SUCCESS (errno EBUSY) when the name still looked up after the last
+ * poll. */
+static inline int wait_dir_gone(const wchar_t *path, DWORD *sys_err)
 {
-    switch (err) {
-    case ERROR_FILE_NOT_FOUND:
-    case ERROR_PATH_NOT_FOUND:
-        return ENOENT;
-    case ERROR_ACCESS_DENIED:
-    case ERROR_SHARING_VIOLATION:
-        return EACCES;
-    case ERROR_DIR_NOT_EMPTY:
-        return ENOTEMPTY;
-    default:
-        return EIO;
-    }
-}
-
-/* Wait until a directory RemoveDirectoryA() accepted is gone: 0 once its
- * lookup reports the name missing.  A lookup refused with
- * ERROR_ACCESS_DENIED is a delete still pending (a scanner can hold the
- * directory), so polling goes on; any other lookup error ends the wait with
- * its errno, and a name still there after the last poll gives EBUSY. */
-static inline int wait_dir_gone(const char *path)
-{
-    int err = EBUSY;
+    DWORD last = ERROR_SUCCESS;
     for (int poll = 0; poll < 100; ++poll) {
-        if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) {
-            err = EBUSY;
-        } else {
-            const DWORD lookup = GetLastError();
-            if (lookup == ERROR_FILE_NOT_FOUND || lookup == ERROR_PATH_NOT_FOUND)
+        if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
+            last = GetLastError();
+            if (last == ERROR_FILE_NOT_FOUND || last == ERROR_PATH_NOT_FOUND)
                 return 0;
-            if (lookup != ERROR_ACCESS_DENIED) {
-                errno = win32_dir_errno(lookup);
-                return -1;
-            }
-            err = EACCES;
+            if (last != ERROR_ACCESS_DENIED)
+                break;
+        } else {
+            last = ERROR_SUCCESS;
         }
         Sleep(10);
     }
-    errno = err;
+    *sys_err = last;
+    errno = last == ERROR_SUCCESS ? EBUSY : win32_path_errno(last);
     return -1;
+}
+
+/* RemoveDirectoryW() with retries: 1 once it accepted the removal, else 0
+ * with *err holding its last error.  A scanner or a child's pending delete
+ * can refuse the removal briefly, so access, sharing and not-empty refusals
+ * are retried. */
+static inline int remove_dir_attempts(const wchar_t *path, DWORD *err)
+{
+    for (int attempt = 0; attempt < 50; ++attempt) {
+        if (RemoveDirectoryW(path))
+            return 1;
+        *err = GetLastError();
+        if (*err != ERROR_DIR_NOT_EMPTY && *err != ERROR_ACCESS_DENIED &&
+            *err != ERROR_SHARING_VIOLATION)
+            return 0;
+        Sleep(10);
+    }
+    return 0;
 }
 #endif
 
-/* Remove an empty directory; 0 on success, -1 with errno set on failure.  A
- * missing directory fails with ENOENT, so a caller cannot take a directory
- * that was never created for one it removed. */
-static inline int remove_dir(const char *path)
+/* Remove an empty directory; 0 on success, -1 with errno set on failure and
+ * *sys_err holding the Win32 error behind it (0 on POSIX, and when the path
+ * could not be converted).  A missing directory fails with ENOENT, so a
+ * caller cannot take a directory that was never created for one it
+ * removed. */
+static inline int remove_dir_status(const char *path, unsigned long *sys_err)
 {
+    *sys_err = 0;
 #ifdef _WIN32
-    /* A scanner or a child's pending delete can refuse the removal briefly;
-   * retry those, keep the last error, and confirm the name is gone. */
+    wchar_t *wpath = case_wide_path(path);
+    if (wpath == NULL)
+        return -1;
     DWORD err = ERROR_SUCCESS;
-    for (int attempt = 0; attempt < 50; ++attempt) {
-        if (RemoveDirectoryA(path))
-            return wait_dir_gone(path);
-        err = GetLastError();
-        if (err != ERROR_DIR_NOT_EMPTY && err != ERROR_ACCESS_DENIED &&
-            err != ERROR_SHARING_VIOLATION)
-            break;
-        Sleep(10);
-    }
-    errno = win32_dir_errno(err);
-    return -1;
+    int rc = -1;
+    if (remove_dir_attempts(wpath, &err))
+        rc = wait_dir_gone(wpath, &err);
+    else
+        errno = win32_path_errno(err);
+    const int saved = errno;
+    free(wpath);
+    errno = saved;
+    if (rc != 0)
+        *sys_err = (unsigned long)err;
+    return rc;
 #else
     return rmdir(path);
 #endif
+}
+
+/* remove_dir_status() without the Win32 error. */
+static inline int remove_dir(const char *path)
+{
+    unsigned long sys_err = 0;
+    return remove_dir_status(path, &sys_err);
+}
+
+/* Remove a file (a symbolic link itself on POSIX); 0 on success, -1 with
+ * errno and *sys_err set as remove_dir_status() sets them. */
+static inline int remove_file_status(const char *path, unsigned long *sys_err)
+{
+    *sys_err = 0;
+#ifdef _WIN32
+    wchar_t *wpath = case_wide_path(path);
+    if (wpath == NULL)
+        return -1;
+    int rc = 0;
+    if (!DeleteFileW(wpath)) {
+        const DWORD err = GetLastError();
+        *sys_err = (unsigned long)err;
+        errno = win32_path_errno(err);
+        rc = -1;
+    }
+    const int saved = errno;
+    free(wpath);
+    errno = saved;
+    return rc;
+#else
+    return remove(path);
+#endif
+}
+
+/* Print a failed teardown step: what it did ("removing", ...), its path,
+ * the errno with its text and the Win32 error (0 on POSIX).  -1, or -2 when
+ * stderr refused the report. */
+static inline int teardown_failure(const char *what, const char *path, int err,
+                                   unsigned long sys_err)
+{
+    char *errbuf = (char *)malloc(MKDIRP_ERRTEXT_LEN);
+    const char *text = vmaf_strerror_portable(err, errbuf, errbuf != NULL ? MKDIRP_ERRTEXT_LEN : 0);
+    const int written =
+        fprintf(stderr, "  teardown: %s \"%s\" failed with errno %d (%s), Win32 error %lu\n", what,
+                path, err, text, sys_err);
+    free(errbuf);
+    return written < 0 ? -2 : -1;
+}
+
+/* Remove one directory (is_file 0) or file (is_file 1) of a teardown.  0
+ * when it is gone; a missing path counts as gone when may_be_missing (a
+ * call that failed may not have created it; the checks prove creation
+ * before teardown) and when path is NULL (never spelled, never created).
+ * Else the teardown_failure() result. */
+static inline int teardown_remove(const char *path, int is_file, int may_be_missing)
+{
+    if (path == NULL)
+        return 0;
+    unsigned long sys_err = 0;
+    const int rc = is_file ? remove_file_status(path, &sys_err) : remove_dir_status(path, &sys_err);
+    if (rc == 0)
+        return 0;
+    const int err = errno;
+    if (may_be_missing && err == ENOENT)
+        return 0;
+    return teardown_failure("removing", path, err, sys_err);
+}
+
+/* The status of a teardown so far: the first failure wins. */
+static inline int teardown_merge(int status, int next)
+{
+    return status != 0 ? status : next;
 }
 
 /* 1 when path names an existing directory, else 0. */
@@ -247,14 +346,6 @@ static inline int dir_exists(const char *path)
     return vmaf_path_info_utf8(path, &info) == 0 && info.is_directory;
 }
 
-/* Write "<dir><suffix>" into out; 0 when it fits in len bytes, -1 when it
- * was cut or could not be formatted. */
-static inline int join_path(char *out, size_t len, const char *dir, const char *suffix)
-{
-    const int n = snprintf(out, len, "%s%s", dir, suffix);
-    return n > 0 && (size_t)n < len ? 0 : -1;
-}
-
 /* "<dir><suffix>" in a new heap buffer; NULL on allocation failure or when
  * the path does not fit. */
 static inline char *case_path(const char *dir, const char *suffix)
@@ -262,7 +353,8 @@ static inline char *case_path(const char *dir, const char *suffix)
     char *out = (char *)malloc(CASE_PATH_LEN);
     if (out == NULL)
         return NULL;
-    if (join_path(out, CASE_PATH_LEN, dir, suffix) == 0)
+    const int n = snprintf(out, CASE_PATH_LEN, "%s%s", dir, suffix);
+    if (n > 0 && n < CASE_PATH_LEN)
         return out;
     free(out);
     return NULL;
@@ -290,7 +382,7 @@ static inline void free_entry_case(struct entry_case *c)
 /* Create the temporary directory of a case and the paths dir<entry_suffix>
  * and dir<below_suffix>.  0 on success; -1 on failure, after which the
  * directory is gone and every buffer is freed (-2 when the directory could
- * not be removed either). */
+ * not be removed either; the removal reports its error). */
 static inline int open_entry_case(struct entry_case *c, const char *entry_suffix,
                                   const char *below_suffix)
 {
@@ -307,7 +399,7 @@ static inline int open_entry_case(struct entry_case *c, const char *entry_suffix
     c->below = case_path(c->dir, below_suffix);
     if (c->entry != NULL && c->below != NULL)
         return 0;
-    const int removed = remove_dir(c->dir);
+    const int removed = teardown_remove(c->dir, 0, 0);
     free_entry_case(c);
     return removed == 0 ? -1 : -2;
 }
@@ -321,27 +413,52 @@ static inline int open_tree_case(struct entry_case *c)
 }
 
 /* Remove a tree case deepest-first, attempting every removal, then free its
- * buffers.  A failed call under test may have created neither directory
- * below the temporary one, so ENOENT counts as gone for those two; the
- * checks prove creation before teardown.  0 when the tree is gone, -1
- * otherwise. */
+ * buffers: below, then middle (a directory between below and entry, or
+ * NULL), then entry, then the temporary directory.  A failed call under
+ * test may have created none of the directories below the temporary one,
+ * so those may be missing.  0 when the tree is gone; else the first
+ * teardown_failure() result, after every failure was reported. */
+static inline int close_tree_case_with(struct entry_case *c, const char *middle)
+{
+    int status = teardown_remove(c->below, 0, 1);
+    status = teardown_merge(status, teardown_remove(middle, 0, 1));
+    status = teardown_merge(status, teardown_remove(c->entry, 0, 1));
+    status = teardown_merge(status, teardown_remove(c->dir, 0, 0));
+    free_entry_case(c);
+    return status;
+}
+
 static inline int close_tree_case(struct entry_case *c)
 {
-    const int below_gone = remove_dir(c->below) == 0 || errno == ENOENT;
-    const int entry_gone = remove_dir(c->entry) == 0 || errno == ENOENT;
-    const int dir_gone = remove_dir(c->dir) == 0;
-    free_entry_case(c);
-    return below_gone && entry_gone && dir_gone ? 0 : -1;
+    return close_tree_case_with(c, NULL);
 }
 
 /* The result of a closed case: msg, the first failed check, when there is
  * one, else cleanup_msg when teardown failed (closed != 0), else NULL.  The
- * checks report while the paths still exist. */
+ * checks report while the paths still exist, and every teardown failure is
+ * printed with its path and error. */
 static inline char *finish_case(int closed, char *msg, const char *cleanup_msg)
 {
     if (msg != NULL)
         return msg;
-    return closed == 0 ? NULL : (char *)cleanup_msg;
+    if (closed == 0)
+        return NULL;
+    if (closed == -2)
+        return "removing the case failed and the failure could not be written to stderr";
+    return (char *)cleanup_msg;
+}
+
+/* Run mkdirp(target) and check that it returned 0 and that created is a
+ * directory afterwards: NULL, or the failure message. */
+static inline char *check_mkdirp_creates(const char *target, const char *created,
+                                         const char *expect_msg)
+{
+    errno = 0;
+    const int rc = mkdirp(target, 0770);
+    const int err = errno;
+    if (rc != 0)
+        return mkdirp_failure(expect_msg, target, rc, err);
+    return dir_exists(created) ? NULL : "mkdirp must create the leaf directory";
 }
 
 /* Run mkdirp(target) on an open tree case and check that it returned 0 and
@@ -350,13 +467,69 @@ static inline char *finish_case(int closed, char *msg, const char *cleanup_msg)
 static inline char *check_tree_mkdirp(const struct entry_case *c, const char *target,
                                       const char *expect_msg)
 {
-    errno = 0;
-    const int rc = mkdirp(target, 0770);
-    const int err = errno;
-    if (rc != 0)
-        return mkdirp_failure(expect_msg, target, rc, err);
-    return dir_exists(c->below) ? NULL : "mkdirp must create the leaf directory";
+    return check_mkdirp_creates(target, c->below, expect_msg);
 }
+
+#ifdef _WIN32
+/* What a lookup of an existing local directory through the administrative
+ * share found: the directory, a share this host does not offer to this
+ * account, or an outcome only a broken fixture or a regression gives. */
+enum unc_probe {
+    UNC_PROBE_DIR,
+    UNC_PROBE_UNAVAILABLE,
+    UNC_PROBE_BROKEN,
+};
+
+/* Classify GetFileAttributesW() on the UNC spelling of an existing local
+ * directory: attrs is its result, err its GetLastError() value when attrs is
+ * INVALID_FILE_ATTRIBUTES.  Only errors that say the share, the host or the
+ * network path cannot be reached, that the name is not served as a disk
+ * share (ERROR_BAD_DEV_TYPE, which Wine returns for every UNC path), or that
+ * the host refuses this account the administrative share, count as
+ * unavailable.  A missing path, a non-directory or any other error below the
+ * share is a failure: the directory exists locally, so the share must show
+ * it. */
+static inline enum unc_probe classify_unc_probe(DWORD attrs, DWORD err)
+{
+    static const DWORD unavailable[] = {
+        ERROR_ACCESS_DENIED,      ERROR_REM_NOT_LIST,  ERROR_BAD_NETPATH,
+        ERROR_NETNAME_DELETED,    ERROR_BAD_DEV_TYPE,  ERROR_BAD_NET_NAME,
+        ERROR_NO_NET_OR_BAD_PATH, ERROR_NO_NETWORK,    ERROR_NETWORK_UNREACHABLE,
+        ERROR_HOST_UNREACHABLE,   ERROR_LOGON_FAILURE,
+    };
+    if (attrs != INVALID_FILE_ATTRIBUTES)
+        return (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 ? UNC_PROBE_DIR : UNC_PROBE_BROKEN;
+    for (size_t i = 0; i < sizeof(unavailable) / sizeof(unavailable[0]); ++i) {
+        if (unavailable[i] == err)
+            return UNC_PROBE_UNAVAILABLE;
+    }
+    return UNC_PROBE_BROKEN;
+}
+
+/* The UNC case's verdict on its probe of an existing local directory (attrs
+ * and err as classify_unc_probe() takes them): NULL with *skip 0 to run the
+ * checks; NULL with *skip 1 when the share is unavailable; else the failure
+ * message.  Every probe that does not find the directory prints its
+ * attributes and Win32 error to stderr first. */
+static inline char *unc_probe_verdict(DWORD attrs, DWORD err, const char *probe, int *skip)
+{
+    *skip = 0;
+    const enum unc_probe found = classify_unc_probe(attrs, err);
+    if (found == UNC_PROBE_DIR)
+        return NULL;
+    const int unavailable = found == UNC_PROBE_UNAVAILABLE;
+    const int written =
+        fprintf(stderr, "  UNC probe of \"%s\": attributes 0x%lx, Win32 error %lu: %s\n", probe,
+                (unsigned long)attrs, (unsigned long)err,
+                unavailable ? "share unavailable, skipping" : "not the existing directory");
+    if (written < 0)
+        return "the UNC probe result could not be written to stderr";
+    *skip = unavailable;
+    return unavailable ? NULL :
+                         "the UNC share must show the existing temporary directory as a "
+                         "directory";
+}
+#endif
 
 /* NOLINTEND(modernize-use-nullptr) */
 
