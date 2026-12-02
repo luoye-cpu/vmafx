@@ -14,10 +14,15 @@ invariant: Convert to model's conversion_target on host unless the submitted fra
 ## Device frames already at the target
 
 - A frame whose pixel format, bit depth, size and colour equal the model's
-  `conversion_target` is scored in place, including a device frame. The
-  engine never reads it on the host and never copies it there. A device frame
-  that needs a conversion is refused with `-ENOTSUP`; convert it before
-  submitting, or submit host frames.
+  `conversion_target` is scored in place. On the VMAFx frame API this includes
+  a CUDA or SYCL device frame submitted through `vmafx_submit()`: the engine
+  never reads it on the host and never copies it there. A device frame that
+  needs a conversion is refused with `-ENOTSUP`; convert it before submitting,
+  or submit host frames.
+- The legacy `vmaf_read_pictures_sycl()` zero-copy entry point carries no
+  per-frame colour and refuses every model with a `conversion_target`, even
+  when the imported format would match. Use the VMAFx frame API for an
+  in-place target-coloured device frame.
 - `vmafx_frame_pool_create()` keeps `VmafxFrameDesc.color` on every frame it
   allocates, CPU or device (CUDA/SYCL). An imported device frame carries no
   colour of its own and takes `vmafx_context_set_default_color()`.

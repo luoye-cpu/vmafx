@@ -24,6 +24,7 @@
 #include "conversion_target_model.h"
 #include "mu_table.h"
 #include "test.h"
+#include "vmafx/frame_import_hooks.h"
 #include "vmafx/internal.h"
 #include "vmafx/vmafx.h"
 #include "cuda/vmafx_cuda_internal.h"
@@ -112,6 +113,7 @@ static char *test_device_pool_keeps_desc_colour(void)
     VmafxDevice *const device = open_cuda_device();
     if (!device) {
         (void)fprintf(stderr, "[skip: no CUDA device] ");
+        mu_skipped = 1;
         return NULL;
     }
     const VmafxFrameDesc desc = colour_desc(&target);
@@ -134,6 +136,7 @@ static char *test_device_pool_target_submits_in_place(void)
     VmafxDevice *const device = open_cuda_device();
     if (!device) {
         (void)fprintf(stderr, "[skip: no CUDA device] ");
+        mu_skipped = 1;
         return NULL;
     }
     VmafxContext *const context = target_context(device);
@@ -147,9 +150,11 @@ static char *test_device_pool_target_submits_in_place(void)
                              vmafx_frame_pool_acquire(pool, &dist, NULL) == VMAFX_OK);
     mu_assert("fill", fill_device_frame(device, ref) == 0 && fill_device_frame(device, dist) == 0);
     VmafxError *error = NULL;
+    vmafx_test_reset_counters();
     const VmafxStatus status = vmafx_submit(context, ref, dist, 0, &error);
     vmafx_error_free(error);
     mu_assert("target frame scored in place", status == VMAFX_OK);
+    mu_assert("target frame took no host copy", vmafx_test_host_copies() == 0u);
     mu_assert("flush", vmafx_flush(context, NULL) == VMAFX_OK);
     mu_assert("destroy", vmafx_context_destroy(context, NULL) == VMAFX_OK);
     vmafx_frame_pool_destroy(pool);
@@ -162,6 +167,7 @@ static char *test_device_pool_needing_conversion_is_refused(void)
     VmafxDevice *const device = open_cuda_device();
     if (!device) {
         (void)fprintf(stderr, "[skip: no CUDA device] ");
+        mu_skipped = 1;
         return NULL;
     }
     VmafxContext *const context = target_context(device);
@@ -175,9 +181,11 @@ static char *test_device_pool_needing_conversion_is_refused(void)
                              vmafx_frame_pool_acquire(pool, &dist, NULL) == VMAFX_OK);
     mu_assert("fill", fill_device_frame(device, ref) == 0 && fill_device_frame(device, dist) == 0);
     VmafxError *error = NULL;
+    vmafx_test_reset_counters();
     const VmafxStatus status = vmafx_submit(context, ref, dist, 0, &error);
     vmafx_error_free(error);
     mu_assert("device conversion refused", status == VMAFX_E_NOTSUP);
+    mu_assert("refusal took no host copy", vmafx_test_host_copies() == 0u);
     mu_assert("destroy", vmafx_context_destroy(context, NULL) == VMAFX_OK);
     vmafx_frame_pool_destroy(pool);
     vmafx_device_unref(device);
