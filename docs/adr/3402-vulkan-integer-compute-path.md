@@ -53,7 +53,8 @@ Land a **draft Vulkan backend** with the following scope, behind
   plain HOST pictures the extractor uploads through host-visible memory,
   the same posture the HIP scaffold had before its runtime PR.
 - **Public surface**: the four `vmaf_vulkan_*` entry points of
-  `libvmaf_vulkan.h`, mirroring the HIP header minus the deprecation.
+  `libvmaf_vulkan.h`, mirroring the HIP header, including its
+  `VMAF_DEPRECATED` markers for the generic `vmafx_*` successors.
   Without `enable_vulkan`, every entry point returns `-ENOSYS` (engine
   stubs + compat stubs, the ADR-0519/ADR-1852 pattern).
 - **One CI shape**: the backend compiles on every host (headers +

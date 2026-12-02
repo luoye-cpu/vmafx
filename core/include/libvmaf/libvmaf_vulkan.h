@@ -60,6 +60,7 @@ extern "C" {
  *
  * @return 1 if Vulkan support was compiled in, 0 otherwise.
  */
+VMAF_DEPRECATED("use vmafx_device_count")
 VMAF_EXPORT int vmaf_vulkan_available(void);
 
 /**
@@ -97,6 +98,7 @@ typedef struct VmafVulkanConfiguration {
  *         queue), -EINVAL on bad arguments, or another negative errno
  *         when the Vulkan runtime fails.
  */
+VMAF_DEPRECATED("use vmafx_device_create")
 VMAF_EXPORT int vmaf_vulkan_state_init(VmafVulkanState **out, VmafVulkanConfiguration cfg);
 
 /**
@@ -117,6 +119,7 @@ VMAF_EXPORT int vmaf_vulkan_state_init(VmafVulkanState **out, VmafVulkanConfigur
  * @return 0 on success, -EINVAL when @p ctx or @p state is NULL,
  *         -ENOSYS when built without Vulkan.
  */
+VMAF_DEPRECATED("use vmafx_context_use_device")
 VMAF_EXPORT int vmaf_vulkan_import_state(VmafContext *ctx, VmafVulkanState *state);
 
 /**
@@ -129,6 +132,7 @@ VMAF_EXPORT int vmaf_vulkan_import_state(VmafContext *ctx, VmafVulkanState *stat
  * @param state  pointer to the state handle to release; set to NULL on
  *               return.
  */
+VMAF_DEPRECATED("use vmafx_device_unref")
 VMAF_EXPORT void vmaf_vulkan_state_free(VmafVulkanState **state);
 
 #ifdef __cplusplus
