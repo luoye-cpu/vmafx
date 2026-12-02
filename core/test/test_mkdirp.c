@@ -267,7 +267,9 @@ static char *test_mkdirp_incomplete_root(void)
 
 /* A probe result the UNC case can meet (test_mkdirp_unc.c) and the verdict
  * it must reach: skip only when the share cannot be reached or refuses the
- * account; fail on a missing path, a non-directory or any other error. */
+ * account; fail on a missing path, a non-directory or any other error.  The
+ * skip rows list every error classify_unc_probe() counts as unavailable, in
+ * the order of its list; a change to that list changes these rows. */
 struct unc_probe_case {
     DWORD attrs;
     DWORD err;
@@ -277,10 +279,17 @@ struct unc_probe_case {
 
 static const struct unc_probe_case unc_probe_cases[] = {
     {FILE_ATTRIBUTE_DIRECTORY, ERROR_SUCCESS, 0, 0},
-    {INVALID_FILE_ATTRIBUTES, ERROR_BAD_NETPATH, 1, 0},
-    {INVALID_FILE_ATTRIBUTES, ERROR_BAD_NET_NAME, 1, 0},
-    {INVALID_FILE_ATTRIBUTES, ERROR_BAD_DEV_TYPE, 1, 0},
     {INVALID_FILE_ATTRIBUTES, ERROR_ACCESS_DENIED, 1, 0},
+    {INVALID_FILE_ATTRIBUTES, ERROR_REM_NOT_LIST, 1, 0},
+    {INVALID_FILE_ATTRIBUTES, ERROR_BAD_NETPATH, 1, 0},
+    {INVALID_FILE_ATTRIBUTES, ERROR_NETNAME_DELETED, 1, 0},
+    {INVALID_FILE_ATTRIBUTES, ERROR_BAD_DEV_TYPE, 1, 0},
+    {INVALID_FILE_ATTRIBUTES, ERROR_BAD_NET_NAME, 1, 0},
+    {INVALID_FILE_ATTRIBUTES, ERROR_NO_NET_OR_BAD_PATH, 1, 0},
+    {INVALID_FILE_ATTRIBUTES, ERROR_NO_NETWORK, 1, 0},
+    {INVALID_FILE_ATTRIBUTES, ERROR_NETWORK_UNREACHABLE, 1, 0},
+    {INVALID_FILE_ATTRIBUTES, ERROR_HOST_UNREACHABLE, 1, 0},
+    {INVALID_FILE_ATTRIBUTES, ERROR_LOGON_FAILURE, 1, 0},
     {INVALID_FILE_ATTRIBUTES, ERROR_FILE_NOT_FOUND, 0, 1},
     {INVALID_FILE_ATTRIBUTES, ERROR_PATH_NOT_FOUND, 0, 1},
     {INVALID_FILE_ATTRIBUTES, ERROR_INVALID_NAME, 0, 1},
