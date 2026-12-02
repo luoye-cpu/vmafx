@@ -19,7 +19,11 @@
  * the middle of the path, at the leaf and before a trailing
  * separator, for a real mkdir failure (an over-long name, a missing
  * prefix below a read-only directory), and for the errno text helper
- * the failure messages use.
+ * the failure messages use.  On Windows it pins EINVAL for a path that
+ * starts with two separators but holds no complete volume root, and
+ * creates a tree through an extended-length path; test_mkdirp_unc.c
+ * covers the plain UNC spelling.  The fixtures live in
+ * vmafx_mkdirp_test_util.h.
  */
 
 #include <errno.h>
@@ -52,6 +56,7 @@
 #include "mu_table.h"
 #include "test.h"
 #include "test_fopen.h"
+<<<<<<< HEAD
 
 /* Portable mkdtemp replacement: MSYS2/MinGW64 in GitHub Actions does not
  * expose a usable /tmp from the MINGW64 shell.  On _WIN32 we query
@@ -124,6 +129,9 @@ static int join_path(char *out, size_t len, const char *dir, const char *suffix)
     const int n = snprintf(out, len, "%s%s", dir, suffix);
     return n > 0 && (size_t)n < len ? 0 : -1;
 }
+=======
+#include "vmafx_mkdirp_test_util.h"
+>>>>>>> 600795145 (fix(core): refuse incomplete Windows volume roots in mkdirp)
 
 /* Set the first n bytes of buf to ch: a bounded loop in place of memset(),
  * whose returned pointer every caller would discard. */
@@ -210,6 +218,7 @@ static char *test_mkdirp_idempotent_eexist(void)
 
     int rc = mkdirp(path, 0770);
     mu_assert("first mkdirp must succeed", rc == 0);
+    mu_assert("first mkdirp must create the leaf directory", dir_exists(path));
 
     /* Second call must also return success (EEXIST is treated as 0). */
     rc = mkdirp(path, 0770);
@@ -217,6 +226,23 @@ static char *test_mkdirp_idempotent_eexist(void)
 
     mu_assert("removing the leaf must succeed", remove_dir(path) == 0);
     mu_assert("removing the parent must succeed", remove_dir(parent) == 0);
+    return NULL;
+}
+
+/* Remove the double-slash case tree deepest-first: the leaf, its parent, the
+ * first nested directory, then the temporary parent.  Every removal is
+ * attempted; NULL, or the message of the first one that failed. */
+static char *remove_nested_tree(const char *leaf, const char *middle, const char *first,
+                                const char *parent)
+{
+    const int leaf_gone = remove_dir(leaf) == 0;
+    const int middle_gone = remove_dir(middle) == 0;
+    const int first_gone = remove_dir(first) == 0;
+    const int parent_gone = remove_dir(parent) == 0;
+    mu_assert("removing the nested path must succeed", leaf_gone);
+    mu_assert("removing the middle nested path must succeed", middle_gone);
+    mu_assert("removing the first nested path must succeed", first_gone);
+    mu_assert("removing the temporary parent must succeed", parent_gone);
     return NULL;
 }
 
@@ -249,6 +275,7 @@ static char *test_mkdirp_normalize_double_slash(void)
     mu_assert("the cleanup paths must fit their buffers",
               join_path(d2, sizeof(d2), parent, "/a/b") == 0 &&
                   join_path(d1, sizeof(d1), parent, "/a") == 0);
+<<<<<<< HEAD
     mu_assert("removing the nested path must succeed",
               remove_dir(clean) == 0 && remove_dir(d2) == 0 && remove_dir(d1) == 0 &&
                   remove_dir(parent) == 0);
@@ -311,6 +338,9 @@ static int open_entry_case(struct entry_case *c, const char *entry_suffix, const
     const int removed = remove_dir(c->dir);
     free_entry_case(c);
     return removed == 0 ? -1 : -2;
+=======
+    return remove_nested_tree(clean, d2, d1, parent);
+>>>>>>> 600795145 (fix(core): refuse incomplete Windows volume roots in mkdirp)
 }
 
 /* Remove the entry (if any) and the directory of an entry case, then free its
@@ -329,10 +359,7 @@ static int close_entry_case(struct entry_case *c)
  * NULL.  The checks report while the paths still exist. */
 static char *finish_entry_case(struct entry_case *c, char *msg, const char *cleanup_msg)
 {
-    const int closed = close_entry_case(c);
-    if (msg != NULL)
-        return msg;
-    return closed == 0 ? NULL : (char *)cleanup_msg;
+    return finish_case(close_entry_case(c), msg, cleanup_msg);
 }
 
 /* Run mkdirp(path) and expect it to fail with errno expect: NULL when it
@@ -347,6 +374,78 @@ static char *check_mkdirp_errno(const char *path, int expect, const char *expect
         return NULL;
     return mkdirp_failure(expect_msg, path, rc, err);
 }
+
+#ifdef _WIN32
+/* "\\?\<dir><suffix>" in a new heap buffer, or NULL. */
+static char *extended_path(const char *dir, const char *suffix)
+{
+    char *out = (char *)malloc(CASE_PATH_LEN);
+    if (out == NULL)
+        return NULL;
+    const int n = snprintf(out, CASE_PATH_LEN, "\\\\?\\%s%s", dir, suffix);
+    if (n > 0 && n < CASE_PATH_LEN)
+        return out;
+    free(out);
+    return NULL;
+}
+
+static char *test_mkdirp_extended_path(void)
+{
+    /* The prefix walk must skip the \\?\ namespace marker and the drive root;
+     * it must not call mkdir on \\? or \\?\C:.  A local extended-length path
+     * reaches a real volume without needing a network share.  The teardown
+     * removes the extended spelling of leaf\sub and leaf, which name the
+     * same directories as the local ones the check looks up. */
+    struct entry_case c = {NULL, NULL, NULL};
+    mu_assert("preparing the extended-length case must succeed", open_tree_case(&c) == 0);
+    char *target = extended_path(c.dir, MKDIRP_LEAF_SUB);
+    char *ext_entry = extended_path(c.dir, MKDIRP_LEAF);
+    char *msg = "spelling the extended-length paths must succeed";
+    if (target != NULL && ext_entry != NULL) {
+        msg = check_tree_mkdirp(&c, target, "mkdirp on an extended-length path must succeed");
+        free(c.below);
+        free(c.entry);
+        c.below = target;
+        c.entry = ext_entry;
+        target = NULL;
+        ext_entry = NULL;
+    }
+    free(target);
+    free(ext_entry);
+    return finish_case(close_tree_case(&c), msg, "removing the extended-length tree must succeed");
+}
+
+/* Paths that start with two separators but hold no complete volume root: an
+ * empty or missing server or share, a bare `\\?\` prefix, or an
+ * extended-length prefix without a drive or UNC root.  mkdirp() refuses each
+ * with EINVAL before it looks anything up, so it creates nothing.  Before
+ * the fix `\\` and `//` returned 0 and the server-only forms failed with
+ * ENOENT after a lookup. */
+static const char *const incomplete_roots[] = {
+    "\\\\",
+    "//",
+    "\\\\localhost",
+    "\\\\localhost\\",
+    "//localhost/",
+    "\\\\?",
+    "\\\\?\\",
+    "\\\\?\\C:",
+    "\\\\?\\name\\leaf",
+    "\\\\?\\UNC",
+    "\\\\?\\UNC\\localhost",
+    "\\\\?\\UNC\\localhost\\",
+};
+
+static char *test_mkdirp_incomplete_root(void)
+{
+    for (size_t i = 0; i < sizeof(incomplete_roots) / sizeof(incomplete_roots[0]); ++i) {
+        mu_assert_msg(check_mkdirp_errno(incomplete_roots[i], EINVAL,
+                                         "mkdirp on a path without a complete volume root "
+                                         "must fail with EINVAL"));
+    }
+    return NULL;
+}
+#endif
 
 /* Create the entry of a case at path: a symbolic link to target, or a
  * regular file when target is NULL.  0 on success, -1 on failure (always -1
@@ -564,7 +663,13 @@ static const MuTest common_tests[] = {
     MU_TEST(test_strerror_portable_text_and_cut),
 };
 
-#ifndef _WIN32
+#ifdef _WIN32
+/* The volume-root cases need the Windows path syntax. */
+static const MuTest windows_tests[] = {
+    MU_TEST(test_mkdirp_extended_path),
+    MU_TEST(test_mkdirp_incomplete_root),
+};
+#else
 /* The link cases need POSIX symlink(); the long-name case needs NAME_MAX;
  * the read-only case needs POSIX directory permissions. */
 static const MuTest posix_tests[] = {
@@ -583,10 +688,10 @@ char *run_tests(void)
     char *msg = mu_run_table(common_tests, MU_TABLE_LEN(common_tests));
     if (msg)
         return msg;
-#ifndef _WIN32
-    return mu_run_table(posix_tests, MU_TABLE_LEN(posix_tests));
+#ifdef _WIN32
+    return mu_run_table(windows_tests, MU_TABLE_LEN(windows_tests));
 #else
-    return NULL;
+    return mu_run_table(posix_tests, MU_TABLE_LEN(posix_tests));
 #endif
 }
 

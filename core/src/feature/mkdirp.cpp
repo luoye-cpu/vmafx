@@ -66,45 +66,86 @@ constexpr char kPathSep = '\\';
     return separator == std::string_view::npos ? path.size() : separator;
 }
 
-/* One past the volume root, the shortest prefix mkdirp() may look up.  The
- * root is `C:\\`, `\\\\server\\share`, `\\\\?\\C:\\` or
+/* Returned by volume_root_end() for a path that starts with two separators
+ * but holds no complete volume root. */
+constexpr std::size_t kInvalidRoot = std::string_view::npos;
+
+/* `C:\\` at pos. */
+[[nodiscard]] constexpr bool starts_drive_root(std::string_view path, std::size_t pos) noexcept
+{
+    return path.size() >= pos + 3 && is_drive_letter(path[pos]) && path[pos + 1] == ':' &&
+           is_path_separator(path[pos + 2]);
+}
+
+/* `\\\\?\\`, the extended-length prefix; the caller checked the separator pair. */
+[[nodiscard]] constexpr bool starts_extended_prefix(std::string_view path) noexcept
+{
+    return path.size() >= 4 && path[2] == '?' && is_path_separator(path[3]);
+}
+
+/* `\\\\?\\UNC\\` in any case; the caller checked `\\\\?\\`. */
+[[nodiscard]] constexpr bool starts_extended_unc(std::string_view path) noexcept
+{
+    return path.size() >= 8 && (path[4] == 'U' || path[4] == 'u') &&
+           (path[5] == 'N' || path[5] == 'n') && (path[6] == 'C' || path[6] == 'c') &&
+           is_path_separator(path[7]);
+}
+
+/* One past the share of a UNC root whose server name starts at `server`, or
+ * kInvalidRoot when the server or the share name is empty or missing. */
+[[nodiscard]] constexpr std::size_t unc_share_end(std::string_view path,
+                                                  std::size_t server) noexcept
+{
+    const std::size_t server_end = component_end(path, server);
+    if (server_end == server || server_end == path.size())
+        return kInvalidRoot;
+    const std::size_t share_end = component_end(path, server_end + 1);
+    return share_end == server_end + 1 ? kInvalidRoot : share_end;
+}
+
+/* One past the volume root of a normalized path, the shortest prefix mkdirp()
+ * may look up.  The root is `C:\\`, `\\\\server\\share`, `\\\\?\\C:\\` or
  * `\\\\?\\UNC\\server\\share`; the trailing separator after a UNC share is not
- * part of the root.  Returns 0 for a relative path, or for an incomplete UNC
- * path that has no share component. */
+ * part of the root.  Returns 0 for a path without a volume root (relative,
+ * drive-relative or rooted at the current drive), and kInvalidRoot for a path
+ * that starts with two separators but holds no complete root: an empty or
+ * missing server or share (`\\\\`, `\\\\server`, `\\\\server\\`,
+ * `\\\\?\\UNC\\server\\`), an incomplete extended prefix (`\\\\?`, `\\\\?\\`,
+ * `\\\\?\\C:`) or an extended path that is neither a drive nor a UNC path
+ * (`\\\\?\\Volume{...}\\`). */
 [[nodiscard]] constexpr std::size_t volume_root_end(std::string_view path) noexcept
 {
-    if (path.size() >= 2 && is_path_separator(path[0]) && is_path_separator(path[1])) {
-        if (path.size() >= 4 && path[2] == '?' && is_path_separator(path[3])) {
-            const bool unc = path.size() >= 8 && (path[4] == 'U' || path[4] == 'u') &&
-                             (path[5] == 'N' || path[5] == 'n') &&
-                             (path[6] == 'C' || path[6] == 'c') && is_path_separator(path[7]);
-            if (unc) {
-                const std::size_t server = component_end(path, 8);
-                if (server == path.size())
-                    return 0;
-                return component_end(path, server + 1);
-            }
-            if (path.size() >= 7 && is_drive_letter(path[4]) && path[5] == ':' &&
-                is_path_separator(path[6]))
-                return 7;
-            return 0;
-        }
-        const std::size_t server = component_end(path, 2);
-        if (server == path.size())
-            return 0;
-        return component_end(path, server + 1);
-    }
-    if (path.size() >= 3 && is_drive_letter(path[0]) && path[1] == ':' && is_path_separator(path[2]))
-        return 3;
-    return 0;
+    if (!starts_unc_prefix(path, 0))
+        return starts_drive_root(path, 0) ? 3 : 0;
+    if (!starts_extended_prefix(path))
+        return unc_share_end(path, 2);
+    if (starts_extended_unc(path))
+        return unc_share_end(path, 8);
+    return starts_drive_root(path, 4) ? 7 : kInvalidRoot;
 }
 
 static_assert(starts_unc_prefix("\\\\server\\share", 0));
 static_assert(volume_root_end("C:\\foo") == 3);
+static_assert(volume_root_end("C:\\") == 3);
+static_assert(volume_root_end("\\\\server\\share") == 14);
 static_assert(volume_root_end("\\\\server\\share\\leaf") == 14);
 static_assert(volume_root_end("\\\\?\\C:\\foo") == 7);
 static_assert(volume_root_end("\\\\?\\UNC\\server\\share\\leaf") == 20);
+static_assert(volume_root_end("\\\\?\\unc\\server\\share") == 20);
 static_assert(volume_root_end("relative\\path") == 0);
+static_assert(volume_root_end("\\rooted\\path") == 0);
+static_assert(volume_root_end("C:relative") == 0);
+static_assert(volume_root_end("\\\\") == kInvalidRoot);
+static_assert(volume_root_end("\\\\server") == kInvalidRoot);
+static_assert(volume_root_end("\\\\server\\") == kInvalidRoot);
+static_assert(volume_root_end("\\\\?") == kInvalidRoot);
+static_assert(volume_root_end("\\\\?\\") == kInvalidRoot);
+static_assert(volume_root_end("\\\\?\\C:") == kInvalidRoot);
+static_assert(volume_root_end("\\\\?\\name\\leaf") == kInvalidRoot);
+static_assert(volume_root_end("\\\\?\\UNC") == kInvalidRoot);
+static_assert(volume_root_end("\\\\?\\UNC\\") == kInvalidRoot);
+static_assert(volume_root_end("\\\\?\\UNC\\server") == kInvalidRoot);
+static_assert(volume_root_end("\\\\?\\UNC\\server\\") == kInvalidRoot);
 #else
 constexpr char kPathSep = '/';
 
@@ -225,6 +266,33 @@ static_assert(mkdirp_error(EACCES, ENOENT, true) == EACCES);
     return path.substr(0, end);
 }
 
+#ifdef _WIN32
+/* Check the volume root of a normalized path before the walk.  A volume root
+ * is not a directory mkdirp() may create: `\\\\server` is a server name, not
+ * a path, and `\\\\?\\` is a namespace prefix.  Returns -1 with errno set
+ * when the path holds an incomplete root (EINVAL, before any lookup) or its
+ * root is not a directory (the lookup errno, or ENOTDIR); 1 when the path is
+ * only its root, which leaves nothing to create; else 0.  root_end receives
+ * one past the root, 0 for a path without one. */
+[[nodiscard]] static int check_volume_root(const std::string &path, std::size_t leaf,
+                                           std::size_t &root_end)
+{
+    root_end = volume_root_end(path);
+    if (root_end == kInvalidRoot) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (root_end == 0)
+        return 0;
+    const int root_err = prefix_lookup_error(path.substr(0, root_end));
+    if (root_err != 0) {
+        errno = root_err;
+        return -1;
+    }
+    return leaf <= root_end ? 1 : 0;
+}
+#endif
+
 } // namespace
 
 extern "C" int mkdirp(const char *path, mode_t mode)
@@ -243,26 +311,16 @@ extern "C" int mkdirp(const char *path, mode_t mode)
      * upper bound (adversarial review 2026-05-28 finding #11). */
     const std::size_t leaf = leaf_end(pathname);
 #ifdef _WIN32
-    /* A volume root is not a directory mkdirp() may create: `\\server` is a
-     * server name, not a path, and `\\?\` is a namespace prefix.  Check the
-     * root once and start the walk after it. */
-    const std::size_t root_end = volume_root_end(pathname);
-    if (root_end > 0) {
-        const int root_err = prefix_lookup_error(pathname.substr(0, root_end));
-        if (root_err != 0) {
-            errno = root_err;
-            return -1;
-        }
-    }
-    const std::size_t start =
-        root_end > 0 && root_end < pathname.size() && pathname[root_end] == kPathSep
-            ? root_end + 1
-            : (root_end > 0 ? root_end : 1);
+    std::size_t root_end = 0;
+    const int root_status = check_volume_root(pathname, leaf, root_end);
+    if (root_status != 0)
+        return root_status < 0 ? -1 : 0;
 #else
     constexpr std::size_t root_end = 0;
-    constexpr std::size_t start = 1;
 #endif
-    for (std::size_t pos = start; pos <= pathname.size(); ++pos) {
+    /* The walk starts one past the root: position root_end holds the
+     * separator after a UNC share, or the first character after `C:\`. */
+    for (std::size_t pos = root_end + 1; pos <= pathname.size(); ++pos) {
         if (pos < pathname.size() && pathname[pos] != kPathSep)
             continue;
         /* Create the prefix [0, pos).  An existing directory is already the
