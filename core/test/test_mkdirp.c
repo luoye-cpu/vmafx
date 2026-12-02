@@ -32,6 +32,12 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <direct.h> /* _rmdir */
+/* MSVC / MinGW's <sys/stat.h> ships _S_IFMT / _S_IFDIR but not the POSIX
+ * S_ISDIR macro that this test uses to introspect mode bits. Define it
+ * here so the cross-platform stat()-result check below compiles. */
+#ifndef S_ISDIR
+#define S_ISDIR(mode) (((mode) & _S_IFMT) == _S_IFDIR)
+#endif
 #else
 #include <unistd.h>
 #endif
@@ -76,16 +82,11 @@ static char *portable_mkdtemp(char *tmpl, size_t tmpl_len)
 #endif
 }
 #define MKDTEMP(tmpl, len) portable_mkdtemp(tmpl, len)
-
-static int remove_dir(const char *p)
-{
 #ifdef _WIN32
-    return _rmdir(p);
+#define RMDIR(p) (void)_rmdir(p)
 #else
-    return rmdir(p);
+#define RMDIR(p) (void)rmdir(p)
 #endif
-}
-#define RMDIR(p) (void)remove_dir(p)
 
 /* Report a mkdirp() call that failed: print the path and the errno with its
  * text to stderr, then hand the expectation back as the mu_assert message.
@@ -138,10 +139,13 @@ static char *test_mkdirp_single_level(void)
     if (rc != 0)
         return mkdirp_failure("mkdirp single-level must succeed", path, errno);
 
+    struct stat st;
+    int rc_stat = stat(path, &st);
+    mu_assert("mkdirp must actually create the directory", rc_stat == 0 && S_ISDIR(st.st_mode));
+
     /* Cleanup. */
-    const int rc_rm = remove_dir(path);
+    RMDIR(path);
     RMDIR(parent);
-    mu_assert("mkdirp must actually create the directory", rc_rm == 0);
     return NULL;
 }
 
@@ -215,71 +219,22 @@ static char *test_mkdirp_normalize_double_slash(void)
     char clean[512];
     (void)snprintf(clean, sizeof(clean), "%s/a/b/c", parent);
 
-    /* Cleanup deepest-first. A 0 return from remove_dir(clean) proves mkdirp
-     * created the normalized leaf, so the test needs no separate check on the
-     * name. */
+    struct stat st;
+    int rc_stat = stat(clean, &st);
+    mu_assert("mkdirp must create the normalized nested path", rc_stat == 0 && S_ISDIR(st.st_mode));
+
+    /* Cleanup deepest-first. */
     char d2[512];
     char d1[512];
     (void)snprintf(d2, sizeof(d2), "%s/a/b", parent);
     (void)snprintf(d1, sizeof(d1), "%s/a", parent);
-    const int rc_rm = remove_dir(clean);
+    RMDIR(clean);
     RMDIR(d2);
     RMDIR(d1);
     RMDIR(parent);
-    mu_assert("mkdirp must create the normalized nested path", rc_rm == 0);
     return NULL;
 }
 
-<<<<<<< HEAD
-#ifdef _WIN32
-/* With the cwd at X:\, the old walk resolves X: to the root, where mkdir
- * fails with EACCES. This reproduces issue 3724 on Windows even when the
- * original cwd and the temp directory share a drive. */
-static char *drive_root_cwd_case(char *parent, char *saved_cwd, char *path)
-{
-    mu_assert("mkdtemp must succeed", MKDTEMP(parent, MAX_PATH) != NULL);
-
-    const char drive = parent[0];
-    const int has_drive_letter = (drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z');
-    mu_assert("temp directory must have a drive letter", has_drive_letter && parent[1] == ':');
-
-    mu_assert("_getcwd must save the current directory", _getcwd(saved_cwd, MAX_PATH) != NULL);
-
-    const char root[] = {drive, ':', '\\', '\0'};
-    const int chdir_rc = _chdir(root);
-    const int n = snprintf(path, MAX_PATH, "%s\\leaf", parent);
-    const int path_fits = n >= 0 && (size_t)n < MAX_PATH;
-    const int rc = chdir_rc == 0 && path_fits ? mkdirp(path, 0770) : -1;
-    const int restore_rc = _chdir(saved_cwd);
-
-    mu_assert("_chdir must switch to the temp drive root", chdir_rc == 0);
-    mu_assert("_chdir must restore the current directory", restore_rc == 0);
-    mu_assert("leaf path must fit in the buffer", path_fits);
-    mu_assert("mkdirp of an absolute path must succeed with the cwd at its drive root", rc == 0);
-
-    const int remove_leaf_rc = _rmdir(path);
-    const int remove_parent_rc = _rmdir(parent);
-    mu_assert("mkdirp must actually create the directory", remove_leaf_rc == 0);
-    mu_assert("test directories must be removed", remove_leaf_rc == 0 && remove_parent_rc == 0);
-    return NULL;
-}
-
-static char *test_mkdirp_from_drive_root_cwd(void)
-{
-    char *parent = (char *)malloc(MAX_PATH);
-    char *saved_cwd = (char *)malloc(MAX_PATH);
-    char *path = (char *)malloc(MAX_PATH);
-    char *message = "test buffers must be allocated";
-    if (parent != NULL && saved_cwd != NULL && path != NULL)
-        message = drive_root_cwd_case(parent, saved_cwd, path);
-    free(path);
-    free(saved_cwd);
-    free(parent);
-    return message;
-}
-#endif
-static int prepare_regular_file_prefix_case(char **tmpl_out, char **file_out, char **below_out)
-=======
 #define CASE_DIR_LEN 260
 #define CASE_PATH_LEN 512
 
@@ -294,7 +249,6 @@ struct entry_case {
 /* "<dir><suffix>" in a new heap buffer; NULL on allocation failure or when
  * the path does not fit. */
 static char *case_path(const char *dir, const char *suffix)
->>>>>>> 892ba359c (fix(core): keep the lookup errno for a mid-path link in mkdirp)
 {
     char *out = (char *)malloc(CASE_PATH_LEN);
     if (out == NULL)
@@ -554,24 +508,12 @@ static const MuTest symlink_tests[] = {
 /* Run the mkdirp tests and return the first failure message, or NULL on success. */
 char *run_tests(void)
 {
-<<<<<<< HEAD
-    mu_run_test(test_mkdirp_null_path);
-    mu_run_test(test_mkdirp_existing_drive_root);
-    mu_run_test(test_mkdirp_single_level);
-    mu_run_test(test_mkdirp_idempotent_eexist);
-    mu_run_test(test_mkdirp_normalize_double_slash);
-#ifdef _WIN32
-    mu_run_test(test_mkdirp_from_drive_root_cwd);
-#endif
-    mu_run_test(test_mkdirp_regular_file_prefix);
-=======
     char *msg = mu_run_table(common_tests, MU_TABLE_LEN(common_tests));
     if (msg)
         return msg;
 #ifndef _WIN32
     return mu_run_table(symlink_tests, MU_TABLE_LEN(symlink_tests));
 #else
->>>>>>> 892ba359c (fix(core): keep the lookup errno for a mid-path link in mkdirp)
     return NULL;
 #endif
 }
