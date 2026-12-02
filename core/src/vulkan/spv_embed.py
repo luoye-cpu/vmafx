@@ -16,6 +16,9 @@ Usage: spv_embed.py <input.spv> <output.c> <array_name>
 
 import struct
 import sys
+from pathlib import Path
+
+ARGC = 4
 
 TOP = """\
 /* Copyright 2026 luoye-cpu
@@ -35,21 +38,21 @@ const uint32_t {name}[] = {{
 
 
 def main(argv):
-    if len(argv) != 4:
+    if len(argv) != ARGC:
         print(__doc__, file=sys.stderr)
         return 2
     src, dst, name = argv[1], argv[2], argv[3]
-    with open(src, "rb") as f:
+    with Path(src).open("rb") as f:
         blob = f.read()
     if len(blob) % 4 != 0 or not blob:
         print(f"spv_embed: {src} is not a non-empty whole number of SPIR-V words", file=sys.stderr)
         return 1
     words = struct.unpack(f"<{len(blob) // 4}I", blob)
 
-    with open(dst, "w", newline="\n") as f:
+    with Path(dst).open("w", newline="\n") as f:
         f.write(TOP.format(src=src.replace("\\\\", "/").replace("\\", "/"), name=name))
         for i in range(0, len(words), 8):
-            chunk = words[i:i + 8]
+            chunk = words[i : i + 8]
             f.write("    " + ", ".join(f"0x{w:08x}u" for w in chunk) + ",\n")
         f.write("};\n")
         f.write(f"const size_t {name}_size = sizeof({name});\n")
