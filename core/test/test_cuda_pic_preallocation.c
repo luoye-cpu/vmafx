@@ -271,6 +271,28 @@ static char *test_cuda_cli_preallocate_pinned_pool(void)
 }
 
 #ifdef HAVE_ZIMG
+/* The HDR model needs its conversion target and colourimetry before the
+ * 10-bit frames are uploaded into the 16-bit pool. */
+static char *load_hdr_vmaf_model(VmafContext *vmaf, VmafModel **model)
+{
+    VmafModelConfig model_cfg = {0};
+    int err = vmaf_model_load_from_path(
+        model, &model_cfg, JSON_MODEL_PATH "hdr_vmaf_v1.1.8/hdr_vmaf_v1.1.8_3d0h.json");
+    mu_assert("problem during HDR model load", !err && *model);
+    err = vmaf_use_features_from_model(vmaf, *model);
+    mu_assert("problem during vmaf_use_features_from_model", !err);
+
+    const VmafColor pq = {
+        .range = VMAF_COLOR_RANGE_LIMITED,
+        .primaries = VMAF_COLOR_PRIMARIES_BT2020,
+        .trc = VMAF_COLOR_TRC_SMPTE2084,
+        .matrix = VMAF_COLOR_MATRIX_BT2020_NCL,
+    };
+    err = vmaf_set_input_colorimetry(vmaf, &pq, &pq);
+    mu_assert("problem during vmaf_set_input_colorimetry", !err);
+    return NULL;
+}
+
 /* A conversion_target model converts a 10-bit host input to a 16-bit target.
  * The CUDA pool may describe that target, and the converted pictures must
  * still match it: validate_pic_params() must not compare them with the
@@ -298,22 +320,8 @@ static char *test_cuda_pool_may_match_conversion_target(void)
     int err = vmaf_cuda_preallocate_pictures(vmaf, pic_cfg);
     mu_assert("problem during vmaf_cuda_preallocate_pictures", !err);
 
-    VmafModelConfig model_cfg = {0};
     VmafModel *model = NULL;
-    err = vmaf_model_load_from_path(&model, &model_cfg,
-                                    JSON_MODEL_PATH "hdr_vmaf_v1.1.8/hdr_vmaf_v1.1.8_3d0h.json");
-    mu_assert("problem during HDR model load", !err && model);
-    err = vmaf_use_features_from_model(vmaf, model);
-    mu_assert("problem during vmaf_use_features_from_model", !err);
-
-    const VmafColor pq = {
-        .range = VMAF_COLOR_RANGE_LIMITED,
-        .primaries = VMAF_COLOR_PRIMARIES_BT2020,
-        .trc = VMAF_COLOR_TRC_SMPTE2084,
-        .matrix = VMAF_COLOR_MATRIX_BT2020_NCL,
-    };
-    err = vmaf_set_input_colorimetry(vmaf, &pq, &pq);
-    mu_assert("problem during vmaf_set_input_colorimetry", !err);
+    mu_assert_msg(load_hdr_vmaf_model(vmaf, &model));
 
     for (unsigned i = 0; i < 2; i++) {
         VmafPicture ref;
