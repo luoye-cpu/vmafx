@@ -58,6 +58,8 @@ MINT_PERMISSION_FINDING = "the mint step must grant the token contents: write"
 SEALED_FINDING = "the regeneration job must not reference secrets"
 NEEDS_FINDING = "the publish job must need the regeneration job"
 ALLOW_LIST_FINDING = "the restore step must take its allow-list from the manifest outputs"
+TOOLING_FINDING = "tooling install must run unconditionally in bash and propagate failures"
+STEP_KEYS = frozenset({"name", "env", "shell", "run"})
 
 
 def load(path: Path) -> dict[str, Any]:
@@ -248,7 +250,7 @@ def unconditional_refresh_command(
     step: dict[str, Any], line: int, command: str, install: str
 ) -> bool:
     """Only the reviewed setup commands may precede the required invocation."""
-    if "if" in step or "continue-on-error" in step:
+    if not set(step) <= STEP_KEYS:
         return False
     lines = step["run"].splitlines()
     prefix = lines[:line]
@@ -263,6 +265,30 @@ def unconditional_refresh_command(
         if [text.strip() for text in lines[line : line + len(block)]] != block:
             return False
     return commands == [*setup, command]
+
+
+def tooling_findings(
+    steps: list[dict[str, Any]],
+    positions: dict[str, tuple[int, int, int]],
+    installs: tuple[str, ...],
+) -> list[str]:
+    """Both tooling installs share one unconditional bash step that stops on failure."""
+    index = positions[installs[0]][1]
+    if positions[installs[1]][1] != index:
+        return [ORDER_FINDING]
+    step = steps[index]
+    commands = [
+        command
+        for _, command in lock_checker.logical_lines(step.get("run", ""))
+        if command and not command.startswith("#")
+    ]
+    if (
+        not set(step) <= STEP_KEYS
+        or step.get("shell") != "bash"
+        or commands != ["set -euo pipefail", *installs]
+    ):
+        return [TOOLING_FINDING]
+    return []
 
 
 def guard_order_findings(workflow: dict[str, Any]) -> list[str]:
@@ -304,6 +330,10 @@ def guard_order_findings(workflow: dict[str, Any]) -> list[str]:
         or positions[bootstrap][:2] != positions[install][:2]
     ):
         return [ORDER_FINDING]
+    regenerate_steps = steps_of(workflow, REGENERATE_JOB)
+    tooling_installs = job_markers[0][1][1:3]
+    if found := tooling_findings(regenerate_steps, positions, tooling_installs):
+        return found
     for marker in (bootstrap, write):
         _, index, line = positions[marker]
         step = steps_of(workflow, REGENERATE_JOB)[index]
@@ -536,7 +566,11 @@ class PythonLockRefreshWorkflowTest(unittest.TestCase):
 
     def test_planted_optional_refresh_steps_are_reported(self) -> None:
         for command in ("bootstrap-uv", "check_python_dependency_locks.py write"):
-            for key, value in (("if", False), ("continue-on-error", True)):
+            for key, value in (
+                ("if", False),
+                ("continue-on-error", True),
+                ("background", True),
+            ):
                 with self.subTest(command=command, key=key):
                     wf = self.planted()
                     step = next(
@@ -574,6 +608,49 @@ class PythonLockRefreshWorkflowTest(unittest.TestCase):
         steps.remove(tooling)
         bootstrap = next(i for i, s in enumerate(steps) if "bootstrap-uv" in s.get("run", ""))
         steps.insert(bootstrap + 1, tooling)
+        wf["jobs"][REGENERATE_JOB]["steps"] = steps
+        self.assertIn(ORDER_FINDING, shape_findings(wf, self.inputs))
+
+    def test_planted_unsafe_tooling_step_is_reported(self) -> None:
+        """Negative: a skipped, tolerated, backgrounded, non-bash or non-stopping tooling step."""
+        name = "Install the pinned uv from the tooling lock"
+        plants = (
+            ("if", False),
+            ("continue-on-error", True),
+            ("background", True),
+            ("shell", "python"),
+        )
+        for key, value in plants:
+            with self.subTest(key=key):
+                wf = self.planted()
+                step = next(s for s in steps_of(wf, REGENERATE_JOB) if s.get("name") == name)
+                step[key] = value
+                self.assertIn(TOOLING_FINDING, shape_findings(wf, self.inputs))
+        runs = {
+            "no set -e": ("set -euo pipefail\n", ""),
+            "set +e": ("set -euo pipefail\n", "set -euo pipefail\nset +e\n"),
+        }
+        for label, (old, new) in runs.items():
+            with self.subTest(run=label):
+                wf = self.planted()
+                step = next(s for s in steps_of(wf, REGENERATE_JOB) if s.get("name") == name)
+                step["run"] = step["run"].replace(old, new)
+                self.assertIn(TOOLING_FINDING, shape_findings(wf, self.inputs))
+        wf = self.planted()
+        step = next(s for s in steps_of(wf, REGENERATE_JOB) if s.get("name") == name)
+        step.pop("shell")
+        self.assertIn(TOOLING_FINDING, shape_findings(wf, self.inputs))
+
+    def test_planted_split_tooling_installs_are_reported(self) -> None:
+        """Boundary: the tooling-tests install in its own step leaves the shared step."""
+        wf = self.planted()
+        step, install = self.detach_tooling_tests_install(wf)
+        steps = steps_of(wf, REGENERATE_JOB)
+        index = steps.index(step)
+        steps.insert(
+            index + 1,
+            {"name": "split", "shell": "bash", "run": "set -euo pipefail\n" + install},
+        )
         wf["jobs"][REGENERATE_JOB]["steps"] = steps
         self.assertIn(ORDER_FINDING, shape_findings(wf, self.inputs))
 

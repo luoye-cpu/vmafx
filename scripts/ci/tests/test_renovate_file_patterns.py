@@ -11,7 +11,6 @@ the local/CI guard. See docs/research/renovate-file-pattern-delimiters.md.
 
 from __future__ import annotations
 
-import fnmatch
 import json
 import os
 import re
@@ -289,13 +288,15 @@ def _compile_renovate_glob(body: str) -> re.Pattern[str] | None:
     - requirements/** matches requirements/locks/tooling-tests.in; a/** matches
       a/ and a/.b (dot: true) but not a; uv/** does not match uv;
     - a** matches ab and not a/b (non-segment ** -> not modeled, None);
-    - UV matches uv (nocase: true)."""
+    - UV matches uv (nocase: true);
+    - * alone matches any value, / included (string-match.ts:22 returns true
+      for the pattern * before minimatch); embedded * stays inside a segment."""
     if not body or len(body) > MAX_PATTERN_LENGTH:
         return None
     for char in body[:MAX_PATTERN_LENGTH]:
         if char not in _GLOB_ALLOWED_CHARS:
             return None
-    if body == "**":
+    if body in {"*", "**"}:
         translated = ".*"
     elif body.endswith("/**") and "**" not in body[:-3]:
         translated = f"{_translate_single_star_glob(body[:-3])}/.*"
@@ -374,6 +375,8 @@ _DIRECT_GLOB_CASES: tuple[tuple[str, list[str], bool | None], ...] = (
     ("github.com/example-org/tool/x/y", ["github.com/example-org/tool/**"], True),
     ("uv", [], False),
     ("a/b", ["**"], True),
+    ("a/b", ["*"], True),
+    ("u/v", ["u*"], False),
     ("uv", ["!uv", "{uv,numpy}"], None),
     ("uv", ["u" * (MAX_PATTERN_LENGTH + 1)], None),
 )
@@ -805,17 +808,51 @@ def _manager_enabled_by_list(config: dict[str, Any], manager: str) -> bool:
     return not enabled_managers or manager in enabled_managers
 
 
-def _is_ignored_by_renovate(path: str, ignore_paths: list[str]) -> bool:
-    """Mirror Renovate ignorePaths matching (Renovate main 208cd854196d,
-    lib/workers/repository/extract/file-match.ts:32-35): substring or glob."""
+def _ignore_path_regex(pattern: str) -> re.Pattern[str] | None:
+    """Over-approximate minimatch(pattern, {dot: true}) for one ignorePaths entry
+    (Renovate lib/workers/repository/extract/file-match.ts:32-35):
+    * and ? may also cross /, and **/ may also match no directory, so a modeled
+    entry never matches fewer paths than Renovate. Braces, classes, extglobs,
+    negation and any other character outside _GLOB_ALLOWED_CHARS are not
+    modeled (None)."""
+    if not pattern or len(pattern) > MAX_PATTERN_LENGTH:
+        return None
+    if any(char not in _GLOB_ALLOWED_CHARS for char in pattern):
+        return None
+    translated = re.escape(pattern).replace(r"\*\*/", "(?:.*/)?")
+    return re.compile(translated.replace(r"\*", ".*").replace(r"\?", "."), re.DOTALL)
+
+
+def _is_ignored_by_renovate(path: str, ignore_paths: list[str]) -> bool | None:
+    """Mirror Renovate ignorePaths matching (Renovate
+    lib/workers/repository/extract/file-match.ts:32-35): substring or glob.
+    True when an entry is a substring of path or its _ignore_path_regex
+    matches; None (undecided, fail closed) when the list exceeds
+    MAX_IGNORE_PATHS or an entry that matched neither way is not modeled."""
     if len(ignore_paths) > MAX_IGNORE_PATHS:
-        return True
-    # fnmatchcase stands in for minimatch(..., {dot: true}); its * also matches /,
-    # which errs toward reporting a file ignored (fail closed).
-    return any(
-        pattern in path or fnmatch.fnmatchcase(path, pattern)
-        for pattern in ignore_paths[:MAX_IGNORE_PATHS]
-    )
+        return None
+    undecided = False
+    for pattern in ignore_paths:
+        if pattern in path:
+            return True
+        compiled = _ignore_path_regex(pattern)
+        if compiled is None:
+            undecided = True
+        elif compiled.fullmatch(path):
+            return True
+    return None if undecided else False
+
+
+def _ignore_path_findings(ignore_paths: list[str]) -> list[str]:
+    """One finding per uv pin file that Renovate ignores or the check cannot decide."""
+    findings: list[str] = []
+    for path in (TOOLING_INPUT, LOCK_MANIFEST):
+        ignored = _is_ignored_by_renovate(path, ignore_paths)
+        if ignored is None:
+            findings.append(f"{path}: ignorePaths holds a pattern the uv check does not model")
+        elif ignored:
+            findings.append(f"{path}: ignored by Renovate")
+    return findings
 
 
 def _fold_uv_pin_rules(
@@ -825,9 +862,13 @@ def _fold_uv_pin_rules(
     current_value: str,
     version: str,
     update_type: str,
-) -> tuple[list[int], bool, Any, Any]:
+) -> tuple[list[int], bool, Any, Any, Any]:
     """Fold matching packageRules in order for one uv pin (Renovate main
-    208cd854196d, lib/util/package-rules/index.ts:64-137, mergeChildConfig)."""
+    208cd854196d, lib/util/package-rules/index.ts:64-137, mergeChildConfig).
+    Returns (indices, enabled, groupName, groupSlug, automerge). A matching
+    rule that sets groupName without groupSlug replaces an inherited groupSlug
+    with slugify(groupName) (index.ts:69-74); the fold keeps the marker
+    ("slugify", groupName) instead of the slug text."""
     rules = config["packageRules"]
     indices = matching_package_rules(
         config,
@@ -843,14 +884,20 @@ def _fold_uv_pin_rules(
         },
     )
     enabled = bool(config.get(manager, {}).get("enabled", True))
+    automerge = config.get(manager, {}).get("automerge", config.get("automerge", False))
     group_name = config.get("groupName")
     group_slug = config.get("groupSlug")
     for index in indices:
         rule = rules[index]
         enabled = bool(rule.get("enabled", enabled))
+        automerge = rule.get("automerge", automerge)
         group_name = rule.get("groupName", group_name)
-        group_slug = rule.get("groupSlug", group_slug)
-    return indices, enabled and _manager_enabled_by_list(config, manager), group_name, group_slug
+        if group_slug and rule.get("groupName") and not rule.get("groupSlug"):
+            group_slug = ("slugify", rule["groupName"])
+        else:
+            group_slug = rule.get("groupSlug", group_slug)
+    is_enabled = enabled and _manager_enabled_by_list(config, manager)
+    return indices, is_enabled, group_name, group_slug, automerge
 
 
 def _uv_group_finding(
@@ -863,26 +910,41 @@ def _uv_group_finding(
     Stricter than Renovate, which compares slugify(groupSlug or groupName): this
     compares the configured groupSlug values, so it never misses a split branch
     but also reports a slug that only one pin sets, even when it equals the
-    slug Renovate derives from groupName."""
+    slug Renovate derives from groupName. The effective automerge must stay
+    False for both pins, so uv updates are reviewed."""
     rules = config["packageRules"]
     shared = {index for index, rule in enumerate(rules) if rule.get("groupName") == UV_GROUP}
     groups: dict[str, Any] = {}
     slugs: dict[str, Any] = {}
     disabled: list[str] = []
+    automerged: list[str] = []
     for manager, path, current_value, version in (
         ("pip_requirements", TOOLING_INPUT, f"=={pip_version}", pip_version),
         ("custom.regex", LOCK_MANIFEST, manifest_version, manifest_version),
     ):
-        indices, is_enabled, group_name, group_slug = _fold_uv_pin_rules(
+        indices, is_enabled, group_name, group_slug, automerge = _fold_uv_pin_rules(
             config, manager, path, current_value, version, update_type
         )
         if not is_enabled:
             disabled.append(f"{path}: {manager} uv ({update_type}) disabled")
+        if automerge is not False:
+            automerged.append(
+                f"{path}: {manager} uv ({update_type}) automerge is {automerge!r}, not False"
+            )
         shared.intersection_update(indices)
         groups[manager] = group_name
         slugs[manager] = group_slug
     if disabled:
-        return disabled
+        return disabled + automerged
+    return automerged + _uv_group_split_finding(update_type, shared, groups, slugs)
+
+
+def _uv_group_split_finding(
+    update_type: str, shared: set[int], groups: dict[str, Any], slugs: dict[str, Any]
+) -> list[str]:
+    """Report the first way the two uv pins land in different branches: no
+    shared UV_GROUP rule, a later rule that renames the group, or mismatched
+    groupSlug values (lib/workers/repository/updates/branch-name.ts:70-95)."""
     if not shared:
         return [f"uv ({update_type}): missing shared {UV_GROUP!r} rule"]
     for manager, group_name in groups.items():
@@ -937,9 +999,7 @@ def uv_lock_generator_findings(config: dict[str, Any], read: Callable[[str], str
     patterns = config["pip_requirements"]["managerFilePatterns"]
     if not any(re.search(pattern[1:-1], TOOLING_INPUT) for pattern in patterns):
         errors.append(f"{TOOLING_INPUT}: outside pip_requirements file patterns")
-    for path in (TOOLING_INPUT, LOCK_MANIFEST):
-        if _is_ignored_by_renovate(path, config["ignorePaths"]):
-            errors.append(f"{path}: ignored by Renovate")
+    errors.extend(_ignore_path_findings(config["ignorePaths"]))
     errors.extend(_collect_uv_group_findings(config, version, pins[0]))
     return errors
 
@@ -1084,7 +1144,7 @@ class UvLockGeneratorGroup(unittest.TestCase):
                 )
 
     def test_glob_file_patterns_match_like_renovate(self) -> None:
-        """Positive and negative: * stops at / while trailing /** crosses directories."""
+        """Positive and negative: embedded * stops at /; a standalone * and trailing /** cross it."""
         pip_disabled = [
             f"{TOOLING_INPUT}: pip_requirements uv ({kind}) disabled"
             for kind in ("patch", "minor", "major")
@@ -1096,6 +1156,14 @@ class UvLockGeneratorGroup(unittest.TestCase):
         self.assertEqual(
             self.findings(self._append_pip_disable_rule(matchFileNames=["requirements/**"])),
             pip_disabled,
+        )
+        self.assertEqual(
+            self.findings(self._append_pip_disable_rule(matchFileNames=["*"])),
+            pip_disabled,
+        )
+        self.assertEqual(
+            self.findings(self._append_pip_disable_rule(matchFileNames=["requirements*"])),
+            [],
         )
 
     def test_unmodeled_current_version_range_fails_closed(self) -> None:
@@ -1214,6 +1282,47 @@ class UvLockGeneratorGroup(unittest.TestCase):
         substring_findings = self.findings(ignore_substring)
         self.assertIn(f"{LOCK_MANIFEST}: ignored by Renovate", substring_findings)
         self.assertIn(f"{TOOLING_INPUT}: ignored by Renovate", substring_findings)
+
+    def test_unmodeled_ignore_paths_fail_closed(self) -> None:
+        """Negative and boundary: brace, class and negated entries or an
+        over-long list fail closed."""
+        undecided = [
+            f"{path}: ignorePaths holds a pattern the uv check does not model"
+            for path in (TOOLING_INPUT, LOCK_MANIFEST)
+        ]
+
+        def append_ignore_path(entry: str) -> Callable[[dict[str, Any]], None]:
+            def change(config: dict[str, Any]) -> None:
+                config["ignorePaths"].append(entry)
+
+            return change
+
+        for pattern in (
+            "requirements/locks/{tooling-tests.in,unused.in}",
+            "requirements/locks/[mt]*",
+            "!python/**",
+        ):
+            with self.subTest(pattern=pattern):
+                self.assertEqual(self.findings(append_ignore_path(pattern)), undecided)
+        self.assertEqual(
+            self.findings(
+                lambda cfg: cfg.update(ignorePaths=["unused/**"] * (MAX_IGNORE_PATHS + 1))
+            ),
+            undecided,
+        )
+
+    def test_globstar_ignore_path_also_matches_no_directory(self) -> None:
+        """Positive and negative: **/ matches zero directories, as minimatch does."""
+        self.assertEqual(
+            self.findings(
+                lambda cfg: cfg["ignorePaths"].append("requirements/locks/**/tooling-tests.in")
+            ),
+            [f"{TOOLING_INPUT}: ignored by Renovate"],
+        )
+        self.assertEqual(
+            self.findings(lambda cfg: cfg["ignorePaths"].append("requirements/locks/**/unused.in")),
+            [],
+        )
 
     def test_manifest_allows_space_before_colon(self) -> None:
         self.assertEqual(self.findings(files={LOCK_MANIFEST: '{"uv_version" : "0.13.6"}'}), [])
@@ -1384,10 +1493,69 @@ class UvLockGeneratorGroup(unittest.TestCase):
             self.findings(lambda cfg: cfg.update(groupSlug="top-slug")),
             [],
         )
+        reset = ("slugify", UV_GROUP)
         self.assertIn(
-            "uv (patch): uv pins have mismatched groupSlug ('uv-pip-only' vs 'top-slug')",
+            f"uv (patch): uv pins have mismatched groupSlug ('uv-pip-only' vs {reset!r})",
             self.findings(top_and_pip_slug),
         )
+
+    def test_shared_group_name_resets_inherited_slug(self) -> None:
+        """Negative: the shared rule resets top-slug; a pip-only rule restoring
+        it splits the pins."""
+        pip_restore = {
+            "matchManagers": ["pip_requirements"],
+            "matchFileNames": [TOOLING_INPUT],
+            "matchPackageNames": ["uv"],
+            "groupSlug": "top-slug",
+        }
+
+        def top_slug_pip_restore(cfg: dict[str, Any]) -> None:
+            cfg["groupSlug"] = "top-slug"
+            cfg["packageRules"].append(pip_restore)
+
+        reset = ("slugify", UV_GROUP)
+        self.assertIn(
+            f"uv (patch): uv pins have mismatched groupSlug ('top-slug' vs {reset!r})",
+            self.findings(top_slug_pip_restore),
+        )
+
+    def test_uv_pins_must_not_automerge(self) -> None:
+        """Negative and positive: a later automerge true reaches the pins unless
+        set False again."""
+        later = {
+            "matchDatasources": ["pypi"],
+            "matchFileNames": [TOOLING_INPUT, LOCK_MANIFEST],
+            "matchPackageNames": ["uv"],
+            "automerge": True,
+        }
+        pip_only = {
+            **later,
+            "matchManagers": ["pip_requirements"],
+            "matchFileNames": [TOOLING_INPUT],
+        }
+        pins = ((TOOLING_INPUT, "pip_requirements"), (LOCK_MANIFEST, "custom.regex"))
+
+        def automerged(count: int) -> list[str]:
+            return [
+                f"{path}: {manager} uv ({kind}) automerge is True, not False"
+                for kind in ("patch", "minor", "major")
+                for path, manager in pins[:count]
+            ]
+
+        self.assertEqual(
+            self.findings(lambda cfg: cfg["packageRules"].append(later)), automerged(2)
+        )
+        self.assertEqual(
+            self.findings(lambda cfg: cfg["packageRules"].append(pip_only)),
+            automerged(1),
+        )
+        self.assertEqual(
+            self.findings(
+                lambda cfg: cfg["packageRules"].extend([later, {**later, "automerge": False}])
+            ),
+            [],
+        )
+        self.assertEqual(self.findings(lambda cfg: cfg.update(automerge=True)), [])
 
     def test_match_strings_reading_nothing_fails(self) -> None:
         def miss(config: dict[str, Any]) -> None:

@@ -124,6 +124,24 @@ class InstallCommandTests(unittest.TestCase):
                 stderr.getvalue(),
             )
 
+    def test_check_keeps_earlier_findings_when_consumer_exceeds_line_cap(self) -> None:
+        """Negative: a line-capped consumer adds its finding and keeps a stale-lock finding."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            consumer = self._minimal_consumer_root(root)
+            source = root / "requirements/locks/tooling-tests.in"
+            source.write_text(source.read_text(encoding="utf-8") + "# planted\n", encoding="utf-8")
+            limit = self.checker.MAX_INSTALL_SURFACE_LINES
+            consumer.write_text("#\n" * (limit + 1), encoding="utf-8")
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                self.assertEqual(self.checker.check(root), 1)
+            self.assertIn("source fingerprint is stale", stderr.getvalue())
+            self.assertIn(
+                f"ERROR: scripts/setup/install.sh: install surface exceeds {limit} physical lines",
+                stderr.getvalue(),
+            )
+
     def test_check_scans_crlf_consumer_like_lf_twin(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -2947,6 +2965,19 @@ class UvBootstrapTests(unittest.TestCase):
                 with self.assertRaisesRegex(self.checker.ContractError, "bootstrap output"):
                     self.bootstrap()
                 self.assertEqual(self.output.read_text(encoding="utf-8"), "committed")
+        self.run_uv.assert_not_called()
+
+    def test_lock_scan_path_cannot_be_bootstrap_destination(self) -> None:
+        """Negative: a temporary lock the lock scan would read as unregistered is refused."""
+        for relative in ("requirements/locks/uv-bootstrap.txt", "build/uv-bootstrap-lock.txt"):
+            for version in (self.version, self.old):
+                with self.subTest(relative=relative, version=version):
+                    self.output = self.root / relative
+                    self.output.parent.mkdir(parents=True, exist_ok=True)
+                    self.installed.return_value = version
+                    with self.assertRaisesRegex(self.checker.ContractError, "lock scan"):
+                        self.bootstrap()
+                    self.assertFalse(self.output.exists())
         self.run_uv.assert_not_called()
 
     def linked_worktree(self) -> tuple[Path, Path]:
