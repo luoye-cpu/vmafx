@@ -3208,7 +3208,7 @@ test_spinner = executable('test_spinner',
 # off on Windows targets only.
 if host_machine.system() != 'windows'
     test_y4m_411_oob = executable('test_y4m_411_oob',
-        ['test_y4m_411_oob.c', '../tools/vidinput.c', '../tools/y4m_input.c', '../tools/yuv_input.c'],
+        ['test.c', 'test_y4m_411_oob.c', '../tools/vidinput.c', '../tools/y4m_input.c', '../tools/yuv_input.c'],
         include_directories : [libvmaf_inc, test_inc, include_directories('../src/'), include_directories('../tools/')],
         link_with : vmaf_test_link,
         c_args : [compat_cflags],
@@ -3267,7 +3267,7 @@ if host_machine.system() != 'windows'
     # dst_buf == NULL; the next fread() crashed inside libc. POSIX
     # fmemopen + setrlimit, gated off Windows alongside the others.
     test_y4m_alloc_failure = executable('test_y4m_alloc_failure',
-        ['test_y4m_alloc_failure.c', '../tools/vidinput.c', '../tools/y4m_input.c', '../tools/yuv_input.c'],
+        ['test.c', 'test_y4m_alloc_failure.c', '../tools/vidinput.c', '../tools/y4m_input.c', '../tools/yuv_input.c'],
         include_directories : [libvmaf_inc, test_inc, include_directories('../src/'), include_directories('../tools/')],
         link_with : vmaf_test_link,
         c_args : [compat_cflags],
@@ -10343,6 +10343,18 @@ if host_machine.system() == 'windows'
         kwargs : test_link_kwargs,
     )
     test('test_mkdirp_unc', test_mkdirp_unc, suite : ['fast'])
+
+    # mkdirp() volume roots over a fake filesystem: the test defines
+    # vmaf_path_info_utf8() and vmaf_mkdir_utf8() and counts the calls, so it
+    # links mkdirp.cpp without path_utf8.c and pins one lookup for a
+    # root-only path and none for an incomplete root or a device path.
+    test_mkdirp_root_lookups = executable('test_mkdirp_root_lookups',
+        ['test.c', 'test_mkdirp_root_lookups.c', '../src/feature/mkdirp.cpp'],
+        include_directories : [libvmaf_inc, test_inc, include_directories('../src/')],
+        dependencies: [pthread_dependency, sycl_dependency],
+        kwargs : test_link_kwargs,
+    )
+    test('test_mkdirp_root_lookups', test_mkdirp_root_lookups, suite : ['fast'])
 endif
 
 # cambi.c's exported heatmap writers, which the Metal twin calls for

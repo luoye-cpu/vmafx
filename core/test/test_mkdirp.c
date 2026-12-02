@@ -20,9 +20,13 @@
  * separator, for a real mkdir failure (an over-long name, a missing
  * prefix below a read-only directory), and for the errno text helper
  * the failure messages use.  On Windows it pins EINVAL for a path that
- * starts with two separators but holds no complete volume root, and
- * creates a tree through an extended-length path; test_mkdirp_unc.c
- * covers the plain UNC spelling.  The fixtures live in
+ * starts with two separators but holds no complete volume root (device
+ * paths included), creates a tree through an extended-length path, and
+ * pins the verdicts the UNC case reaches on forced probe results;
+ * test_mkdirp_unc.c covers the plain UNC spelling and
+ * test_mkdirp_root_lookups.c the lookups a root-only path makes.  Every
+ * case spells the paths its teardown removes before the call under test,
+ * so every exit removes its tree.  The fixtures live in
  * vmafx_mkdirp_test_util.h.
  */
 
@@ -40,13 +44,6 @@
 #include <sys/types.h>
 #ifdef _WIN32
 #include <windows.h>
-#include <direct.h> /* Windows directory helpers */
-/* MSVC / MinGW's <sys/stat.h> ships _S_IFMT / _S_IFDIR but not the POSIX
- * S_ISDIR macro that this test uses to introspect mode bits. Define it
- * here so the cross-platform stat()-result check below compiles. */
-#ifndef S_ISDIR
-#define S_ISDIR(mode) (((mode) & _S_IFMT) == _S_IFDIR)
-#endif
 #else
 #include <unistd.h>
 #endif
@@ -76,30 +73,13 @@ static char *test_mkdirp_null_path(void)
 
 static char *test_mkdirp_single_level(void)
 {
-    /* Use portable mkdtemp to get a unique parent the test owns. */
-    char tmpl[260];
-    char *parent = MKDTEMP(tmpl, sizeof(tmpl));
-    mu_assert("mkdtemp must succeed", parent != NULL);
-
-    char path[256];
-    mu_assert("the leaf path must fit its buffer",
-              join_path(path, sizeof(path), parent, "/leaf") == 0);
-
-    errno = 0;
-    int rc = mkdirp(path, 0770);
-    if (rc != 0)
-        return mkdirp_failure("mkdirp single-level must succeed", path, rc, errno);
-
-    struct stat st;
-    int rc_stat = stat(path, &st);
-    mu_assert("mkdirp must actually create the directory", rc_stat == 0 && S_ISDIR(st.st_mode));
-
-    /* Cleanup.  Attempt both removals even if the first one fails. */
-    const int leaf_gone = remove_dir(path) == 0;
-    const int parent_gone = remove_dir(parent) == 0;
-    mu_assert("removing the leaf must succeed", leaf_gone);
-    mu_assert("removing the parent must succeed", parent_gone);
-    return NULL;
+    /* The case spells its leaf before the call (entry and below name the
+     * same directory), so every exit removes the tree. */
+    struct entry_case c = {NULL, NULL, NULL};
+    mu_assert("preparing the single-level case must succeed",
+              open_entry_case(&c, MKDIRP_LEAF, MKDIRP_LEAF) == 0);
+    char *msg = check_tree_mkdirp(&c, c.below, "mkdirp single-level must succeed");
+    return finish_case(close_tree_case(&c), msg, "removing the single-level case must succeed");
 }
 
 static char *test_mkdirp_existing_drive_root(void)
@@ -141,87 +121,49 @@ static char *test_mkdirp_existing_drive_root(void)
 
 static char *test_mkdirp_idempotent_eexist(void)
 {
-    char tmpl[260];
-    char *parent = MKDTEMP(tmpl, sizeof(tmpl));
-    mu_assert("mkdtemp must succeed", parent != NULL);
-
-    char path[256];
-    mu_assert("the leaf path must fit its buffer",
-              join_path(path, sizeof(path), parent, "/once") == 0);
-
-    int rc = mkdirp(path, 0770);
-    mu_assert("first mkdirp must succeed", rc == 0);
-    mu_assert("first mkdirp must create the leaf directory", dir_exists(path));
-
-    /* Second call must also return success (EEXIST is treated as 0). */
-    rc = mkdirp(path, 0770);
-    mu_assert("re-running mkdirp on an existing path must return 0 (EEXIST)", rc == 0);
-
-    const int leaf_gone = remove_dir(path) == 0;
-    const int parent_gone = remove_dir(parent) == 0;
-    mu_assert("removing the leaf must succeed", leaf_gone);
-    mu_assert("removing the parent must succeed", parent_gone);
-    return NULL;
-}
-
-/* Remove the double-slash case tree deepest-first: the leaf, its parent, the
- * first nested directory, then the temporary parent.  Every removal is
- * attempted; NULL, or the message of the first one that failed. */
-static char *remove_nested_tree(const char *leaf, const char *middle, const char *first,
-                                const char *parent)
-{
-    const int leaf_gone = remove_dir(leaf) == 0;
-    const int middle_gone = remove_dir(middle) == 0;
-    const int first_gone = remove_dir(first) == 0;
-    const int parent_gone = remove_dir(parent) == 0;
-    mu_assert("removing the nested path must succeed", leaf_gone);
-    mu_assert("removing the middle nested path must succeed", middle_gone);
-    mu_assert("removing the first nested path must succeed", first_gone);
-    mu_assert("removing the temporary parent must succeed", parent_gone);
-    return NULL;
+    struct entry_case c = {NULL, NULL, NULL};
+    mu_assert("preparing the idempotence case must succeed",
+              open_entry_case(&c, MKDIRP_LEAF, MKDIRP_LEAF) == 0);
+    char *msg = check_tree_mkdirp(&c, c.below, "first mkdirp must succeed");
+    /* A second call on the existing leaf must also return 0 (EEXIST). */
+    if (msg == NULL) {
+        msg = check_tree_mkdirp(&c, c.below,
+                                "re-running mkdirp on an existing path must return 0 (EEXIST)");
+    }
+    return finish_case(close_tree_case(&c), msg, "removing the idempotence case must succeed");
 }
 
 static char *test_mkdirp_normalize_double_slash(void)
 {
-    /* path_normalize must collapse consecutive slashes; verify the
-     * recursive walk produces a single nested directory regardless. */
-    char tmpl[260];
-    char *parent = MKDTEMP(tmpl, sizeof(tmpl));
-    mu_assert("mkdtemp must succeed", parent != NULL);
-
-    char path[512];
-    mu_assert("the redundant-separator path must fit its buffer",
-              join_path(path, sizeof(path), parent, "//a///b///c") == 0);
-
-    int rc = mkdirp(path, 0770);
-    mu_assert("mkdirp with redundant '/' must succeed", rc == 0);
-
-    char clean[512];
-    mu_assert("the normalized path must fit its buffer",
-              join_path(clean, sizeof(clean), parent, "/a/b/c") == 0);
-
-    struct stat st;
-    int rc_stat = stat(clean, &st);
-    mu_assert("mkdirp must create the normalized nested path", rc_stat == 0 && S_ISDIR(st.st_mode));
-
-    /* Cleanup deepest-first. */
-    char d2[512];
-    char d1[512];
-    mu_assert("the cleanup paths must fit their buffers",
-              join_path(d2, sizeof(d2), parent, "/a/b") == 0 &&
-                  join_path(d1, sizeof(d1), parent, "/a") == 0);
-    return remove_nested_tree(clean, d2, d1, parent);
+    /* path_normalize must collapse consecutive separators; the walk must
+     * create one nested directory regardless.  Every directory the
+     * teardown removes (dir/a/b/c, dir/a/b, dir/a) is spelled before the
+     * call. */
+    struct entry_case c = {NULL, NULL, NULL};
+    mu_assert("preparing the redundant-separator case must succeed",
+              open_entry_case(&c, "/a", "/a/b/c") == 0);
+    char *middle = case_path(c.dir, "/a/b");
+    char *target = case_path(c.dir, "//a///b///c");
+    char *msg = "spelling the redundant-separator paths must succeed";
+    if (middle != NULL && target != NULL)
+        msg = check_tree_mkdirp(&c, target, "mkdirp with redundant '/' must succeed");
+    free(target);
+    const int closed = close_tree_case_with(&c, middle);
+    free(middle);
+    return finish_case(closed, msg, "removing the redundant-separator tree must succeed");
 }
 
-/* Remove the entry (if any) and the directory of an entry case, then free its
- * buffers.  0 when both are gone, -1 otherwise. */
+/* Remove the entry (a file or link, if the case created it) and the
+ * directory of an entry case, then free its buffers.  0 when both are gone,
+ * else the first teardown_failure() result.  The entry goes first, in its
+ * own statement: the order in which a call evaluates its arguments is
+ * unspecified, and the directory is not empty until the entry is gone. */
 static int close_entry_case(struct entry_case *c)
 {
-    errno = 0;
-    const int entry_gone = remove(c->entry) == 0 || errno == ENOENT;
-    const int dir_gone = remove_dir(c->dir) == 0;
+    const int entry_status = teardown_remove(c->entry, 1, 1);
+    const int status = teardown_merge(entry_status, teardown_remove(c->dir, 0, 0));
     free_entry_case(c);
-    return entry_gone && dir_gone ? 0 : -1;
+    return status;
 }
 
 /* Close an entry case after its checks: msg, the first failed check, when
@@ -286,11 +228,13 @@ static char *test_mkdirp_extended_path(void)
 }
 
 /* Paths that start with two separators but hold no complete volume root: an
- * empty or missing server or share, a bare `\\?\` prefix, or an
- * extended-length prefix without a drive or UNC root.  mkdirp() refuses each
- * with EINVAL before it looks anything up, so it creates nothing.  Before
- * the fix `\\` and `//` returned 0 and the server-only forms failed with
- * ENOENT after a lookup. */
+ * empty or missing server or share, a bare `\\?\` prefix, an
+ * extended-length prefix without a drive or UNC root, or a `\\.\` device
+ * path, which mkdirp() does not support.  mkdirp() refuses each with EINVAL
+ * before it looks anything up, so it creates nothing.  Before the fix `\\`
+ * and `//` returned 0, the server-only forms failed with ENOENT after a
+ * lookup, and `\\.\C:\child` took `\\.\C:` for a UNC share root and
+ * looked it up. */
 static const char *const incomplete_roots[] = {
     "\\\\",
     "//",
@@ -304,6 +248,11 @@ static const char *const incomplete_roots[] = {
     "\\\\?\\UNC",
     "\\\\?\\UNC\\localhost",
     "\\\\?\\UNC\\localhost\\",
+    "\\\\.",
+    "\\\\.\\",
+    "\\\\.\\C:\\child",
+    "//./C:/child",
+    "\\\\.\\pipe\\vmaf_mkdirp",
 };
 
 static char *test_mkdirp_incomplete_root(void)
@@ -312,6 +261,42 @@ static char *test_mkdirp_incomplete_root(void)
         mu_assert_msg(check_mkdirp_errno(incomplete_roots[i], EINVAL,
                                          "mkdirp on a path without a complete volume root "
                                          "must fail with EINVAL"));
+    }
+    return NULL;
+}
+
+/* A probe result the UNC case can meet (test_mkdirp_unc.c) and the verdict
+ * it must reach: skip only when the share cannot be reached or refuses the
+ * account; fail on a missing path, a non-directory or any other error. */
+struct unc_probe_case {
+    DWORD attrs;
+    DWORD err;
+    int skip;
+    int fail;
+};
+
+static const struct unc_probe_case unc_probe_cases[] = {
+    {FILE_ATTRIBUTE_DIRECTORY, ERROR_SUCCESS, 0, 0},
+    {INVALID_FILE_ATTRIBUTES, ERROR_BAD_NETPATH, 1, 0},
+    {INVALID_FILE_ATTRIBUTES, ERROR_BAD_NET_NAME, 1, 0},
+    {INVALID_FILE_ATTRIBUTES, ERROR_BAD_DEV_TYPE, 1, 0},
+    {INVALID_FILE_ATTRIBUTES, ERROR_ACCESS_DENIED, 1, 0},
+    {INVALID_FILE_ATTRIBUTES, ERROR_FILE_NOT_FOUND, 0, 1},
+    {INVALID_FILE_ATTRIBUTES, ERROR_PATH_NOT_FOUND, 0, 1},
+    {INVALID_FILE_ATTRIBUTES, ERROR_INVALID_NAME, 0, 1},
+    {FILE_ATTRIBUTE_NORMAL, ERROR_SUCCESS, 0, 1},
+};
+
+static char *test_mkdirp_unc_probe_verdict(void)
+{
+    /* Forced probe results, the unexpected errors included: the UNC case
+     * must never turn a broken fixture into a skip. */
+    for (size_t i = 0; i < sizeof(unc_probe_cases) / sizeof(unc_probe_cases[0]); ++i) {
+        const struct unc_probe_case *pc = &unc_probe_cases[i];
+        int skip = -1;
+        const char *msg = unc_probe_verdict(pc->attrs, pc->err, "(forced probe)", &skip);
+        mu_assert("a forced UNC probe must reach its verdict",
+                  skip == pc->skip && (msg != NULL) == pc->fail);
     }
     return NULL;
 }
@@ -347,13 +332,11 @@ static char *check_entry(const char *target, const char *below_suffix, int expec
     struct entry_case c = {NULL, NULL, NULL};
     mu_assert("preparing the entry case must succeed",
               open_entry_case(&c, "/entry", below_suffix) == 0);
-    if (create_entry(c.entry, target) != 0) {
-        mu_assert("removing the entry case must succeed", close_entry_case(&c) == 0);
-        return "creating the entry must succeed";
+    char *msg = create_entry(c.entry, target) == 0 ? NULL : "creating the entry must succeed";
+    if (msg == NULL) {
+        msg = check_mkdirp_errno(
+            c.entry, EEXIST, "mkdirp on an entry that is not a directory must fail with EEXIST");
     }
-
-    char *msg = check_mkdirp_errno(
-        c.entry, EEXIST, "mkdirp on an entry that is not a directory must fail with EEXIST");
     if (msg == NULL)
         msg = check_mkdirp_errno(c.below, expect_below, expect_msg);
     return finish_entry_case(&c, msg, "removing the entry case must succeed");
@@ -440,31 +423,43 @@ static char *test_mkdirp_name_too_long(void)
     return finish_entry_case(&c, msg, "removing the long-name case must succeed");
 }
 
+/* The checks of the read-only case: NULL, or the first failure message. */
+static char *run_read_only_case(const struct entry_case *c)
+{
+    if (mkdir(c->entry, 0500) != 0)
+        return "creating the read-only directory must succeed";
+    if (geteuid() != 0) {
+        return check_mkdirp_errno(c->below, EACCES,
+                                  "mkdirp below a read-only directory must fail with EACCES");
+    }
+    if (fprintf(stderr, "test_mkdirp_read_only_prefix: not run, root may write a "
+                        "read-only directory\n") < 0)
+        return "the note that the read-only case did not run could not be written to stderr";
+    return NULL;
+}
+
 static char *test_mkdirp_read_only_prefix(void)
 {
     /* A missing prefix below a read-only directory: mkdir of the prefix
-   * fails with EACCES while its lookup fails with ENOENT, so mkdirp must
-   * report EACCES, the mkdir errno, not the lookup errno.  Root may write
-   * a read-only directory, so under root the case cannot run and says so
-   * on stderr; the static_asserts on mkdirp_error() in mkdirp.cpp pin the
-   * same mapping on every platform. */
+     * fails with EACCES while its lookup fails with ENOENT, so mkdirp must
+     * report EACCES, the mkdir errno, not the lookup errno.  Root may write
+     * a read-only directory, so under root the case cannot run and says so
+     * on stderr; the static_asserts on mkdirp_error() in mkdirp.cpp pin the
+     * same mapping on every platform. */
     struct entry_case c = {NULL, NULL, NULL};
     mu_assert("preparing the read-only case must succeed",
               open_entry_case(&c, "/entry", "/entry/sub/leaf") == 0);
-    if (mkdir(c.entry, 0500) != 0) {
-        mu_assert("removing the read-only case must succeed", close_entry_case(&c) == 0);
-        return "creating the read-only directory must succeed";
-    }
-
-    char *msg = NULL;
-    if (geteuid() != 0) {
-        msg = check_mkdirp_errno(c.below, EACCES,
-                                 "mkdirp below a read-only directory must fail with EACCES");
-    } else if (fprintf(stderr, "test_mkdirp_read_only_prefix: not run, root may write a "
-                               "read-only directory\n") < 0) {
-        msg = "the note that the read-only case did not run could not be written to stderr";
-    }
-    return finish_entry_case(&c, msg, "removing the read-only case must succeed");
+    char *sub = case_path(c.dir, "/entry/sub");
+    char *msg =
+        sub != NULL ? run_read_only_case(&c) : "spelling the read-only case paths must succeed";
+    /* The teardown also removes entry/sub/leaf and entry/sub, which only a
+     * process that may write the 0500 entry (root, or one whose capabilities
+     * override the mode) could have created, and that process may remove
+     * them again.  The entry keeps mode 0500: removing an empty directory
+     * needs write permission on its parent only. */
+    const int closed = close_tree_case_with(&c, sub);
+    free(sub);
+    return finish_case(closed, msg, "removing the read-only case must succeed");
 }
 #endif
 
@@ -538,6 +533,7 @@ static const MuTest common_tests[] = {
 static const MuTest windows_tests[] = {
     MU_TEST(test_mkdirp_extended_path),
     MU_TEST(test_mkdirp_incomplete_root),
+    MU_TEST(test_mkdirp_unc_probe_verdict),
 };
 #else
 /* The link cases need POSIX symlink(); the long-name case needs NAME_MAX;

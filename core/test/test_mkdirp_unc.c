@@ -8,18 +8,23 @@
 /* mkdirp() through a plain UNC path (Windows only).
  *
  * The local administrative share \\localhost\<drive>$ names the temporary
- * directory of the case without a second host.  The case first looks up
- * that directory through the share: a share root cannot be looked up
- * (GetFileAttributes fails with ERROR_BAD_NETPATH), so the probe names a
- * directory that exists.  When the share is unavailable (no Server service,
- * no administrative shares, a sandbox without SMB) the executable reports
- * SKIP (exit 77), never a pass; the root parser stays covered by the
- * static_asserts in mkdirp.cpp and the EINVAL cases in test_mkdirp.c.  When
+ * directory of the case without a second host.  The case checks that the
+ * directory exists locally, then looks it up through the share: a share
+ * root cannot be looked up (GetFileAttributes fails with
+ * ERROR_BAD_NETPATH), so the probe names a directory that exists.  The
+ * probe error decides the verdict (unc_probe_verdict() in
+ * vmafx_mkdirp_test_util.h, whose forced results test_mkdirp.c pins): only
+ * a share that cannot be reached or refuses the account (no Server service,
+ * no administrative shares, a sandbox without SMB, a non-administrator)
+ * makes the test print skip and the executable exit 77; a missing path, a
+ * non-directory or any other error fails it.  The root parser stays
+ * covered by the static_asserts in mkdirp.cpp, the EINVAL cases in
+ * test_mkdirp.c and the lookup counts in test_mkdirp_root_lookups.c.  When
  * the share is there, mkdirp() must create <tmp>\leaf\sub through it, and
  * the share root itself, with and without a trailing separator, must return
- * 0 without creating anything.  Every exit after the temporary directory
- * exists removes the tree.  Its own executable keeps a skip here from
- * hiding the test_mkdirp results.
+ * 0.  Every exit after the temporary directory exists removes the tree.
+ * Its own executable keeps a skip here from hiding the test_mkdirp
+ * results.
  */
 
 #include <errno.h>
@@ -91,26 +96,44 @@ static char *check_unc_tree(const struct entry_case *c, const char *target)
     return check_unc_root(c->dir[0], "\\");
 }
 
+/* Look up probe, the UNC spelling of the case directory, and return the
+ * verdict of unc_probe_verdict() on the result. */
+static char *probe_unc_dir(const char *probe, int *skip)
+{
+    *skip = 0;
+    wchar_t *wide = case_wide_path(probe);
+    if (wide == NULL)
+        return "converting the UNC probe path to UTF-16 must succeed";
+    const DWORD attrs = GetFileAttributesW(wide);
+    const DWORD err = attrs == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
+    free(wide);
+    return unc_probe_verdict(attrs, err, probe, skip);
+}
+
+/* The checks of the UNC case once its paths are spelled: NULL, or the first
+ * failure message.  Sets mu_skipped when the share is unavailable. */
+static char *run_unc_case(const struct entry_case *c, const char *probe, const char *target)
+{
+    if (!dir_exists(c->dir))
+        return "the temporary directory of the UNC case must exist locally";
+    int skip = 0;
+    mu_assert_msg(probe_unc_dir(probe, &skip));
+    if (skip) {
+        mu_skipped = 1;
+        return NULL;
+    }
+    return check_unc_tree(c, target);
+}
+
 static char *test_mkdirp_unc_path(void)
 {
     struct entry_case c = {NULL, NULL, NULL};
     mu_assert("preparing the UNC case must succeed", open_tree_case(&c) == 0);
     char *probe = unc_path(c.dir, "");
     char *target = unc_path(c.dir, MKDIRP_LEAF_SUB);
-    char *msg = NULL;
-    if (probe == NULL || target == NULL) {
-        msg = "the temporary directory must be drive-rooted and its UNC paths must "
-              "fit";
-    } else if (!dir_exists(probe)) {
-        if (fprintf(stderr, "  plain UNC share for %s is unavailable (%s); skipping\n", c.dir,
-                    probe) < 0) {
-            msg = "the note that the UNC case did not run could not be written to "
-                  "stderr";
-        }
-        mu_skipped = 1;
-    } else {
-        msg = check_unc_tree(&c, target);
-    }
+    char *msg = "the temporary directory must be drive-rooted and its UNC paths must fit";
+    if (probe != NULL && target != NULL)
+        msg = run_unc_case(&c, probe, target);
     free(target);
     free(probe);
     return finish_case(close_tree_case(&c), msg, "removing the UNC tree must succeed");

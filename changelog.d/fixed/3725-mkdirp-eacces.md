@@ -5,6 +5,7 @@
   path is reported as `ENOTDIR`, a symbolic link there that does not resolve
   keeps its lookup error (`ELOOP` for a loop, `ENOENT` for a dangling link),
   the leaf itself keeps `EEXIST`, also when the path ends in one or more
-  separators, and any other `mkdir` failure keeps its own errno
-  (issue 3724, PR 3725; [mkdirp.cpp](core/src/feature/mkdirp.cpp),
+  separators, and any other `mkdir` failure keeps its own errno. The link
+  cases are tested on POSIX only, because the tests create the links with
+  `symlink()` (issue 3724, PR 3725; [mkdirp.cpp](core/src/feature/mkdirp.cpp),
   [test_mkdirp.c](core/test/test_mkdirp.c)).

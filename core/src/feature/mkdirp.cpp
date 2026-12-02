@@ -83,6 +83,14 @@ constexpr std::size_t kInvalidRoot = std::string_view::npos;
     return path.size() >= 4 && path[2] == '?' && is_path_separator(path[3]);
 }
 
+/* `\\\\.` alone or followed by a separator, the Win32 device namespace;
+ * the caller checked the separator pair.  `\\\\.name\\share` is a UNC
+ * server name, not a device path. */
+[[nodiscard]] constexpr bool starts_device_prefix(std::string_view path) noexcept
+{
+    return path.size() >= 3 && path[2] == '.' && (path.size() == 3 || is_path_separator(path[3]));
+}
+
 /* `\\\\?\\UNC\\` in any case; the caller checked `\\\\?\\`. */
 [[nodiscard]] constexpr bool starts_extended_unc(std::string_view path) noexcept
 {
@@ -111,12 +119,17 @@ constexpr std::size_t kInvalidRoot = std::string_view::npos;
  * that starts with two separators but holds no complete root: an empty or
  * missing server or share (`\\\\`, `\\\\server`, `\\\\server\\`,
  * `\\\\?\\UNC\\server\\`), an incomplete extended prefix (`\\\\?`, `\\\\?\\`,
- * `\\\\?\\C:`) or an extended path that is neither a drive nor a UNC path
- * (`\\\\?\\Volume{...}\\`). */
+ * `\\\\?\\C:`), an extended path that is neither a drive nor a UNC path
+ * (`\\\\?\\Volume{...}\\`) or a device path (`\\\\.`, `\\\\.\\`,
+ * `\\\\.\\C:\\dir`, `\\\\.\\pipe\\name`), which mkdirp() does not
+ * support: the device namespace holds no directories to create, and reading
+ * `\\\\.\\C:` as a UNC share would look up a device as a share root. */
 [[nodiscard]] constexpr std::size_t volume_root_end(std::string_view path) noexcept
 {
     if (!starts_unc_prefix(path, 0))
         return starts_drive_root(path, 0) ? 3 : 0;
+    if (starts_device_prefix(path))
+        return kInvalidRoot;
     if (!starts_extended_prefix(path))
         return unc_share_end(path, 2);
     if (starts_extended_unc(path))
@@ -146,6 +159,11 @@ static_assert(volume_root_end("\\\\?\\UNC") == kInvalidRoot);
 static_assert(volume_root_end("\\\\?\\UNC\\") == kInvalidRoot);
 static_assert(volume_root_end("\\\\?\\UNC\\server") == kInvalidRoot);
 static_assert(volume_root_end("\\\\?\\UNC\\server\\") == kInvalidRoot);
+static_assert(volume_root_end("\\\\.") == kInvalidRoot);
+static_assert(volume_root_end("\\\\.\\") == kInvalidRoot);
+static_assert(volume_root_end("\\\\.\\C:\\child") == kInvalidRoot);
+static_assert(volume_root_end("\\\\.\\pipe\\name") == kInvalidRoot);
+static_assert(volume_root_end("\\\\.name\\share\\leaf") == 13);
 #else
 constexpr char kPathSep = '/';
 
@@ -273,7 +291,8 @@ static_assert(mkdirp_error(EACCES, ENOENT, true) == EACCES);
  * when the path holds an incomplete root (EINVAL, before any lookup) or its
  * root is not a directory (the lookup errno, or ENOTDIR); 1 when the path is
  * only its root, which leaves nothing to create; else 0.  root_end receives
- * one past the root, 0 for a path without one. */
+ * volume_root_end(path): one past the root, 0 for a path without one, or
+ * kInvalidRoot for an incomplete root, when the call returns -1. */
 [[nodiscard]] static int check_volume_root(const std::string &path, std::size_t leaf,
                                            std::size_t &root_end)
 {
@@ -306,9 +325,11 @@ extern "C" int mkdirp(const char *path, mode_t mode)
 
     /* Iterative path-component creation (Power of 10 #1 — no recursion).
      * Walk the normalised path left-to-right, creating each prefix component
-     * before attempting the final directory.  Bounded by the number of '/'
-     * separators, which is at most strlen(path) — statically verifiable
-     * upper bound (adversarial review 2026-05-28 finding #11). */
+     * before attempting the final directory.  The loop visits each byte of
+     * the normalised path after the root once, so it runs at most
+     * pathname.size() times, at most strlen(path); only a separator or the
+     * end of the path does a lookup and at most one mkdir (adversarial
+     * review 2026-05-28 finding #11). */
     const std::size_t leaf = leaf_end(pathname);
 #ifdef _WIN32
     std::size_t root_end = 0;
@@ -332,8 +353,11 @@ extern "C" int mkdirp(const char *path, mode_t mode)
         const int rc = vmaf_mkdir_utf8(prefix.c_str(), mode);
         if (rc != 0) {
             const int mkdir_errno = errno;
-            /* Look again: a prefix that is a directory now is accepted (see
-             * mkdirp_error()); a file or a real failure keeps its errno. */
+            /* Look again: a prefix that is a directory now is accepted.
+             * Otherwise the mkdir errno stands, except EEXIST in the middle
+             * of the path, which mkdirp_error() replaces with the lookup
+             * errno (ENOTDIR for a file, the link errno for a link that does
+             * not resolve). */
             const int err = mkdirp_error(mkdir_errno, prefix_lookup_error(prefix), pos < leaf);
             if (err == 0)
                 continue;
