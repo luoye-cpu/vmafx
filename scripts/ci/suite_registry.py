@@ -141,6 +141,26 @@ PYTEST_DIST_MODES = frozenset({"load", "loadfile", "worksteal"})
 MAX_PYTEST_WORKERS = 16
 
 
+def _pytest_parallel_fields(pytest_cfg: dict[str, Any], label: str, fields: dict[str, Any]) -> None:
+    """Validate and copy the optional pytest-xdist worker count and distribution mode."""
+    if "workers" in pytest_cfg:
+        workers = pytest_cfg["workers"]
+        if (
+            not isinstance(workers, int)
+            or isinstance(workers, bool)
+            or not 1 <= workers <= MAX_PYTEST_WORKERS
+        ):
+            raise RegistryError(
+                f"{label}.pytest.workers must be an integer between 1 and {MAX_PYTEST_WORKERS}"
+            )
+        fields["pytest_workers"] = workers
+    if "dist" in pytest_cfg:
+        dist = pytest_cfg["dist"]
+        if not isinstance(dist, str) or dist not in PYTEST_DIST_MODES:
+            raise RegistryError(f"{label}.pytest.dist must be one of {sorted(PYTEST_DIST_MODES)}")
+        fields["pytest_dist"] = dist
+
+
 def _pytest_fields(pytest_cfg: Any, label: str) -> dict[str, Any]:
     """The `pytest` object of a suite: per-test timeout, method, workers, and a path rewrite."""
     if not isinstance(pytest_cfg, dict):
@@ -158,22 +178,7 @@ def _pytest_fields(pytest_cfg: Any, label: str) -> dict[str, Any]:
         fields["pytest_rewrite"] = (rewrite[0], rewrite[1])
     if "method" in pytest_cfg:
         fields["pytest_timeout_method"] = str(pytest_cfg["method"])
-    if "workers" in pytest_cfg:
-        workers = pytest_cfg["workers"]
-        if (
-            not isinstance(workers, int)
-            or isinstance(workers, bool)
-            or not 1 <= workers <= MAX_PYTEST_WORKERS
-        ):
-            raise RegistryError(
-                f"{label}.pytest.workers must be an integer between 1 and {MAX_PYTEST_WORKERS}"
-            )
-        fields["pytest_workers"] = workers
-    if "dist" in pytest_cfg:
-        dist = pytest_cfg["dist"]
-        if not isinstance(dist, str) or dist not in PYTEST_DIST_MODES:
-            raise RegistryError(f"{label}.pytest.dist must be one of {sorted(PYTEST_DIST_MODES)}")
-        fields["pytest_dist"] = dist
+    _pytest_parallel_fields(pytest_cfg, label, fields)
     return fields
 
 
