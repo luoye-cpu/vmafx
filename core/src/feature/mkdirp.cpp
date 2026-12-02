@@ -63,20 +63,46 @@ constexpr char kPathSep = '/';
 }
 #endif
 
-[[nodiscard]] static bool path_is_directory(const std::string &path) noexcept
+/* Look up a path prefix: 0 when it is a directory, ENOTDIR when it exists as
+ * something else, or the errno of the failed lookup (ELOOP for a symbolic-link
+ * loop, ENOENT for a dangling link or a missing entry). */
+[[nodiscard]] static int prefix_lookup_error(const std::string &path) noexcept
 {
     VmafPathInfo info{};
+    const char *lookup = path.c_str();
 #ifdef _WIN32
     /* _wstat64("C:") fails because the drive-relative form has no unique
      * directory entry; stat the rooted form instead. */
+    std::string root;
     if (path.size() == 2 && path[1] == ':' &&
         ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z'))) {
-        const std::string root = std::string(1, path[0]) + ":\\";
-        return vmaf_path_info_utf8(root.c_str(), &info) == 0 && info.is_directory;
+        root = std::string(1, path[0]) + ":\\";
+        lookup = root.c_str();
     }
 #endif
-    return vmaf_path_info_utf8(path.c_str(), &info) == 0 && info.is_directory;
+    if (vmaf_path_info_utf8(lookup, &info) != 0)
+        return errno;
+    return info.is_directory ? 0 : ENOTDIR;
 }
+
+/* The errno mkdirp() reports after mkdir(prefix) failed with mkdir_errno and
+ * the prefix is not a directory (lookup_error from prefix_lookup_error()).
+ * Only EEXIST in the middle of the path is replaced: by ENOTDIR for an entry
+ * that is not a directory, as `mkdir -p` reports it, or by the lookup errno
+ * for a link that does not resolve, as mkdir on the next component reports
+ * it.  The leaf keeps EEXIST. */
+[[nodiscard]] constexpr int mkdirp_error(int mkdir_errno, int lookup_error, bool mid_path) noexcept
+{
+    if (mkdir_errno != EEXIST || !mid_path)
+        return mkdir_errno;
+    return lookup_error;
+}
+
+static_assert(mkdirp_error(EEXIST, ENOTDIR, true) == ENOTDIR);
+static_assert(mkdirp_error(EEXIST, ELOOP, true) == ELOOP);
+static_assert(mkdirp_error(EEXIST, ENOENT, true) == ENOENT);
+static_assert(mkdirp_error(EEXIST, ENOENT, false) == EEXIST);
+static_assert(mkdirp_error(EACCES, ENOENT, true) == EACCES);
 
 /*
  * Collapse consecutive path separators to a single separator.
@@ -136,7 +162,7 @@ extern "C" int mkdirp(const char *path, mode_t mode)
          * desired state; skip mkdir so Windows cannot report EACCES for a
          * directory another process is scanning. */
         const std::string prefix = pathname.substr(0, pos);
-        if (path_is_directory(prefix))
+        if (prefix_lookup_error(prefix) == 0)
             continue;
         const int rc = vmaf_mkdir_utf8(prefix.c_str(), mode);
         if (rc != 0) {
@@ -144,11 +170,10 @@ extern "C" int mkdirp(const char *path, mode_t mode)
             /* A concurrent creator (or a scanner holding the new directory)
              * can make mkdir fail after the directory exists.  Accept that
              * state, but keep the original error for a file or a real failure. */
-            if (path_is_directory(prefix))
+            const int lookup_error = prefix_lookup_error(prefix);
+            if (lookup_error == 0)
                 continue;
-            /* A file in the middle of the path is ENOTDIR for the full path, as
-             * `mkdir -p` reports it; the leaf itself keeps EEXIST. */
-            errno = (mkdir_errno == EEXIST && pos < pathname.size()) ? ENOTDIR : mkdir_errno;
+            errno = mkdirp_error(mkdir_errno, lookup_error, pos < pathname.size());
             return -1;
         }
     }

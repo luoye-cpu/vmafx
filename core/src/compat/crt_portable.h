@@ -110,7 +110,10 @@ static inline const char *vmaf_strerror_portable(int err, char *buf, size_t len)
 #else
     /* NOLINTNEXTLINE(concurrency-mt-unsafe) — single-threaded callers only, see above. */
     const char *text = strerror(err);
-    (void)snprintf(buf, len, "%s", text != NULL ? text : "unknown error");
+    /* A text longer than len - 1 bytes is cut; buf stays NUL-terminated. */
+    if (snprintf(buf, len, "%s", text != NULL ? text : "unknown error") < 0) {
+        return "unknown error";
+    }
 #endif
     return buf;
 }

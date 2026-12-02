@@ -44,6 +44,7 @@
 
 #include "compat/crt_portable.h"
 #include "feature/mkdirp.h"
+#include "mu_table.h"
 #include "test.h"
 #include "test_fopen.h"
 
@@ -87,25 +88,33 @@ static char *portable_mkdtemp(char *tmpl, size_t tmpl_len)
 #define RMDIR(p) (void)rmdir(p)
 #endif
 
-/* A mu_assert message for a mkdirp() call that failed: the expectation, the
- * path and the errno with its text.  mu_assert returns the message out of the
- * test, so it lives on the heap (the flawfinder-new gate also refuses new
- * fixed-size char arrays); a failing run prints it and exits.  A message
- * longer than the buffer is cut, never overrun. */
-#define MKDIRP_FAILURE_LEN 1024
+/* Report a mkdirp() call that failed: print the path and the errno with its
+ * text to stderr, then hand the expectation back as the mu_assert message.
+ * The message is the caller's string literal, so the runner frees nothing.
+ * The errno text lives on the heap (the flawfinder-new gate refuses new
+ * fixed-size char arrays). */
 #define MKDIRP_ERRTEXT_LEN 128
 
 static char *mkdirp_failure(const char *expect, const char *path, int err)
 {
     char *errbuf = (char *)malloc(MKDIRP_ERRTEXT_LEN);
     const char *text = vmaf_strerror_portable(err, errbuf, errbuf != NULL ? MKDIRP_ERRTEXT_LEN : 0);
-    char *msg = (char *)malloc(MKDIRP_FAILURE_LEN);
-    if (msg != NULL) {
-        (void)snprintf(msg, MKDIRP_FAILURE_LEN, "%s: mkdirp(\"%s\") failed with errno %d (%s)",
-                       expect, path, err, text);
-    }
+    const int written =
+        fprintf(stderr, "%s: mkdirp(\"%s\") failed with errno %d (%s)\n", expect, path, err, text);
     free(errbuf);
-    return msg != NULL ? msg : (char *)expect;
+    if (written < 0)
+        return "mkdirp failed and its path and errno could not be written to stderr";
+    return (char *)expect;
+}
+
+/* Remove an empty directory; 0 on success, -1 with errno set on failure. */
+static int remove_dir(const char *path)
+{
+#ifdef _WIN32
+    return _rmdir(path);
+#else
+    return rmdir(path);
+#endif
 }
 
 static char *test_mkdirp_null_path(void)
@@ -226,99 +235,236 @@ static char *test_mkdirp_normalize_double_slash(void)
     return NULL;
 }
 
-static int prepare_regular_file_prefix_case(char **tmpl_out, char **file_out, char **below_out)
+#define CASE_DIR_LEN 260
+#define CASE_PATH_LEN 512
+
+/* One temporary directory holding one entry: dir, dir/<entry> and a path
+ * below the entry.  Every member is NULL or a heap buffer the case owns. */
+struct entry_case {
+    char *dir;
+    char *entry;
+    char *below;
+};
+
+/* "<dir><suffix>" in a new heap buffer; NULL on allocation failure or when
+ * the path does not fit. */
+static char *case_path(const char *dir, const char *suffix)
 {
-    char *tmpl = (char *)malloc(260);
-    if (tmpl == NULL)
-        return -1;
-
-    if (MKDTEMP(tmpl, 260) == NULL) {
-        free(tmpl);
-        return -1;
-    }
-
-    char *file = (char *)malloc(512);
-    if (file == NULL) {
-        free(tmpl);
-        return -1;
-    }
-
-    char *below = (char *)malloc(512);
-    if (below == NULL) {
-        free(file);
-        free(tmpl);
-        return -1;
-    }
-    (void)snprintf(file, 512, "%s/file", tmpl);
-    (void)snprintf(below, 512, "%s/file/leaf", tmpl);
-
-    FILE *fp = vmaf_test_fopen(file, "w");
-    if (fp == NULL) {
-        free(file);
-        free(below);
-        free(tmpl);
-        return -1;
-    }
-    if (fclose(fp) != 0) {
-        (void)remove(file);
-        free(file);
-        free(below);
-        free(tmpl);
-        return -1;
-    }
-
-    *tmpl_out = tmpl;
-    *file_out = file;
-    *below_out = below;
-    return 0;
+    char *out = (char *)malloc(CASE_PATH_LEN);
+    if (out == NULL)
+        return NULL;
+    const int n = snprintf(out, CASE_PATH_LEN, "%s%s", dir, suffix);
+    if (n > 0 && n < CASE_PATH_LEN)
+        return out;
+    free(out);
+    return NULL;
 }
 
-static void cleanup_regular_file_prefix_case(char *tmpl, char *file, char *below)
+static void free_entry_case(struct entry_case *c)
 {
-    (void)remove(file);
-    RMDIR(tmpl);
-    free(file);
-    free(below);
-    free(tmpl);
+    free(c->below);
+    free(c->entry);
+    free(c->dir);
+    c->below = NULL;
+    c->entry = NULL;
+    c->dir = NULL;
+}
+
+/* Create the temporary directory of an entry case and the paths
+ * dir<entry_suffix> and dir<below_suffix>.  0 on success; -1 on failure,
+ * after which the directory is gone and every buffer is freed (-2 when the
+ * directory could not be removed either). */
+static int open_entry_case(struct entry_case *c, const char *entry_suffix, const char *below_suffix)
+{
+    c->entry = NULL;
+    c->below = NULL;
+    c->dir = (char *)malloc(CASE_DIR_LEN);
+    if (c->dir == NULL)
+        return -1;
+    if (MKDTEMP(c->dir, CASE_DIR_LEN) == NULL) {
+        free_entry_case(c);
+        return -1;
+    }
+    c->entry = case_path(c->dir, entry_suffix);
+    c->below = case_path(c->dir, below_suffix);
+    if (c->entry != NULL && c->below != NULL)
+        return 0;
+    const int removed = remove_dir(c->dir);
+    free_entry_case(c);
+    return removed == 0 ? -1 : -2;
+}
+
+/* Remove the entry (if any) and the directory of an entry case, then free its
+ * buffers.  0 when both are gone, -1 otherwise. */
+static int close_entry_case(struct entry_case *c)
+{
+    errno = 0;
+    const int entry_gone = remove(c->entry) == 0 || errno == ENOENT;
+    const int dir_gone = remove_dir(c->dir) == 0;
+    free_entry_case(c);
+    return entry_gone && dir_gone ? 0 : -1;
+}
+
+/* A regular file at path; 0 on success, -1 on failure. */
+static int create_regular_file(const char *path)
+{
+    FILE *fp = vmaf_test_fopen(path, "w");
+    if (fp == NULL)
+        return -1;
+    return fclose(fp) == 0 ? 0 : -1;
 }
 
 static char *test_mkdirp_regular_file_prefix(void)
 {
     /* A regular file is not a directory: mkdirp must fail on the file itself
-     * (EEXIST, as `mkdir -p` reports) and on any path below it (ENOTDIR).
-     * Keep setup and teardown in helpers so every failure path owns no
-     * buffer and the test body stays within the tidy branch threshold. */
-    char *tmpl = NULL;
-    char *file = NULL;
-    char *below = NULL;
-    const int setup = prepare_regular_file_prefix_case(&tmpl, &file, &below);
-    mu_assert("preparing the regular-file prefix case must succeed", setup == 0);
+   * (EEXIST, as `mkdir -p` reports) and on any path below it (ENOTDIR).
+   * Setup and teardown live in helpers so every failure path owns no
+   * buffer and the test body stays within the tidy branch threshold. */
+    struct entry_case c = {NULL, NULL, NULL};
+    mu_assert("preparing the regular-file prefix case must succeed",
+              open_entry_case(&c, "/file", "/file/leaf") == 0);
+    if (create_regular_file(c.entry) != 0) {
+        mu_assert("removing the regular-file prefix case must succeed", close_entry_case(&c) == 0);
+        return "creating the regular file must succeed";
+    }
 
     errno = 0;
-    const int rc_file = mkdirp(file, 0770);
+    const int rc_file = mkdirp(c.entry, 0770);
     const int errno_file = errno;
     errno = 0;
-    const int rc_below = mkdirp(below, 0770);
+    const int rc_below = mkdirp(c.below, 0770);
     const int errno_below = errno;
-
-    cleanup_regular_file_prefix_case(tmpl, file, below);
+    const int closed = close_entry_case(&c);
 
     mu_assert("mkdirp on a regular file must fail with EEXIST",
               rc_file == -1 && errno_file == EEXIST);
     mu_assert("mkdirp below a regular file must fail with ENOTDIR",
               rc_below == -1 && errno_below == ENOTDIR);
+    mu_assert("removing the regular-file prefix case must succeed", closed == 0);
     return NULL;
 }
 
+#ifndef _WIN32
+/* A symbolic link to target in the middle of the path.  When the link does
+ * not resolve to a directory, mkdirp below it must fail with the errno of the
+ * failed lookup (what mkdir on the next component reports), and mkdirp on the
+ * link itself must fail with EEXIST.  Windows skips these cases: creating a
+ * symbolic link there needs SeCreateSymbolicLinkPrivilege or developer mode,
+ * which CI runners do not grant; the static_asserts on mkdirp_error() in
+ * mkdirp.cpp pin the same errno mapping on every platform. */
+static char *check_link_prefix(const char *target, int expect_below, const char *expect_msg)
+{
+    struct entry_case c = {NULL, NULL, NULL};
+    mu_assert("preparing the symlink prefix case must succeed",
+              open_entry_case(&c, "/link", "/link/leaf") == 0);
+    if (symlink(target, c.entry) != 0) {
+        mu_assert("removing the symlink prefix case must succeed", close_entry_case(&c) == 0);
+        return "creating the symbolic link must succeed";
+    }
+
+    errno = 0;
+    const int rc_link = mkdirp(c.entry, 0770);
+    const int errno_link = errno;
+    errno = 0;
+    const int rc_below = mkdirp(c.below, 0770);
+    const int errno_below = errno;
+    const int closed = close_entry_case(&c);
+
+    mu_assert("mkdirp on a symlink that is not a directory must fail with EEXIST",
+              rc_link == -1 && errno_link == EEXIST);
+    if (rc_below != -1 || errno_below != expect_below)
+        return (char *)expect_msg;
+    mu_assert("removing the symlink prefix case must succeed", closed == 0);
+    return NULL;
+}
+
+static char *test_mkdirp_symlink_loop_prefix(void)
+{
+    /* The link names itself, so every lookup through it fails with ELOOP. */
+    return check_link_prefix("link", ELOOP, "mkdirp below a symlink loop must fail with ELOOP");
+}
+
+static char *test_mkdirp_dangling_symlink_prefix(void)
+{
+    return check_link_prefix("missing", ENOENT,
+                             "mkdirp below a dangling symlink must fail with ENOENT");
+}
+#endif
+
+static char *test_strerror_portable_no_buffer(void)
+{
+    /* Without a buffer the helper must return its fallback and write
+   * nothing. */
+    char *buf = (char *)malloc(8);
+    mu_assert("allocating the errno text buffer must succeed", buf != NULL);
+    memset(buf, 'x', 8);
+    const char *no_buf = vmaf_strerror_portable(EINVAL, NULL, 8);
+    const char *zero_len = vmaf_strerror_portable(EINVAL, buf, 0);
+    const int untouched = buf[0] == 'x';
+    free(buf);
+
+    mu_assert("a NULL buffer must give the fallback text", strcmp(no_buf, "unknown error") == 0);
+    mu_assert("a zero-length buffer must give the fallback text",
+              strcmp(zero_len, "unknown error") == 0);
+    mu_assert("a zero-length buffer must stay untouched", untouched);
+    return NULL;
+}
+
+static char *test_strerror_portable_text_and_cut(void)
+{
+    /* A large buffer receives the errno text; a short one receives a cut,
+   * NUL-terminated copy (or the fallback) and nothing past its length. */
+    char *full = (char *)malloc(MKDIRP_ERRTEXT_LEN);
+    mu_assert("allocating the errno text buffer must succeed", full != NULL);
+    const char *text = vmaf_strerror_portable(ENOENT, full, MKDIRP_ERRTEXT_LEN);
+    const int text_ok = text == full && full[0] != '\0';
+    free(full);
+    mu_assert("a large buffer must receive the errno text", text_ok);
+
+    char *cut = (char *)malloc(8);
+    mu_assert("allocating the short errno text buffer must succeed", cut != NULL);
+    memset(cut, 'x', 8);
+    const char *short_text = vmaf_strerror_portable(ENOENT, cut, 4);
+    const int cut_ok =
+        short_text == cut ? cut[3] == '\0' : strcmp(short_text, "unknown error") == 0;
+    const int tail_untouched = cut[4] == 'x' && cut[7] == 'x';
+    free(cut);
+    mu_assert("a short buffer must receive a NUL-terminated cut", cut_ok);
+    mu_assert("a short buffer must not be written past its length", tail_untouched);
+    return NULL;
+}
+
+/* Tables keep run_tests() within the tidy branch threshold (mu_table.h). */
+static const MuTest common_tests[] = {
+    MU_TEST(test_mkdirp_null_path),
+    MU_TEST(test_mkdirp_existing_drive_root),
+    MU_TEST(test_mkdirp_single_level),
+    MU_TEST(test_mkdirp_idempotent_eexist),
+    MU_TEST(test_mkdirp_normalize_double_slash),
+    MU_TEST(test_mkdirp_regular_file_prefix),
+    MU_TEST(test_strerror_portable_no_buffer),
+    MU_TEST(test_strerror_portable_text_and_cut),
+};
+
+#ifndef _WIN32
+/* The link cases need POSIX symlink(). */
+static const MuTest symlink_tests[] = {
+    MU_TEST(test_mkdirp_symlink_loop_prefix),
+    MU_TEST(test_mkdirp_dangling_symlink_prefix),
+};
+#endif
+
+/* Run the mkdirp tests and return the first failure message, or NULL on success. */
 char *run_tests(void)
 {
-    mu_run_test(test_mkdirp_null_path);
-    mu_run_test(test_mkdirp_existing_drive_root);
-    mu_run_test(test_mkdirp_single_level);
-    mu_run_test(test_mkdirp_idempotent_eexist);
-    mu_run_test(test_mkdirp_normalize_double_slash);
-    mu_run_test(test_mkdirp_regular_file_prefix);
+    char *msg = mu_run_table(common_tests, MU_TABLE_LEN(common_tests));
+    if (msg)
+        return msg;
+#ifndef _WIN32
+    return mu_run_table(symlink_tests, MU_TABLE_LEN(symlink_tests));
+#else
     return NULL;
+#endif
 }
 
 /* NOLINTEND(modernize-use-nullptr) */
