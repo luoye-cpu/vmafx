@@ -36,6 +36,7 @@
 #include <unistd.h>
 #endif
 
+#include "compat/crt_portable.h"
 #include "feature/mkdirp.h"
 #include "test.h"
 #include "test_fopen.h"
@@ -85,6 +86,27 @@ static int remove_dir(const char *p)
 }
 #define RMDIR(p) (void)remove_dir(p)
 
+/* A mu_assert message for a mkdirp() call that failed: the expectation, the
+ * path and the errno with its text.  mu_assert returns the message out of the
+ * test, so it lives on the heap (the flawfinder-new gate also refuses new
+ * fixed-size char arrays); a failing run prints it and exits.  A message
+ * longer than the buffer is cut, never overrun. */
+#define MKDIRP_FAILURE_LEN 1024
+#define MKDIRP_ERRTEXT_LEN 128
+
+static char *mkdirp_failure(const char *expect, const char *path, int err)
+{
+    char *errbuf = (char *)malloc(MKDIRP_ERRTEXT_LEN);
+    const char *text = vmaf_strerror_portable(err, errbuf, errbuf != NULL ? MKDIRP_ERRTEXT_LEN : 0);
+    char *msg = (char *)malloc(MKDIRP_FAILURE_LEN);
+    if (msg != NULL) {
+        (void)snprintf(msg, MKDIRP_FAILURE_LEN, "%s: mkdirp(\"%s\") failed with errno %d (%s)",
+                       expect, path, err, text);
+    }
+    free(errbuf);
+    return msg != NULL ? msg : (char *)expect;
+}
+
 static char *test_mkdirp_null_path(void)
 {
     int rc = mkdirp(NULL, 0770);
@@ -102,8 +124,10 @@ static char *test_mkdirp_single_level(void)
     char path[256];
     (void)snprintf(path, sizeof(path), "%s/leaf", parent);
 
+    errno = 0;
     int rc = mkdirp(path, 0770);
-    mu_assert("mkdirp single-level must succeed", rc == 0);
+    if (rc != 0)
+        return mkdirp_failure("mkdirp single-level must succeed", path, errno);
 
     /* Cleanup. */
     const int rc_rm = remove_dir(path);
@@ -131,10 +155,15 @@ static char *test_mkdirp_existing_drive_root(void)
     root[1] = ':';
     root[2] = '\\';
     root[3] = '\0';
+    errno = 0;
     int rc = mkdirp(root, 0770);
+    char *msg = NULL;
+    if (rc != 0)
+        msg = mkdirp_failure("mkdirp on an existing drive root must return 0", root, errno);
     free(root);
     free(windir);
-    mu_assert("mkdirp on an existing drive root must return 0", rc == 0);
+    if (msg != NULL)
+        return msg;
 #endif
     return NULL;
 }
