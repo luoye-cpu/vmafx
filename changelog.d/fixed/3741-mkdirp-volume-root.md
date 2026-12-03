@@ -16,8 +16,9 @@
   with `FindFirstFileW()` before looking up the temporary directory. Only
   `ERROR_FILE_NOT_FOUND` counts as an empty enumeration. If enumeration is
   denied, the test looks up the known directory and exits 77 only if that
-  lookup also reports a share-unavailable error. A root error that directly
-  reports an unavailable share, host or network also exits 77. Other
+  lookup reports `ERROR_ACCESS_DENIED` or `ERROR_BAD_NET_NAME`. Any other
+  lookup error fails. A root error that directly reports an unavailable share,
+  host or network also exits 77. Other
   enumeration errors, a failed `FindClose()` and any lookup error after an
   answered enumeration fail the test
   (issue 3741, PR 3725;
