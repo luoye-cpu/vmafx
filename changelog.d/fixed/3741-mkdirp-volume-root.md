@@ -13,10 +13,13 @@
   each created leaf; `test_mkdirp` covers the refusals and a tree created
   through an extended-length drive path; `test_mkdirp_unc` creates a tree
   through the local administrative share. It enumerates `\\localhost\<drive>$\*`
-  with `FindFirstFileW()` before looking up the temporary directory. An empty
-  enumeration counts as a response. The test exits 77 when the share, host or
-  network is unavailable or the account is refused. Other enumeration errors,
-  a failed `FindClose()` and any lookup error below the share root fail the test
+  with `FindFirstFileW()` before looking up the temporary directory. Only
+  `ERROR_FILE_NOT_FOUND` counts as an empty enumeration. If enumeration is
+  denied, the test looks up the known directory and exits 77 only if that
+  lookup also reports a share-unavailable error. A root error that directly
+  reports an unavailable share, host or network also exits 77. Other
+  enumeration errors, a failed `FindClose()` and any lookup error after an
+  answered enumeration fail the test
   (issue 3741, PR 3725;
   [mkdirp.cpp](core/src/feature/mkdirp.cpp),
   [test_mkdirp.c](core/test/test_mkdirp.c),
