@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -298,6 +300,28 @@ func TestParseVMAFVersionTextBoundsNoise(t *testing.T) {
 		t.Errorf("version = %q, want empty", got)
 	}
 }
+
+// TestExecRunnerWaitDelayBoundsDescendantPipes pins the timeout bound: a
+// descendant that inherits stdout/stderr must not keep Wait alive past
+// WaitDelay after the context kills the direct child.
+func TestExecRunnerWaitDelayBoundsDescendantPipes(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell and background process semantics are required")
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skipf("no POSIX shell: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, _ = ExecRunner(ctx, []string{sh, "-c", "sleep 8 & sleep 30"})
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("ExecRunner took %v with a descendant holding the pipes, want under 5s", elapsed)
+	}
+}
+
 func TestParseVMAFVersionTextDropsVersionPastLineCap(t *testing.T) {
 	t.Parallel()
 

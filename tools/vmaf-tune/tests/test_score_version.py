@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -184,6 +185,19 @@ def test_probe_capture_is_bounded() -> None:
     completed = _run_probe_process([sys.executable, "-c", script], 5.0)
     assert len(completed.stdout) <= _VERSION_OUTPUT_LIMIT
     assert "3.2.1" not in completed.stdout
+
+
+def test_probe_drain_is_bounded_when_descendant_holds_pipes() -> None:
+    """A grandchild holding stdout must not make the probe outlive its timeout."""
+    script = (
+        "import subprocess, sys, time\n"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)'])\n"
+        "time.sleep(30)\n"
+    )
+    start = time.monotonic()
+    _run_probe_process([sys.executable, "-c", script], 0.5)
+    elapsed = time.monotonic() - start
+    assert elapsed < 5.0, f"probe took {elapsed:.2f}s with a descendant holding the pipes"
 
 
 def test_probe_single_flight_python(tmp_path: Path) -> None:

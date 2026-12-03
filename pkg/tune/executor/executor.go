@@ -128,6 +128,10 @@ func execRunner(ctx context.Context, argv []string, limit int) (CommandResult, e
 	// tail is a fixed flag shape plus CLI-supplied paths; vmaf-tune is a
 	// dev-time tool, not an RPC surface.
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	// A descendant that inherits stdout/stderr can keep the pipes open after
+	// the child exits; WaitDelay bounds Wait so a 5 s probe cannot outlive its
+	// context by the descendant's lifetime.
+	cmd.WaitDelay = 2 * time.Second
 	stdout := &cappedBuilder{limit: limit}
 	stderr := &cappedBuilder{limit: limit}
 	cmd.Stdout = stdout

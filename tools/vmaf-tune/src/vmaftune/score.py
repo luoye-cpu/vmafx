@@ -116,6 +116,7 @@ _VERSION_TOKEN_RE = re.compile(r"^[vV]?[0-9]+\.[0-9]+")
 # results are deliberately not cached; a transient miss must be retryable.
 _VERSION_PROBE_TIMEOUT_S = 5.0
 _VERSION_OUTPUT_LIMIT = 64 * 1024
+_VERSION_PROBE_DRAIN_S = 1.0
 _VERSION_LINE_LIMIT = 200
 _VERSION_PROBE_CACHE: dict[str, tuple[str, tuple[int, int] | None]] = {}
 _VERSION_PROBE_INFLIGHT: dict[str, threading.Event] = {}
@@ -196,7 +197,9 @@ def _run_probe_process(argv: list[str], timeout: float) -> subprocess.CompletedP
     child keeps draining instead of blocking on a full pipe.
     """
     # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit -- list-form argv; the binary path is operator-configured, never a shell string.
-    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    proc = subprocess.Popen(  # nosec B603 -- list-form argv, operator-configured binary, no shell.
+        argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
     assert proc.stdout is not None and proc.stderr is not None
     out_chunks: list[bytes] = []
     err_chunks: list[bytes] = []
@@ -219,10 +222,13 @@ def _run_probe_process(argv: list[str], timeout: float) -> subprocess.CompletedP
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.wait()
+    # A descendant can keep a pipe open past the child; bound the drain.
+    deadline = time.monotonic() + _VERSION_PROBE_DRAIN_S
     for reader in readers:
-        reader.join()
-    proc.stdout.close()
-    proc.stderr.close()
+        reader.join(timeout=max(0.0, deadline - time.monotonic()))
+    if not any(reader.is_alive() for reader in readers):
+        proc.stdout.close()
+        proc.stderr.close()
     # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit -- CompletedProcess is a value object, not a process launch.
     return subprocess.CompletedProcess(
         argv,
