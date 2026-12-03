@@ -812,7 +812,18 @@ static char *plan_euro_fixture(const char *temp_base, struct euro_fixture_plan *
     return NULL;
 }
 
-static char *run_euro_fixture_at_base(const char *temp_base, int require_extended)
+typedef char *(*euro_fixture_runner)(void *context, const char *base, size_t euro_count,
+                                     size_t units, size_t bytes);
+
+static char *run_euro_filesystem_fixture(void *context, const char *base, size_t euro_count,
+                                         size_t units, size_t bytes)
+{
+    (void)context;
+    return run_euro_fixture(base, euro_count, units, bytes);
+}
+
+static char *run_euro_fixture_at_base(const char *temp_base, int require_extended,
+                                      euro_fixture_runner runner, void *context)
 {
     struct euro_fixture_plan plan;
     mu_assert_msg(plan_euro_fixture(temp_base, &plan));
@@ -821,7 +832,7 @@ static char *run_euro_fixture_at_base(const char *temp_base, int require_extende
 
     char *msg = "the fallback must use the extended-length prefix";
     if (plan.fallback == NULL || is_extended_path(plan.spelling))
-        msg = run_euro_fixture(plan.spelling, plan.euro_count, plan.base_units, plan.base_bytes);
+        msg = runner(context, plan.spelling, plan.euro_count, plan.base_units, plan.base_bytes);
     free(plan.fallback);
     return msg;
 }
@@ -855,7 +866,7 @@ static char *test_mkdirp_non_ascii_parent(void)
 {
     char *base = temp_base_utf8();
     mu_assert("reading the temporary directory must succeed", base != NULL);
-    char *msg = run_euro_fixture_at_base(base, 0);
+    char *msg = run_euro_fixture_at_base(base, 0, run_euro_filesystem_fixture, NULL);
     free(base);
     return msg;
 }
@@ -870,8 +881,9 @@ static char *test_mkdirp_non_ascii_extended_parent(void)
     free(base);
     if (msg == NULL) {
         char *padded_base = case_path(padding, "\\");
-        msg = padded_base != NULL ? run_euro_fixture_at_base(padded_base, 1) :
-                                    "spelling the padded base must succeed";
+        msg = padded_base != NULL ?
+                  run_euro_fixture_at_base(padded_base, 1, run_euro_filesystem_fixture, NULL) :
+                  "spelling the padded base must succeed";
         free(padded_base);
         msg = finish_case(teardown_remove(padding, 0, 0), msg,
                           "removing the ASCII padding directory must succeed");
@@ -954,6 +966,85 @@ static char *test_euro_fixture_plan(void)
         mu_assert_msg(msg);
     }
     return NULL;
+}
+
+struct euro_fixture_call {
+    const char *expected_prefix;
+    const char *expected_suffix;
+    char *message;
+    size_t calls;
+    size_t euro_count;
+    size_t units;
+    size_t bytes;
+    int spelling_matches;
+};
+
+static char *record_euro_fixture_call(void *context, const char *base, size_t euro_count,
+                                      size_t units, size_t bytes)
+{
+    struct euro_fixture_call *call = context;
+    const size_t prefix_len = strnlen(call->expected_prefix, CASE_PATH_LEN);
+    ++call->calls;
+    /* SAFETY: the prefix match establishes the spelling offset. */
+    call->spelling_matches = strncmp(base, call->expected_prefix, prefix_len) == 0 &&
+                             strcmp(&base[prefix_len], call->expected_suffix) == 0;
+    call->euro_count = euro_count;
+    call->units = units;
+    call->bytes = bytes;
+    return call->message;
+}
+
+static char *check_euro_fixture_call(const char *base, int require_extended,
+                                     struct euro_fixture_call *call)
+{
+    struct euro_fixture_plan plan;
+    mu_assert_msg(plan_euro_fixture(base, &plan));
+    free(plan.fallback);
+    const size_t base_len = strnlen(base, CASE_PATH_LEN);
+    char *msg = run_euro_fixture_at_base(base, require_extended, record_euro_fixture_call, call);
+    mu_assert("the Euro fixture runner must be called once", call->calls == 1u);
+    mu_assert("the runner must receive the expected UNC spelling", call->spelling_matches);
+    mu_assert("the runner must receive the planned Euro count",
+              call->euro_count == plan.euro_count);
+    mu_assert("the runner must receive the original ASCII base lengths",
+              call->units == base_len && call->bytes == base_len);
+    mu_assert("the caller must return the runner's message unchanged", msg == call->message);
+    return NULL;
+}
+
+static char *test_euro_fixture_runner(void)
+{
+    const char *short_base = "\\\\server\\share\\temp\\";
+    struct euro_fixture_call ordinary = {.expected_prefix = "", .expected_suffix = short_base};
+    mu_assert_msg(check_euro_fixture_call(short_base, 0, &ordinary));
+
+    struct euro_fixture_call rejected = {.expected_prefix = "", .expected_suffix = short_base};
+    char *msg = run_euro_fixture_at_base(short_base, 1, record_euro_fixture_call, &rejected);
+    mu_assert("the runner must not be called when the ordinary budget suffices",
+              rejected.calls == 0u);
+    mu_assert("requiring an extended spelling must reject a short base",
+              msg != NULL && strcmp(msg, "the padded base must exhaust the ordinary budget") == 0);
+
+    char runner_message[] = "Euro fixture runner failure";
+    struct euro_fixture_call forwarded = {
+        .expected_prefix = "", .expected_suffix = short_base, .message = runner_message};
+    mu_assert_msg(check_euro_fixture_call(short_base, 0, &forwarded));
+
+    const size_t padded_len = 230u;
+    char *base = case_path(short_base, "");
+    mu_assert("allocating the padded UNC base must succeed", base != NULL);
+    const size_t len = strnlen(base, CASE_PATH_LEN);
+    /* SAFETY: short_base is an ASCII literal shorter than padded_len,
+     * which leaves space for a separator and NUL in CASE_PATH_LEN. */
+    fill_bytes(&base[len], padded_len - len - 1u, 'p');
+    base[padded_len - 1u] = '\\';
+    base[padded_len] = '\0';
+    /* SAFETY: skip the two leading backslashes of the UNC base. */
+    struct euro_fixture_call extended = {.expected_prefix = "\\\\?\\UNC\\",
+                                         .expected_suffix = &base[2]};
+    msg = check_euro_fixture_call(base, 1, &extended);
+    free(base);
+    return msg;
 }
 #endif
 
@@ -1103,6 +1194,7 @@ static const MuTest windows_tests[] = {
     MU_TEST(test_euro_parent_budget),
     MU_TEST(test_euro_extended_spelling),
     MU_TEST(test_euro_fixture_plan),
+    MU_TEST(test_euro_fixture_runner),
 };
 #else
 /* The link cases need POSIX symlink(); the long-name case needs NAME_MAX.
