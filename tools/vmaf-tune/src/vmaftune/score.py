@@ -195,6 +195,7 @@ def _run_probe_process(argv: list[str], timeout: float) -> subprocess.CompletedP
     timeout. Read both pipes concurrently and discard bytes past the cap; the
     child keeps draining instead of blocking on a full pipe.
     """
+    # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit -- list-form argv; the binary path is operator-configured, never a shell string.
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     assert proc.stdout is not None and proc.stderr is not None
     out_chunks: list[bytes] = []
@@ -222,6 +223,7 @@ def _run_probe_process(argv: list[str], timeout: float) -> subprocess.CompletedP
         reader.join()
     proc.stdout.close()
     proc.stderr.close()
+    # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit -- CompletedProcess is a value object, not a process launch.
     return subprocess.CompletedProcess(
         argv,
         proc.returncode,
