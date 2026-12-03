@@ -108,6 +108,7 @@ class ScoreResult:
 # ``VMAFX version``, hence the optional ``X``. See ``version_from_report`` and
 # ``probe_vmaf_version`` for the reads that do work on a piped run (#3733).
 _VMAF_VERSION_RE = re.compile(r"VMAFX? version[: ]+(\S+)")
+_VERSION_TOKEN_RE = re.compile(r"^[vV]?[0-9]+\.[0-9]+")
 
 # ``vmaf --version`` is cheap but a crash-heavy run would otherwise re-probe
 # for every failed row. Cache successful probes keyed by the resolved binary
@@ -122,7 +123,12 @@ _VERSION_PROBE_LOCK = threading.Lock()
 
 
 def _version_probe_identity(vmaf_bin: str) -> tuple[str, tuple[int, int] | None]:
-    """Return the resolved binary path and a cheap stat identity."""
+    """Return the resolved binary path and a cheap stat identity.
+
+    A replacement with the same size and mtime is indistinguishable here; the
+    identity is deliberately cheap, and that caveat is documented rather than
+    papered over. A failed stat returns ``None`` and is treated as a cache miss.
+    """
     path = shutil.which(vmaf_bin) or vmaf_bin
     try:
         stat = Path(path).stat()
@@ -162,9 +168,66 @@ def parse_version_text(text: str) -> str:
                 return fields[2]
             if len(fields) >= 2:
                 return fields[1]
-        elif len(fields) == 1 and any(ch.isdigit() for ch in fields[0]):
+        elif len(fields) == 1 and _VERSION_TOKEN_RE.match(fields[0]):
             return fields[0]
     return ""
+
+
+def _drain_probe_stream(stream: Any, chunks: list[bytes], limit: int) -> None:
+    """Drain a pipe, retaining only the first ``limit`` bytes."""
+    total = 0
+    while True:
+        chunk = stream.read(8192)
+        if not chunk:
+            return
+        if total >= limit:
+            continue
+        take = min(len(chunk), limit - total)
+        chunks.append(chunk[:take])
+        total += take
+
+
+def _run_probe_process(argv: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+    """Run a probe with bounded pipe capture.
+
+    ``subprocess.run(capture_output=True)`` waits for EOF before handing back
+    the output, so a noisy ``vmaf --version`` can fill memory even with a
+    timeout. Read both pipes concurrently and discard bytes past the cap; the
+    child keeps draining instead of blocking on a full pipe.
+    """
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert proc.stdout is not None and proc.stderr is not None
+    out_chunks: list[bytes] = []
+    err_chunks: list[bytes] = []
+    readers = [
+        threading.Thread(
+            target=_drain_probe_stream,
+            args=(proc.stdout, out_chunks, _VERSION_OUTPUT_LIMIT),
+            daemon=True,
+        ),
+        threading.Thread(
+            target=_drain_probe_stream,
+            args=(proc.stderr, err_chunks, _VERSION_OUTPUT_LIMIT),
+            daemon=True,
+        ),
+    ]
+    for reader in readers:
+        reader.start()
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+    for reader in readers:
+        reader.join()
+    proc.stdout.close()
+    proc.stderr.close()
+    return subprocess.CompletedProcess(
+        argv,
+        proc.returncode,
+        b"".join(out_chunks).decode("utf-8", "replace"),
+        b"".join(err_chunks).decode("utf-8", "replace"),
+    )
 
 
 def probe_vmaf_version(vmaf_bin: str, runner_fn: Any) -> str:
@@ -180,7 +243,7 @@ def probe_vmaf_version(vmaf_bin: str, runner_fn: Any) -> str:
     while True:
         with _VERSION_PROBE_LOCK:
             cached = _VERSION_PROBE_CACHE.get(key)
-            if cached is not None and cached[1] == identity:
+            if identity is not None and cached is not None and cached[1] == identity:
                 return cached[0]
             wait = _VERSION_PROBE_INFLIGHT.get(key)
             if wait is None:
@@ -191,13 +254,16 @@ def probe_vmaf_version(vmaf_bin: str, runner_fn: Any) -> str:
 
     version = ""
     try:
-        completed = runner_fn(
-            [key, "--version"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=_VERSION_PROBE_TIMEOUT_S,
-        )
+        if runner_fn is subprocess.run:
+            completed = _run_probe_process([key, "--version"], _VERSION_PROBE_TIMEOUT_S)
+        else:
+            completed = runner_fn(
+                [key, "--version"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=_VERSION_PROBE_TIMEOUT_S,
+            )
         version = parse_version_text(getattr(completed, "stdout", "") or "")
         if not version:
             version = parse_version_text(getattr(completed, "stderr", "") or "")
@@ -205,7 +271,7 @@ def probe_vmaf_version(vmaf_bin: str, runner_fn: Any) -> str:
         version = ""
     finally:
         with _VERSION_PROBE_LOCK:
-            if version:
+            if version and identity is not None:
                 _VERSION_PROBE_CACHE[key] = (version, identity)
             else:
                 _VERSION_PROBE_CACHE.pop(key, None)

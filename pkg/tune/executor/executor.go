@@ -80,8 +80,47 @@ type Runner func(ctx context.Context, argv []string) (CommandResult, error)
 
 // ExecRunner runs argv and captures both output streams. A non-zero exit is
 // reported through ExitCode, not err, so callers can tell "the tool said no"
-// from "the tool is not installed".
+// from "the tool is not installed". Capture is unbounded for encode and score
+// runs, whose output can be large; the short `--version` probe is capped so a
+// noisy binary cannot make the capture itself unbounded.
 func ExecRunner(ctx context.Context, argv []string) (CommandResult, error) {
+	limit := 0
+	if len(argv) > 1 && argv[1] == "--version" {
+		limit = vmafProbeMaxBytes
+	}
+	return execRunner(ctx, argv, limit)
+}
+
+// cappedBuilder keeps at most limit bytes while accepting every write, so a
+// noisy child that keeps writing does not block on a short write.
+type cappedBuilder struct {
+	strings.Builder
+	limit int
+}
+
+func (b *cappedBuilder) Write(p []byte) (int, error) {
+	n := len(p)
+	if b.limit <= 0 {
+		return b.Builder.Write(p)
+	}
+	remaining := b.limit - b.Builder.Len()
+	if remaining > 0 {
+		if len(p) > remaining {
+			p = p[:remaining]
+		}
+		_, _ = b.Builder.Write(p)
+	}
+	return n, nil
+}
+
+// execRunnerBounded is ExecRunner with a per-stream capture limit. It is used
+// only for the version probe; the probe parser also caps bytes and lines, but
+// the writer must stop the child from making the capture itself unbounded.
+func execRunnerBounded(ctx context.Context, argv []string) (CommandResult, error) {
+	return execRunner(ctx, argv, vmafProbeMaxBytes)
+}
+
+func execRunner(ctx context.Context, argv []string, limit int) (CommandResult, error) {
 	if len(argv) == 0 {
 		return CommandResult{ExitCode: 1}, fmt.Errorf("executor: empty argv")
 	}
@@ -89,9 +128,10 @@ func ExecRunner(ctx context.Context, argv []string) (CommandResult, error) {
 	// tail is a fixed flag shape plus CLI-supplied paths; vmaf-tune is a
 	// dev-time tool, not an RPC surface.
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	var stdout, stderr strings.Builder
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := &cappedBuilder{limit: limit}
+	stderr := &cappedBuilder{limit: limit}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 
 	err := cmd.Run()
 	result := CommandResult{Stdout: stdout.String(), Stderr: stderr.String()}
@@ -167,6 +207,15 @@ func BuildFFmpegCommand(req EncodeRequest, ffmpegBin string) ([]string, error) {
 // the two reads that do work on a piped run (#3733).
 var vmafVersionRE = regexp.MustCompile(`VMAFX? version[: ]+(\S+)`)
 
+// versionTokenRE accepts a bare version-shaped token: optional `v` prefix,
+// digits, and a dot. A lone number or a stray word containing a digit is not
+// a version and must not be accepted as one.
+var versionTokenRE = regexp.MustCompile(`^[vV]?[0-9]+\.[0-9]+`)
+
+func isVersionToken(text string) bool {
+	return versionTokenRE.MatchString(text)
+}
+
 // VMAFVersionFromReport returns the version libvmaf writes at the top of its
 // JSON report — the authoritative value for a run that produced a report,
 // because the binary writes it itself whether or not stderr is a terminal.
@@ -197,7 +246,7 @@ func ParseVMAFVersionText(text string) string {
 			if len(fields) >= 2 {
 				return fields[1]
 			}
-		case len(fields) == 1 && strings.ContainsAny(fields[0], "0123456789"):
+		case len(fields) == 1 && isVersionToken(fields[0]):
 			return fields[0]
 		}
 	}
@@ -246,7 +295,10 @@ var (
 
 // vmafProbeIdentity resolves the executable path and the stat fields that make
 // a cached version stale when the binary changes. A missing path still gets a
-// key so repeated misses share the same negative probe.
+// key, but a failed stat is a cache miss: a deleted binary must not keep
+// reporting the version it had before deletion. A replacement with the same
+// size and mtime is indistinguishable here; the identity is deliberately
+// cheap, and this caveat is documented rather than papered over.
 func vmafProbeIdentity(vmafBin string) (string, int64, time.Time, bool) {
 	path := vmafBin
 	if !strings.ContainsAny(vmafBin, `/\`) {
@@ -274,21 +326,25 @@ func ProbeVMAFVersion(ctx context.Context, vmafBin string, run Runner) string {
 		vmafBin = "vmaf"
 	}
 	if run == nil {
-		run = ExecRunner
+		run = execRunnerBounded
 	}
 	key, size, modTime, statOK := vmafProbeIdentity(vmafBin)
 
 	probeVMAFCacheMu.Lock()
 	if entry, hit := probeVMAFCache[key]; hit &&
-		(!statOK || (entry.size == size && entry.modTime.Equal(modTime))) {
+		statOK && entry.size == size && entry.modTime.Equal(modTime) {
 		version := entry.version
 		probeVMAFCacheMu.Unlock()
 		return version
 	}
 	if call, running := probeVMAFInflight[key]; running {
 		probeVMAFCacheMu.Unlock()
-		<-call.done
-		return call.version
+		select {
+		case <-call.done:
+			return call.version
+		case <-ctx.Done():
+			return ""
+		}
 	}
 	call := &vmafProbeCall{done: make(chan struct{})}
 	probeVMAFInflight[key] = call
@@ -305,7 +361,7 @@ func ProbeVMAFVersion(ctx context.Context, vmafBin string, run Runner) string {
 	}
 
 	probeVMAFCacheMu.Lock()
-	if version != "" {
+	if version != "" && statOK {
 		probeVMAFCache[key] = vmafProbeCacheEntry{version: version, size: size, modTime: modTime}
 	} else {
 		delete(probeVMAFCache, key)

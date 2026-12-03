@@ -55,7 +55,7 @@ from .encode import (
 from .encoder_stats import aggregate_stats
 from .hdr import HdrInfo, detect_hdr, hdr_codec_args, select_hdr_vmaf_model
 from .per_shot import ShotMetadata, _detect_shots_with_status, summarise_shots
-from .score import ScoreRequest, ScoreResult, probe_vmaf_version, run_score
+from .score import ScoreRequest, ScoreResult, run_score
 
 # Resolve ai/src so aiutils helpers are importable without requiring an
 # editable install of the ai package.  The repo layout is:
@@ -917,7 +917,7 @@ def _cell_row(
     the row is returned.
     """
     sweep.adapter.validate(preset, crf)
-    hit_row = _cached_row(sweep, preset, crf, score_runner)
+    hit_row = _cached_row(sweep, preset, crf)
     if hit_row is not None:
         return hit_row
 
@@ -1162,7 +1162,6 @@ def _cached_row(
     sweep: _Sweep,
     preset: str,
     crf: int,
-    score_runner: object | None = None,
 ) -> dict[str, Any] | None:
     """Return the cache-hit row of one cell; ``None`` on a miss or without a cache.
 
@@ -1173,7 +1172,7 @@ def _cached_row(
         return None
     cached = sweep.tune_cache.get(_cell_cache_key(sweep, preset, crf))
     if cached is not None and cached.row is not None:
-        return _cache_hit_row(sweep, cached, score_runner)
+        return _cache_hit_row(sweep, cached)
 
     # Secondary lookup: near-duplicate perceptual fingerprint (ADR-3372)
     if sweep.opts.near_dup_reuse and sweep.fingerprint is not None:
@@ -1189,7 +1188,7 @@ def _cached_row(
                         record.matched_src_sha256,
                     )
                     return None
-                return _cache_hit_row(sweep, cached_res, score_runner)
+                return _cache_hit_row(sweep, cached_res)
     return None
 
 
@@ -1198,16 +1197,16 @@ def _cached_row(
 _CACHE_PROVENANCE_KEYS: tuple[str, ...] = ("run_id", "timestamp", "encode_path")
 
 
-def _cache_hit_row(
-    sweep: _Sweep, cached: CachedResult, score_runner: object | None = None
-) -> dict[str, Any]:
+def _cache_hit_row(sweep: _Sweep, cached: CachedResult) -> dict[str, Any]:
     """Replay the miss row a cache entry stored, with fresh provenance.
 
     ``run_id`` and ``timestamp`` get a fresh stamp so downstream tools
     can tell the row came from cache; ``encode_path`` names the cached
-    artifact only with ``keep_encodes``. Rows written before #3733 carry
-    ``unknown`` as their binary version; refresh that one provenance column
-    from the configured binary so a cache hit still names the scorer.
+    artifact only with ``keep_encodes``. The stored
+    ``vmaf_binary_version`` is deliberately preserved even when it is
+    ``unknown``: the cache key does not include the binary, so probing the
+    currently configured binary would claim a provenance the cached score
+    does not have.
     """
     fresh = {
         "run_id": uuid.uuid4().hex,
@@ -1215,13 +1214,6 @@ def _cache_hit_row(
         "encode_path": str(cached.artifact_path) if sweep.opts.keep_encodes else "",
     }
     stored = dict(cached.row or {})
-    if str(stored.get("vmaf_binary_version", "")).strip().lower() in ("", "unknown"):
-        probed = probe_vmaf_version(
-            getattr(sweep.opts, "vmaf_bin", "vmaf"),
-            score_runner or subprocess.run,
-        )
-        if probed:
-            stored["vmaf_binary_version"] = probed
     if cached.near_dup is not None:
         stored["near_dup_match"] = True
         stored["near_dup_matched_src_sha256"] = cached.near_dup.matched_src_sha256

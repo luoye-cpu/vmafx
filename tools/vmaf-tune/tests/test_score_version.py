@@ -12,6 +12,8 @@ VMAFX spelling), then from a ``vmaf --version`` probe.
 from __future__ import annotations
 
 import json
+import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,7 +21,10 @@ from typing import Any
 import pytest
 
 from vmaftune.score import (
+    _VERSION_LINE_LIMIT,
+    _VERSION_OUTPUT_LIMIT,
     ScoreRequest,
+    _run_probe_process,
     parse_version_text,
     probe_vmaf_version,
     run_score,
@@ -77,6 +82,8 @@ def test_vmafx_banner_form_is_parsed(tmp_path: Path) -> None:
 
 def test_failed_run_falls_back_to_the_version_probe(tmp_path: Path) -> None:
     """A crash row still names the binary that produced it."""
+    binary = tmp_path / "vmaf-probe"
+    binary.write_text("one", encoding="utf-8")
     calls: list[list[str]] = []
 
     def _runner(cmd: list[str], **kw: Any) -> Any:
@@ -89,13 +96,13 @@ def test_failed_run_falls_back_to_the_version_probe(tmp_path: Path) -> None:
             )
         return SimpleNamespace(returncode=1, stdout="", stderr="")
 
-    result = run_score(_request(tmp_path), vmaf_bin="vmaf-probe", runner=_runner, workdir=tmp_path)
+    result = run_score(_request(tmp_path), vmaf_bin=str(binary), runner=_runner, workdir=tmp_path)
     assert result.vmaf_binary_version == REPORT_VERSION
     assert result.exit_status == 1
     assert sum(1 for c in calls if c[1:] == ["--version"]) == 1
 
     # A second failed row reuses the cached probe.
-    run_score(_request(tmp_path), vmaf_bin="vmaf-probe", runner=_runner, workdir=tmp_path)
+    run_score(_request(tmp_path), vmaf_bin=str(binary), runner=_runner, workdir=tmp_path)
     assert sum(1 for c in calls if c[1:] == ["--version"]) == 1
 
 
@@ -148,13 +155,82 @@ def test_probe_reprobes_a_replaced_binary(tmp_path: Path) -> None:
         )
 
     assert probe_vmaf_version(str(binary), _runner) == "3.0.1"
-    binary.write_text("3.0.2", encoding="utf-8")
-    assert probe_vmaf_version(str(binary), _runner) == "3.0.2"
+    binary.write_text("3.0.20", encoding="utf-8")
+    assert probe_vmaf_version(str(binary), _runner) == "3.0.20"
     assert calls == 2
 
 
 def test_parse_version_text_ignores_unbounded_noise() -> None:
     assert parse_version_text("x" * (70 * 1024)) == ""
+
+
+def test_parse_version_text_drops_version_past_line_cap() -> None:
+    assert parse_version_text("noise\n" * _VERSION_LINE_LIMIT + "3.2.1\n") == ""
+
+
+def test_parse_version_text_drops_version_past_byte_cap() -> None:
+    assert parse_version_text("x" * _VERSION_OUTPUT_LIMIT + "\n3.2.1\n") == ""
+
+
+def test_parse_version_text_requires_a_version_shape() -> None:
+    for text in ("3\n", "abc3\n", "version3\n"):
+        assert parse_version_text(text) == ""
+
+
+def test_probe_capture_is_bounded() -> None:
+    script = (
+        "import sys\n" f"sys.stdout.write('x' * {_VERSION_OUTPUT_LIMIT + 4096} + '\\n3.2.1\\n')\n"
+    )
+    completed = _run_probe_process([sys.executable, "-c", script], 5.0)
+    assert len(completed.stdout) <= _VERSION_OUTPUT_LIMIT
+    assert "3.2.1" not in completed.stdout
+
+
+def test_probe_single_flight_python(tmp_path: Path) -> None:
+    binary = tmp_path / "vmaf"
+    binary.write_text("one", encoding="utf-8")
+    entered = threading.Event()
+    release = threading.Event()
+    calls = 0
+    calls_lock = threading.Lock()
+
+    def _runner(cmd: list[str], **kw: Any) -> Any:
+        nonlocal calls
+        with calls_lock:
+            calls += 1
+        entered.set()
+        assert release.wait(2.0)
+        return SimpleNamespace(returncode=0, stdout="3.2.1\n", stderr="")
+
+    results: list[str] = []
+
+    def _worker() -> None:
+        results.append(probe_vmaf_version(str(binary), _runner))
+
+    workers = [threading.Thread(target=_worker) for _ in range(8)]
+    for worker in workers:
+        worker.start()
+    assert entered.wait(2.0)
+    release.set()
+    for worker in workers:
+        worker.join(timeout=3.0)
+    assert calls == 1
+    assert results == ["3.2.1"] * 8
+
+
+def test_probe_deleted_binary_is_a_miss(tmp_path: Path) -> None:
+    binary = tmp_path / "vmaf"
+    binary.write_text("one", encoding="utf-8")
+    calls = 0
+
+    def _runner(cmd: list[str], **kw: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return SimpleNamespace(returncode=0, stdout=f"3.0.{calls}\n", stderr="")
+
+    assert probe_vmaf_version(str(binary), _runner) == "3.0.1"
+    binary.unlink()
+    assert probe_vmaf_version(str(binary), _runner) == "3.0.2"
 
 
 @pytest.mark.parametrize(

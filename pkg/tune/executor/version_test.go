@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -101,6 +102,10 @@ func TestRunScoreProbesVersionWhenNoReportExists(t *testing.T) {
 	t.Parallel()
 
 	const want = "v1.0.0-rc.3-858-g7a1f53bbca"
+	bin := filepath.Join(t.TempDir(), "vmaf")
+	if err := os.WriteFile(bin, []byte("one"), 0o700); err != nil {
+		t.Fatalf("write binary: %v", err)
+	}
 	probes := 0
 	run := func(_ context.Context, argv []string) (CommandResult, error) {
 		if len(argv) > 1 && argv[1] == "--version" {
@@ -110,7 +115,7 @@ func TestRunScoreProbesVersionWhenNoReportExists(t *testing.T) {
 		return CommandResult{Stderr: "", ExitCode: 1}, nil
 	}
 
-	got := RunScore(context.Background(), scoreRequest(t), "vmaf-probe-test", t.TempDir(), run)
+	got := RunScore(context.Background(), scoreRequest(t), bin, t.TempDir(), run)
 	if got.BinaryVersion != want {
 		t.Errorf("binary version = %q, want %q", got.BinaryVersion, want)
 	}
@@ -119,7 +124,7 @@ func TestRunScoreProbesVersionWhenNoReportExists(t *testing.T) {
 	}
 
 	// A second failed row must reuse the cached probe.
-	_ = RunScore(context.Background(), scoreRequest(t), "vmaf-probe-test", t.TempDir(), run)
+	_ = RunScore(context.Background(), scoreRequest(t), bin, t.TempDir(), run)
 	if probes != 1 {
 		t.Errorf("probe ran %d times after a second row; it must be cached", probes)
 	}
@@ -293,6 +298,70 @@ func TestParseVMAFVersionTextBoundsNoise(t *testing.T) {
 		t.Errorf("version = %q, want empty", got)
 	}
 }
+func TestParseVMAFVersionTextDropsVersionPastLineCap(t *testing.T) {
+	t.Parallel()
+
+	text := strings.Repeat("noise\n", vmafProbeMaxLines) + "3.2.1\n"
+	if got := ParseVMAFVersionText(text); got != "" {
+		t.Errorf("version past the line cap = %q, want empty", got)
+	}
+}
+
+func TestParseVMAFVersionTextDropsVersionPastByteCap(t *testing.T) {
+	t.Parallel()
+
+	text := strings.Repeat("x", vmafProbeMaxBytes) + "\n3.2.1\n"
+	if got := ParseVMAFVersionText(text); got != "" {
+		t.Errorf("version past the byte cap = %q, want empty", got)
+	}
+}
+
+func TestCappedBuilderDropsBytesPastLimit(t *testing.T) {
+	t.Parallel()
+
+	var b cappedBuilder
+	b.limit = 4
+	if n, err := b.Write([]byte("abcdef")); n != 6 || err != nil {
+		t.Fatalf("Write = (%d, %v), want (6, nil)", n, err)
+	}
+	if got := b.String(); got != "abcd" {
+		t.Errorf("captured = %q, want abcd", got)
+	}
+}
+
+func TestParseVMAFVersionTextRejectsStrayDigitTokens(t *testing.T) {
+	t.Parallel()
+
+	for _, text := range []string{"3\n", "abc3\n", "version3\n"} {
+		if got := ParseVMAFVersionText(text); got != "" {
+			t.Errorf("ParseVMAFVersionText(%q) = %q, want empty", text, got)
+		}
+	}
+}
+
+func TestProbeVMAFVersionStatFailureIsMiss(t *testing.T) {
+	t.Parallel()
+
+	bin := filepath.Join(t.TempDir(), "vmaf")
+	if err := os.WriteFile(bin, []byte("one"), 0o700); err != nil {
+		t.Fatalf("write binary: %v", err)
+	}
+	calls := 0
+	run := func(_ context.Context, _ []string) (CommandResult, error) {
+		calls++
+		return CommandResult{Stdout: fmt.Sprintf("3.0.%d\n", calls)}, nil
+	}
+	if got := ProbeVMAFVersion(context.Background(), bin, run); got != "3.0.1" {
+		t.Fatalf("first version = %q, want 3.0.1", got)
+	}
+	if err := os.Remove(bin); err != nil {
+		t.Fatalf("delete binary: %v", err)
+	}
+	if got := ProbeVMAFVersion(context.Background(), bin, run); got != "3.0.2" {
+		t.Errorf("version after deletion = %q, want 3.0.2", got)
+	}
+}
+
 func TestParseVMAFVersionText(t *testing.T) {
 	t.Parallel()
 

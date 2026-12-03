@@ -354,8 +354,8 @@ def test_corpus_hit_row_equals_miss_row(tmp_path):
     assert rows2[0]["run_id"] != rows1[0]["run_id"]
 
 
-def test_cache_hit_refreshes_an_unknown_binary_version(tmp_path):
-    """Old rows carrying ``unknown`` still name the current scorer (#3733)."""
+def test_cache_hit_preserves_an_unknown_binary_version(tmp_path):
+    """A pre-#3733 ``unknown`` stays unknown; the cache key has no binary."""
     cached = CachedResult(
         encode_size_bytes=1,
         encode_time_ms=1.0,
@@ -370,11 +370,8 @@ def test_cache_hit_refreshes_an_unknown_binary_version(tmp_path):
     )
     sweep = SimpleNamespace(opts=SimpleNamespace(keep_encodes=False, vmaf_bin="vmaf-cache-refresh"))
 
-    def _runner(cmd, **kw):
-        return SimpleNamespace(returncode=0, stdout="3.2.1\n", stderr="")
-
-    row = _cache_hit_row(sweep, cached, _runner)
-    assert row["vmaf_binary_version"] == "3.2.1"
+    row = _cache_hit_row(sweep, cached)
+    assert row["vmaf_binary_version"] == "unknown"
     assert row["vmaf_score"] == 92.5
 
 
