@@ -487,6 +487,20 @@ static const struct utf8_to_wide_refusal utf8_to_wide_refusals[] = {
      .err = EINVAL},
 };
 
+/* Return the first unexpected refusal result. */
+static char *check_utf8_to_wide_refusals(wchar_t *wide)
+{
+    const size_t count = sizeof(utf8_to_wide_refusals) / sizeof(utf8_to_wide_refusals[0]);
+    for (size_t i = 0; i < count; i++) {
+        const struct utf8_to_wide_refusal *r = &utf8_to_wide_refusals[i];
+        errno = 0;
+        const int rc = vmaf_path_utf8_to_wide(r->path, r->with_buffer ? wide : NULL, r->len);
+        if (rc != -1 || errno != r->err)
+            return r->msg;
+    }
+    return NULL;
+}
+
 /* vmaf_path_utf8_to_wide(): a path that fits converts to UTF-16, and each
  * refusal in the table returns -1 with its errno. */
 static char *test_utf8_to_wide(void)
@@ -496,14 +510,8 @@ static char *test_utf8_to_wide(void)
     const int fits = vmaf_path_utf8_to_wide("a\xC3\xA9", wide, 3);
     const int spelled = wide[0] == L'a' && wide[1] == 0x00E9 && wide[2] == L'\0';
     char *msg = fits == 0 && spelled ? NULL : "a path that fits must convert to UTF-16";
-    const size_t count = sizeof(utf8_to_wide_refusals) / sizeof(utf8_to_wide_refusals[0]);
-    for (size_t i = 0; i < count && msg == NULL; i++) {
-        const struct utf8_to_wide_refusal *r = &utf8_to_wide_refusals[i];
-        errno = 0;
-        const int rc = vmaf_path_utf8_to_wide(r->path, r->with_buffer ? wide : NULL, r->len);
-        if (rc != -1 || errno != r->err)
-            msg = r->msg;
-    }
+    if (msg == NULL)
+        msg = check_utf8_to_wide_refusals(wide);
     free(wide);
     return msg;
 }
