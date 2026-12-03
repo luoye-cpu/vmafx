@@ -638,14 +638,18 @@ static char *test_euro_parent_budget(void)
     return NULL;
 }
 
-static char *test_euro_parent_bounds(void)
+static char *test_euro_path_bounds(void)
 {
     const size_t component = MKDIRP_UNIQUE_NAME_MAX + 2u;
     const size_t limit = MAX_PATH - component - EURO_CASE_SUFFIX_LEN;
     mu_assert("the complete fixture may use MAX_PATH minus one units",
               euro_path_fits(limit - 1u, component));
     mu_assert("the complete fixture cannot use MAX_PATH units", !euro_path_fits(limit, component));
+    return NULL;
+}
 
+static char *test_euro_component_bounds(void)
+{
     const size_t capacity = sizeof(EURO_EXPECTED_PREFIX);
     const size_t oversized_capacity = 2u + 41u * EURO_BYTES;
     char *prefix = (char *)malloc(oversized_capacity);
@@ -779,26 +783,46 @@ static size_t euro_base_units(const char *base)
     return units;
 }
 
-/* Select the spelling for both cases and report the base's original lengths. */
-static char *run_euro_fixture_at_base(const char *temp_base, int require_extended)
+struct euro_fixture_plan {
+    const char *spelling;
+    char *fallback;
+    size_t euro_count;
+    size_t base_units;
+    size_t base_bytes;
+};
+
+/* No filesystem calls. On success, spelling borrows temp_base or points to
+ * the owned fallback, which the caller frees. Lengths describe temp_base. */
+static char *plan_euro_fixture(const char *temp_base, struct euro_fixture_plan *plan)
 {
     const size_t units = euro_base_units(temp_base);
     if (units == 0u)
         return "the temporary base must have a valid UTF-16 spelling";
     const size_t bytes = strnlen(temp_base, CASE_PATH_LEN);
     const size_t count = euro_count_for_base(units, bytes);
-    if (require_extended && count != 0u)
-        return "the padded base must exhaust the ordinary budget";
+    *plan = (struct euro_fixture_plan){temp_base, NULL, count, units, bytes};
     if (count != 0u)
-        return run_euro_fixture(temp_base, count, units, bytes);
+        return NULL;
 
-    char *extended = extended_path(temp_base, "");
-    if (extended == NULL)
+    plan->fallback = extended_path(temp_base, "");
+    if (plan->fallback == NULL)
         return "spelling the extended-length temporary base must succeed";
-    char *msg = is_extended_path(extended) ?
-                    run_euro_fixture(extended, euro_count_for_bytes(bytes), units, bytes) :
-                    "the fallback must use the extended-length prefix";
-    free(extended);
+    plan->spelling = plan->fallback;
+    plan->euro_count = euro_count_for_bytes(bytes);
+    return NULL;
+}
+
+static char *run_euro_fixture_at_base(const char *temp_base, int require_extended)
+{
+    struct euro_fixture_plan plan;
+    mu_assert_msg(plan_euro_fixture(temp_base, &plan));
+    if (require_extended && plan.fallback == NULL)
+        return "the padded base must exhaust the ordinary budget";
+
+    char *msg = "the fallback must use the extended-length prefix";
+    if (plan.fallback == NULL || is_extended_path(plan.spelling))
+        msg = run_euro_fixture(plan.spelling, plan.euro_count, plan.base_units, plan.base_bytes);
+    free(plan.fallback);
     return msg;
 }
 
@@ -872,6 +896,62 @@ static char *test_euro_extended_spelling(void)
         const int matches = path != NULL && strcmp(path, cases[i].expected) == 0;
         free(path);
         mu_assert("the extended spelling must preserve the drive or UNC base", matches);
+    }
+    return NULL;
+}
+
+static char *check_euro_fixture_plan(const char *base, size_t base_len, const char *prefix,
+                                     size_t replaced)
+{
+    struct euro_fixture_plan plan;
+    mu_assert_msg(plan_euro_fixture(base, &plan));
+    const size_t prefix_len = strnlen(prefix, CASE_PATH_LEN);
+    const int used_fallback = plan.fallback != NULL;
+    /* SAFETY: the prefix match establishes the spelling offset. The rows
+     * replace zero bytes or the two leading backslashes of a UNC base. */
+    const int matches = strncmp(plan.spelling, prefix, prefix_len) == 0 &&
+                        strcmp(&plan.spelling[prefix_len], &base[replaced]) == 0;
+    /* The original base plus Euro bytes alone must exceed MAX_PATH. */
+    const int enough_euros = plan.euro_count > (MAX_PATH - base_len) / EURO_BYTES;
+    free(plan.fallback);
+    mu_assert("the Euro fixture must select the expected budget branch",
+              used_fallback == (prefix_len != 0u));
+    mu_assert("the Euro fixture must preserve the base under the expected prefix", matches);
+    mu_assert("the chosen Euro count must take the parent above MAX_PATH bytes", enough_euros);
+    mu_assert("the plan must report the original ASCII base lengths",
+              plan.base_units == base_len && plan.base_bytes == base_len);
+    return NULL;
+}
+
+static char *test_euro_fixture_plan(void)
+{
+    static const struct {
+        const char *base;
+        const char *prefix;
+        size_t replaced;
+    } cases[] = {
+        {"C:\\temp\\", "", 0u},
+        {"\\\\server\\share\\temp\\", "", 0u},
+        {"C:\\temp\\", EXTENDED_PREFIX, 0u},
+        {"\\\\server\\share\\temp\\", "\\\\?\\UNC\\", 2u},
+        {EXTENDED_PREFIX "C:\\temp\\", "", 0u},
+    };
+    const size_t padded_len = 230u;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        char *base = case_path(cases[i].base, "");
+        mu_assert("allocating the Euro plan base must succeed", base != NULL);
+        size_t len = strnlen(base, CASE_PATH_LEN);
+        if (cases[i].prefix[0] != '\0') {
+            /* SAFETY: these ASCII literals are shorter than padded_len,
+             * which leaves space for a separator and NUL in CASE_PATH_LEN. */
+            fill_bytes(&base[len], padded_len - len - 1u, 'p');
+            base[padded_len - 1u] = '\\';
+            base[padded_len] = '\0';
+            len = padded_len;
+        }
+        char *msg = check_euro_fixture_plan(base, len, cases[i].prefix, cases[i].replaced);
+        free(base);
+        mu_assert_msg(msg);
     }
     return NULL;
 }
@@ -957,6 +1037,23 @@ static char *test_strerror_portable_no_buffer(void)
     return NULL;
 }
 
+static char *check_strerror_cut(const char *full, char *cut)
+{
+    fill_bytes(cut, 8, 'x');
+    const char *short_text = vmaf_strerror_portable(ENOENT, cut, 4);
+    const int cut_ok = short_text == cut && strncmp(cut, full, 3) == 0 && cut[3] == '\0';
+#if defined(_MSC_VER)
+    const int fallback_ok = strcmp(short_text, "unknown error") == 0;
+#else
+    const int fallback_ok = 0;
+#endif
+    const int tail_untouched = memcmp(cut + 4, "xxxx", 4) == 0;
+    mu_assert("a short buffer must receive a NUL-terminated cut of the errno text",
+              cut_ok || fallback_ok);
+    mu_assert("a short buffer must not be written past its length", tail_untouched);
+    return NULL;
+}
+
 static char *test_strerror_portable_text_and_cut(void)
 {
     /* A large buffer receives the errno text; a four-byte buffer receives
@@ -971,23 +1068,11 @@ static char *test_strerror_portable_text_and_cut(void)
         return "allocating the short errno text buffer must succeed";
     }
     const char *text = vmaf_strerror_portable(ENOENT, full, MKDIRP_ERRTEXT_LEN);
-    const int text_ok = text == full && full[0] != '\0';
-    fill_bytes(cut, 8, 'x');
-    const char *short_text = vmaf_strerror_portable(ENOENT, cut, 4);
-    const int cut_ok = text_ok && short_text == cut && strncmp(cut, full, 3) == 0 && cut[3] == '\0';
-#if defined(_MSC_VER)
-    const int fallback_ok = strcmp(short_text, "unknown error") == 0;
-#else
-    const int fallback_ok = 0;
-#endif
-    const int tail_untouched = memcmp(cut + 4, "xxxx", 4) == 0;
+    char *msg = text == full && full[0] != '\0' ? check_strerror_cut(full, cut) :
+                                                  "a large buffer must receive the errno text";
     free(cut);
     free(full);
-    mu_assert("a large buffer must receive the errno text", text_ok);
-    mu_assert("a short buffer must receive a NUL-terminated cut of the errno text",
-              cut_ok || fallback_ok);
-    mu_assert("a short buffer must not be written past its length", tail_untouched);
-    return NULL;
+    return msg;
 }
 
 /* Tables keep run_tests() within the tidy branch threshold (mu_table.h). */
@@ -1009,13 +1094,15 @@ static const MuTest windows_tests[] = {
     MU_TEST(test_mkdirp_existing_drive_root),
     MU_TEST(test_mkdirp_non_ascii_parent),
     MU_TEST(test_mkdirp_non_ascii_extended_parent),
-    MU_TEST(test_euro_parent_bounds),
+    MU_TEST(test_euro_path_bounds),
+    MU_TEST(test_euro_component_bounds),
     MU_TEST(test_save_tmp),
     MU_TEST(test_mkdirp_extended_path),
     MU_TEST(test_mkdirp_incomplete_root),
     MU_TEST(test_mkdirp_unc_probe_verdict),
     MU_TEST(test_euro_parent_budget),
     MU_TEST(test_euro_extended_spelling),
+    MU_TEST(test_euro_fixture_plan),
 };
 #else
 /* The link cases need POSIX symlink(); the long-name case needs NAME_MAX.
