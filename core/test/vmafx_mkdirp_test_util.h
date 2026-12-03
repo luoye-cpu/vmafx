@@ -39,8 +39,15 @@
  * Windows build compiles the tests including this header with cl.exe.
  * ADR-1138. */
 
-#define CASE_DIR_LEN 260
-#define CASE_PATH_LEN 512
+/* Path buffer sizes in UTF-8 bytes.  GetTempPathW() returns at most
+ * MAX_PATH + 1 (261) UTF-16 units, and one unit takes at most three UTF-8
+ * bytes (a surrogate pair is two units and four bytes), so the temporary
+ * directory needs up to 3 * 261 bytes; 64 more hold the
+ * vmaf_mkdirp_<pid>_<seq> name and the NUL.  A case path adds at most 128
+ * bytes below its directory.  A non-ASCII temporary directory of under
+ * MAX_PATH units therefore always fits (test_mkdirp_non_ascii_parent). */
+#define CASE_DIR_LEN (3 * (260 + 1) + 64)
+#define CASE_PATH_LEN (CASE_DIR_LEN + 128)
 #define MKDIRP_ERRTEXT_LEN 128
 
 /* The two directories a tree case creates below its temporary directory. */
@@ -189,17 +196,17 @@ static inline char *mkdirp_failure(const char *expect, const char *path, int rc,
 }
 
 #ifdef _WIN32
-/* Wait until a directory RemoveDirectoryW() accepted is gone: 0 once its
- * lookup reports the name missing.  RemoveDirectoryW() only marks the
- * directory for deletion, which happens when the last handle to it closes
- * (a scanner or an indexer can hold one); until then opening the name fails
- * with ERROR_ACCESS_DENIED (RemoveDirectoryW and DeleteFileW
- * documentation).  That error is the expected sign of the pending delete,
- * not proof of it, so polling goes on.  Any other lookup error ends the
- * wait.  On failure errno is set and *sys_err holds the last Win32 error,
- * ERROR_SUCCESS (errno EBUSY) when the name still looked up after the last
- * poll. */
-static inline int wait_dir_gone(const wchar_t *path, DWORD *sys_err)
+/* Wait until a directory RemoveDirectoryW() or a file DeleteFileW()
+ * accepted is gone: 0 once its lookup reports the name missing.  Both calls
+ * only mark the name for deletion, which happens when the last handle to it
+ * closes (a scanner or an indexer can hold one); until then opening the
+ * name fails with ERROR_ACCESS_DENIED (RemoveDirectoryW and DeleteFileW
+ * documentation), and the parent directory is not empty yet.  That error
+ * is the expected sign of the pending delete, not proof of it, so polling
+ * goes on.  Any other lookup error ends the wait.  On failure errno is set
+ * and *sys_err holds the last Win32 error, ERROR_SUCCESS (errno EBUSY) when
+ * the name still looked up after the last poll. */
+static inline int wait_path_gone(const wchar_t *path, DWORD *sys_err)
 {
     DWORD last = ERROR_SUCCESS;
     for (int poll = 0; poll < 100; ++poll) {
@@ -253,7 +260,7 @@ static inline int remove_dir_status(const char *path, unsigned long *sys_err)
     DWORD err = ERROR_SUCCESS;
     int rc = -1;
     if (remove_dir_attempts(wpath, &err))
-        rc = wait_dir_gone(wpath, &err);
+        rc = wait_path_gone(wpath, &err);
     else
         errno = win32_path_errno(err);
     const int saved = errno;
@@ -275,7 +282,9 @@ static inline int remove_dir(const char *path)
 }
 
 /* Remove a file (a symbolic link itself on POSIX); 0 on success, -1 with
- * errno and *sys_err set as remove_dir_status() sets them. */
+ * errno and *sys_err set as remove_dir_status() sets them.  On Windows it
+ * waits until the name is gone, so the teardown can remove the directory
+ * that held the file. */
 static inline int remove_file_status(const char *path, unsigned long *sys_err)
 {
     *sys_err = 0;
@@ -283,13 +292,16 @@ static inline int remove_file_status(const char *path, unsigned long *sys_err)
     wchar_t *wpath = case_wide_path(path);
     if (wpath == NULL)
         return -1;
-    int rc = 0;
-    if (!DeleteFileW(wpath)) {
-        const DWORD err = GetLastError();
-        *sys_err = (unsigned long)err;
+    DWORD err = ERROR_SUCCESS;
+    int rc = -1;
+    if (DeleteFileW(wpath)) {
+        rc = wait_path_gone(wpath, &err);
+    } else {
+        err = GetLastError();
         errno = win32_path_errno(err);
-        rc = -1;
     }
+    if (rc != 0)
+        *sys_err = (unsigned long)err;
     const int saved = errno;
     free(wpath);
     errno = saved;
@@ -470,26 +482,34 @@ static inline char *check_tree_mkdirp(const struct entry_case *c, const char *ta
     return check_mkdirp_creates(target, c->below, expect_msg);
 }
 
-#ifdef _WIN32
-/* What a lookup of an existing local directory through the administrative
- * share found: the directory, a share this host does not offer to this
- * account, or an outcome only a broken fixture or a regression gives. */
-enum unc_probe {
-    UNC_PROBE_DIR,
-    UNC_PROBE_UNAVAILABLE,
-    UNC_PROBE_BROKEN,
-};
+/* Run mkdirp(path) and expect it to fail with errno expect: NULL when it
+ * does, else the expect_msg report of mkdirp_failure() with the path, the
+ * return code and the errno mkdirp() left. */
+static inline char *check_mkdirp_errno(const char *path, int expect, const char *expect_msg)
+{
+    errno = 0;
+    const int rc = mkdirp(path, 0770);
+    const int err = errno;
+    if (rc == -1 && err == expect)
+        return NULL;
+    return mkdirp_failure(expect_msg, path, rc, err);
+}
 
-/* Classify GetFileAttributesW() on the UNC spelling of an existing local
- * directory: attrs is its result, err its GetLastError() value when attrs is
- * INVALID_FILE_ATTRIBUTES.  Only errors that say the share, the host or the
- * network path cannot be reached, that the name is not served as a disk
- * share (ERROR_BAD_DEV_TYPE, which Wine returns for every UNC path), or that
- * the host refuses this account the administrative share, count as
- * unavailable.  A missing path, a non-directory or any other error below the
- * share is a failure: the directory exists locally, so the share must show
- * it. */
-static inline enum unc_probe classify_unc_probe(DWORD attrs, DWORD err)
+#ifdef _WIN32
+/* 1 when err, the error of GetVolumeInformationW() on the administrative
+ * share root \\localhost\<drive>$\, says this host does not serve that
+ * share to this account, else 0.  The list holds the share, host and
+ * network errors a runner without SMB, without the Server or Workstation
+ * service or without administrative shares gives (no network provider
+ * accepts the path: ERROR_NO_NET_OR_BAD_PATH; the share or host is not
+ * there: ERROR_BAD_NETPATH, ERROR_BAD_NET_NAME and the rest), a name that
+ * is not served as a disk share (ERROR_BAD_DEV_TYPE), and the refusals a
+ * host gives an account it does not let use the administrative share
+ * (ERROR_ACCESS_DENIED, ERROR_LOGON_FAILURE: a non-administrator, or a
+ * token the remote UAC filter strips).  Any other error at the share root,
+ * ERROR_DIR_NOT_ROOT and ERROR_INVALID_NAME included, means the fixture
+ * spelled the root wrongly, so it fails. */
+static inline int unc_share_unavailable(DWORD err)
 {
     static const DWORD unavailable[] = {
         ERROR_ACCESS_DENIED,      ERROR_REM_NOT_LIST,  ERROR_BAD_NETPATH,
@@ -497,37 +517,65 @@ static inline enum unc_probe classify_unc_probe(DWORD attrs, DWORD err)
         ERROR_NO_NET_OR_BAD_PATH, ERROR_NO_NETWORK,    ERROR_NETWORK_UNREACHABLE,
         ERROR_HOST_UNREACHABLE,   ERROR_LOGON_FAILURE,
     };
-    if (attrs != INVALID_FILE_ATTRIBUTES)
-        return (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 ? UNC_PROBE_DIR : UNC_PROBE_BROKEN;
     for (size_t i = 0; i < sizeof(unavailable) / sizeof(unavailable[0]); ++i) {
         if (unavailable[i] == err)
-            return UNC_PROBE_UNAVAILABLE;
+            return 1;
     }
-    return UNC_PROBE_BROKEN;
+    return 0;
 }
 
-/* The UNC case's verdict on its probe of an existing local directory (attrs
- * and err as classify_unc_probe() takes them): NULL with *skip 0 to run the
- * checks; NULL with *skip 1 when the share is unavailable; else the failure
- * message.  Every probe that does not find the directory prints its
- * attributes and Win32 error to stderr first. */
-static inline char *unc_probe_verdict(DWORD attrs, DWORD err, const char *probe, int *skip)
+/* What the UNC case's two lookups found.  share_ok is nonzero when
+ * GetVolumeInformationW(), a call that supports share roots, answered for
+ * the share root \\localhost\<drive>$\ with its trailing separator;
+ * share_err is its GetLastError() value otherwise.  attrs is
+ * GetFileAttributesW() on the UNC spelling of the case's existing
+ * temporary directory, made only after the share root answered, and
+ * attr_err its GetLastError() value when attrs is INVALID_FILE_ATTRIBUTES. */
+struct unc_probe {
+    int share_ok;
+    DWORD share_err;
+    DWORD attrs;
+    DWORD attr_err;
+};
+
+/* The failure message for a probe that did not find the directory, or NULL
+ * when the share root reported the share unavailable.  Once the share root
+ * answered, the directory exists locally and the share must show it, so
+ * every lookup error below the share root fails, ERROR_ACCESS_DENIED
+ * included. */
+static inline char *unc_probe_failure(const struct unc_probe *p)
+{
+    if (!p->share_ok) {
+        return unc_share_unavailable(p->share_err) ?
+                   NULL :
+                   "the UNC share root lookup must succeed or report the share "
+                   "unavailable";
+    }
+    return "the UNC share must show the existing temporary directory as a directory";
+}
+
+/* The UNC case's verdict on its probe: NULL with *skip 0 to run the checks;
+ * NULL with *skip 1 when the share root reported the share unavailable;
+ * else the failure message.  Every probe that does not find the directory
+ * prints both lookups' results to stderr first. */
+static inline char *unc_probe_verdict(const struct unc_probe *p, const char *probe, int *skip)
 {
     *skip = 0;
-    const enum unc_probe found = classify_unc_probe(attrs, err);
-    if (found == UNC_PROBE_DIR)
+    if (p->share_ok && p->attrs != INVALID_FILE_ATTRIBUTES &&
+        (p->attrs & FILE_ATTRIBUTE_DIRECTORY) != 0)
         return NULL;
-    const int unavailable = found == UNC_PROBE_UNAVAILABLE;
+    char *failure = unc_probe_failure(p);
     const int written =
-        fprintf(stderr, "  UNC probe of \"%s\": attributes 0x%lx, Win32 error %lu: %s\n", probe,
-                (unsigned long)attrs, (unsigned long)err,
-                unavailable ? "share unavailable, skipping" : "not the existing directory");
+        fprintf(stderr,
+                "  UNC probe of \"%s\": share root %s (Win32 error %lu), attributes 0x%lx, "
+                "Win32 error %lu: %s\n",
+                probe, p->share_ok ? "answered" : "refused", (unsigned long)p->share_err,
+                (unsigned long)p->attrs, (unsigned long)p->attr_err,
+                failure == NULL ? "share unavailable, skipping" : failure);
     if (written < 0)
         return "the UNC probe result could not be written to stderr";
-    *skip = unavailable;
-    return unavailable ? NULL :
-                         "the UNC share must show the existing temporary directory as a "
-                         "directory";
+    *skip = failure == NULL;
+    return failure;
 }
 #endif
 

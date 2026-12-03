@@ -121,9 +121,11 @@ constexpr std::size_t kInvalidRoot = std::string_view::npos;
  * `\\\\?\\UNC\\server\\`), an incomplete extended prefix (`\\\\?`, `\\\\?\\`,
  * `\\\\?\\C:`), an extended path that is neither a drive nor a UNC path
  * (`\\\\?\\Volume{...}\\`) or a device path (`\\\\.`, `\\\\.\\`,
- * `\\\\.\\C:\\dir`, `\\\\.\\pipe\\name`), which mkdirp() does not
- * support: the device namespace holds no directories to create, and reading
- * `\\\\.\\C:` as a UNC share would look up a device as a share root. */
+ * `\\\\.\\C:\\dir`, `\\\\.\\pipe\\name`), which mkdirp() declines.  A
+ * device path such as `\\\\.\\C:\\dir` can name a directory, but its root
+ * is a device, not a UNC share: reading it as `\\\\server\\share` would look
+ * up `\\\\.\\C:` as the share root, the wrong root.  The same directory is
+ * spelled `C:\\dir` or `\\\\?\\C:\\dir`. */
 [[nodiscard]] constexpr std::size_t volume_root_end(std::string_view path) noexcept
 {
     if (!starts_unc_prefix(path, 0))
@@ -328,8 +330,8 @@ extern "C" int mkdirp(const char *path, mode_t mode)
      * before attempting the final directory.  The loop visits each byte of
      * the normalised path after the root once, so it runs at most
      * pathname.size() times, at most strlen(path); only a separator or the
-     * end of the path does a lookup and at most one mkdir (adversarial
-     * review 2026-05-28 finding #11). */
+     * end of the path does a lookup, at most one mkdir and, when that mkdir
+     * fails, a second lookup (adversarial review 2026-05-28 finding #11). */
     const std::size_t leaf = leaf_end(pathname);
 #ifdef _WIN32
     std::size_t root_end = 0;

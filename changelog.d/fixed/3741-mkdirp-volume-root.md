@@ -9,11 +9,13 @@
   `\\?\UNC\server`) and a device path (`\\.`, `\\.\`, `\\.\C:\dir`,
   `\\.\pipe\name`) now fail with `EINVAL` before any lookup.
   `test_mkdirp_root_lookups` pins the lookups and creates of these cases over a
-  fake filesystem, including the extended-length UNC form; `test_mkdirp` covers
-  the refusals and a tree created through an extended-length drive path;
-  `test_mkdirp_unc` creates a tree through the local administrative share,
-  prints skip and exits 77 only when that share cannot be reached, and fails on
-  any other probe error (issue 3741, PR 3725;
+  fake filesystem, including the extended-length UNC form and the spelling of
+  each created leaf; `test_mkdirp` covers the refusals and a tree created
+  through an extended-length drive path; `test_mkdirp_unc` creates a tree
+  through the local administrative share. It asks the share root first, prints
+  skip and exits 77 only when that lookup reports the share, host or network
+  unavailable, and fails on any other share-root error and on any lookup error
+  below the share root (issue 3741, PR 3725;
   [mkdirp.cpp](core/src/feature/mkdirp.cpp),
   [test_mkdirp.c](core/test/test_mkdirp.c),
   [test_mkdirp_root_lookups.c](core/test/test_mkdirp_root_lookups.c),

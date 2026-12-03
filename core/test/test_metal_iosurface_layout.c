@@ -22,6 +22,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "mu_table.h"
 #include "test.h"
 
 #include "metal/iosurface_layout.h"
@@ -87,15 +88,21 @@ static char *test_unsupported_formats_refused(void)
     return NULL;
 }
 
-/* Plan and read plane `plane` of a w x h picture from the source planes. */
+/* Plan and read plane `plane` of a w x h picture from the `src_count`
+ * source planes in `src` and `geo`.  -EINVAL when the layout names a source
+ * plane the caller did not supply, so a layout with more planes than the
+ * fixture cannot read past `src` or `geo`. */
 static int read_plane(const VmafMetalSurfaceFormat *fmt, const uint8_t *const *src,
-                      const VmafMetalSurfacePlane *geo, unsigned plane, unsigned w, unsigned h,
-                      uint8_t *dst)
+                      const VmafMetalSurfacePlane *geo, size_t src_count, unsigned plane,
+                      unsigned w, unsigned h, uint8_t *dst)
 {
     const unsigned pw = plane ? (w + 1u) / 2u : w;
     const unsigned ph = plane ? (h + 1u) / 2u : h;
     VmafMetalPlaneRead rd;
     const unsigned sp = vmaf_metal_surface_src_plane(fmt, plane);
+    if (sp >= src_count) {
+        return -EINVAL;
+    }
     const int err =
         vmaf_metal_plane_read_plan(fmt, fmt->planes, plane, fmt->bpc, &geo[sp], pw, ph, &rd);
     if (err) {
@@ -189,7 +196,8 @@ static char *biplanar_reads_back(const VmafMetalSurfaceFormat *fmt, unsigned w, 
     uint8_t out[ROWS * DST_STRIDE];
     for (unsigned p = 0u; p < 3u; p++) {
         memset(out, 0, sizeof(out));
-        mu_assert("bi-planar plane planned and read", read_plane(fmt, src, geo, p, w, h, out) == 0);
+        mu_assert("bi-planar plane planned and read",
+                  read_plane(fmt, src, geo, 2u, p, w, h, out) == 0);
         const unsigned pw = p ? (w + 1u) / 2u : w;
         const unsigned ph = p ? (h + 1u) / 2u : h;
         mu_assert("plane de-interleaved and shifted", plane_matches(out, bytes, p, pw, ph, f));
@@ -230,8 +238,24 @@ static char *test_planar_reads_its_own_plane(void)
         {4u, 2u, 1u, SRC_STRIDE}, {2u, 1u, 1u, SRC_STRIDE}, {2u, 1u, 1u, SRC_STRIDE}};
     uint8_t out[2u * DST_STRIDE];
     mu_assert("planar Cr planned and read",
-              read_plane(fmt_of('y', '4', '2', '0'), src, geo, 2u, 4u, 2u, out) == 0);
+              read_plane(fmt_of('y', '4', '2', '0'), src, geo, 3u, 2u, 4u, 2u, out) == 0);
     mu_assert("planar Cr comes from surface plane 2", out[0] == 30u && out[1] == 30u);
+    return NULL;
+}
+
+/* A fixture with fewer source planes than the layout names is refused
+ * before any read: planar Cr is surface plane 2, which two planes lack. */
+static char *test_read_plane_refuses_missing_source(void)
+{
+    uint8_t planes[2][2u * SRC_STRIDE] = {{0u}};
+    const uint8_t *src[2] = {planes[0], planes[1]};
+    const VmafMetalSurfacePlane geo[2] = {{4u, 2u, 1u, SRC_STRIDE}, {2u, 1u, 1u, SRC_STRIDE}};
+    uint8_t out[2u * DST_STRIDE] = {0u};
+    const VmafMetalSurfaceFormat *planar = fmt_of('y', '4', '2', '0');
+    mu_assert("planar Cr from two source planes refused",
+              read_plane(planar, src, geo, 2u, 2u, 4u, 2u, out) == -EINVAL);
+    mu_assert("planar Cb from two source planes still read",
+              read_plane(planar, src, geo, 2u, 1u, 4u, 2u, out) == 0);
     return NULL;
 }
 
@@ -281,14 +305,17 @@ static char *test_plan_refusals(void)
 
 char *run_tests(void)
 {
-    mu_run_test(test_format_table);
-    mu_run_test(test_unsupported_formats_refused);
-    mu_run_test(test_nv12_deinterleaved);
-    mu_run_test(test_p010_deinterleaved_and_shifted);
-    mu_run_test(test_fixture_tells_interleaved_from_planar);
-    mu_run_test(test_planar_reads_its_own_plane);
-    mu_run_test(test_plan_refusals);
-    return NULL;
+    static const MuTest tests[] = {
+        MU_TEST(test_format_table),
+        MU_TEST(test_unsupported_formats_refused),
+        MU_TEST(test_nv12_deinterleaved),
+        MU_TEST(test_p010_deinterleaved_and_shifted),
+        MU_TEST(test_fixture_tells_interleaved_from_planar),
+        MU_TEST(test_planar_reads_its_own_plane),
+        MU_TEST(test_read_plane_refuses_missing_source),
+        MU_TEST(test_plan_refusals),
+    };
+    return mu_run_table(tests, MU_TABLE_LEN(tests));
 }
 
 /* NOLINTEND(modernize-use-nullptr) */

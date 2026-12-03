@@ -9,22 +9,24 @@
  *
  * The local administrative share \\localhost\<drive>$ names the temporary
  * directory of the case without a second host.  The case checks that the
- * directory exists locally, then looks it up through the share: a share
- * root cannot be looked up (GetFileAttributes fails with
- * ERROR_BAD_NETPATH), so the probe names a directory that exists.  The
- * probe error decides the verdict (unc_probe_verdict() in
- * vmafx_mkdirp_test_util.h, whose forced results test_mkdirp.c pins): only
- * a share that cannot be reached or refuses the account (no Server service,
- * no administrative shares, a sandbox without SMB, a non-administrator)
- * makes the test print skip and the executable exit 77; a missing path, a
- * non-directory or any other error fails it.  The root parser stays
- * covered by the static_asserts in mkdirp.cpp, the EINVAL cases in
- * test_mkdirp.c and the lookup counts in test_mkdirp_root_lookups.c.  When
- * the share is there, mkdirp() must create <tmp>\leaf\sub through it, and
- * the share root itself, with and without a trailing separator, must return
- * 0.  Every exit after the temporary directory exists removes the tree.
- * Its own executable keeps a skip here from hiding the test_mkdirp
- * results.
+ * directory exists locally, then probes the share in two steps
+ * (unc_probe_verdict() in vmafx_mkdirp_test_util.h, whose forced results
+ * test_mkdirp.c pins).  GetVolumeInformationW() on the share root
+ * \\localhost\<drive>$\ asks whether this host serves the share to this
+ * account: only its share, host and network errors (no Server or
+ * Workstation service, no administrative shares, a sandbox without SMB, a
+ * non-administrator) make the test print skip and the executable exit 77,
+ * and any other share-root error fails.  Once the share root answered,
+ * GetFileAttributesW() on the UNC spelling of the existing directory must
+ * find a directory; any lookup error below the share root fails, access
+ * denied included.  The Windows CI runners serve the share, so the case
+ * runs there.  When it runs, mkdirp() must create <tmp>\leaf\sub through
+ * the share, and the share root itself, with and without a trailing
+ * separator, must return 0.  The root parser stays covered by the
+ * static_asserts in mkdirp.cpp, the EINVAL cases in test_mkdirp.c and the
+ * lookup counts in test_mkdirp_root_lookups.c.  Every exit after the
+ * temporary directory exists removes the tree.  Its own executable keeps a
+ * skip here from hiding the test_mkdirp results.
  */
 
 #include <errno.h>
@@ -96,18 +98,38 @@ static char *check_unc_tree(const struct entry_case *c, const char *target)
     return check_unc_root(c->dir[0], "\\");
 }
 
-/* Look up probe, the UNC spelling of the case directory, and return the
- * verdict of unc_probe_verdict() on the result. */
-static char *probe_unc_dir(const char *probe, int *skip)
+/* Fill p from the two lookups: the share root wroot first, then, only when
+ * it answered, wdir, the UNC spelling of the case directory. */
+static void look_up_unc(const wchar_t *wroot, const wchar_t *wdir, struct unc_probe *p)
+{
+    p->share_ok = GetVolumeInformationW(wroot, NULL, 0, NULL, NULL, NULL, NULL, 0) ? 1 : 0;
+    if (!p->share_ok) {
+        p->share_err = GetLastError();
+        return;
+    }
+    p->attrs = GetFileAttributesW(wdir);
+    if (p->attrs == INVALID_FILE_ATTRIBUTES)
+        p->attr_err = GetLastError();
+}
+
+/* Probe the share of drive and probe, the UNC spelling of the case
+ * directory, and return the verdict of unc_probe_verdict() on the result. */
+static char *probe_unc_dir(char drive, const char *probe, int *skip)
 {
     *skip = 0;
-    wchar_t *wide = case_wide_path(probe);
-    if (wide == NULL)
-        return "converting the UNC probe path to UTF-16 must succeed";
-    const DWORD attrs = GetFileAttributesW(wide);
-    const DWORD err = attrs == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
-    free(wide);
-    return unc_probe_verdict(attrs, err, probe, skip);
+    char *root = unc_root(drive, "\\");
+    wchar_t *wroot = root != NULL ? case_wide_path(root) : NULL;
+    wchar_t *wdir = case_wide_path(probe);
+    char *msg = "spelling the UNC probe paths in UTF-16 must succeed";
+    if (wroot != NULL && wdir != NULL) {
+        struct unc_probe p = {0, ERROR_SUCCESS, INVALID_FILE_ATTRIBUTES, ERROR_SUCCESS};
+        look_up_unc(wroot, wdir, &p);
+        msg = unc_probe_verdict(&p, probe, skip);
+    }
+    free(wdir);
+    free(wroot);
+    free(root);
+    return msg;
 }
 
 /* The checks of the UNC case once its paths are spelled: NULL, or the first
@@ -117,7 +139,7 @@ static char *run_unc_case(const struct entry_case *c, const char *probe, const c
     if (!dir_exists(c->dir))
         return "the temporary directory of the UNC case must exist locally";
     int skip = 0;
-    mu_assert_msg(probe_unc_dir(probe, &skip));
+    mu_assert_msg(probe_unc_dir(c->dir[0], probe, &skip));
     if (skip) {
         mu_skipped = 1;
         return NULL;
