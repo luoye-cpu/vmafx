@@ -525,13 +525,12 @@ static inline wchar_t *unc_root_pattern(char drive)
     return pattern;
 }
 
-/* On the fixed localhost disk-share pattern, skip only for access or logon
- * refusal, a missing network path or share, a dropped share connection,
- * no network, or an unreachable network or host. */
+/* Errors that can indicate an unavailable share. Access denied during root
+ * enumeration needs confirmation from the known descendant. */
 static inline int unc_share_unavailable(DWORD err)
 {
     switch (err) {
-    case ERROR_ACCESS_DENIED:       /* This account cannot access the share. */
+    case ERROR_ACCESS_DENIED:       /* The requested operation was denied. */
     case ERROR_LOGON_FAILURE:       /* The share rejected the logon. */
     case ERROR_BAD_NETPATH:         /* The network path could not be found. */
     case ERROR_BAD_NET_NAME:        /* The named share could not be found. */
@@ -549,6 +548,7 @@ enum unc_share_result {
     UNC_SHARE_PATTERN_FAILED,
     UNC_SHARE_FAILED,
     UNC_SHARE_ANSWERED,
+    UNC_SHARE_ENUM_DENIED,
     UNC_SHARE_CLOSE_FAILED,
 };
 
@@ -581,8 +581,8 @@ static inline DWORD unc_attributes(LPCWSTR path)
     return GetFileAttributesW(path);
 }
 
-/* Enumerate the share root and close its search handle before looking up
- * the existing temporary directory through that share. */
+/* Look up the existing temporary directory after an answered or denied root
+ * enumeration. Close the search handle first when one was returned. */
 static inline struct unc_probe look_up_unc(char drive, const wchar_t *dir,
                                            const struct unc_lookup_ops *ops)
 {
@@ -598,7 +598,9 @@ static inline struct unc_probe look_up_unc(char drive, const wchar_t *dir,
     free(pattern);
     if (handle == INVALID_HANDLE_VALUE) {
         p.share_err = find_err;
-        if (p.share_err != ERROR_FILE_NOT_FOUND && p.share_err != ERROR_NO_MORE_FILES) {
+        if (find_err == ERROR_ACCESS_DENIED) {
+            p.share = UNC_SHARE_ENUM_DENIED;
+        } else if (find_err != ERROR_FILE_NOT_FOUND) {
             p.share = UNC_SHARE_FAILED;
             return p;
         }
@@ -613,7 +615,8 @@ static inline struct unc_probe look_up_unc(char drive, const wchar_t *dir,
     return p;
 }
 
-/* Every lookup error after the share answers fails, including access denied. */
+/* After a denied enumeration, only a share-unavailable descendant error
+ * confirms a skip. Every lookup error after an answered enumeration fails. */
 static inline char *unc_probe_failure(const struct unc_probe *p)
 {
     if (p->share == UNC_SHARE_PATTERN_FAILED)
@@ -625,18 +628,21 @@ static inline char *unc_probe_failure(const struct unc_probe *p)
                    NULL :
                    "the UNC share root enumeration must succeed or report the share unavailable";
     }
+    if (p->share == UNC_SHARE_ENUM_DENIED && p->attrs == INVALID_FILE_ATTRIBUTES &&
+        unc_share_unavailable(p->attr_err))
+        return NULL;
     return "the UNC share must show the existing temporary directory as a directory";
 }
 
 /* The UNC case's verdict on its probe: NULL with *skip 0 to run the checks;
- * NULL with *skip 1 when the share root reported the share unavailable;
+ * NULL with *skip 1 when the lookups show that the share is unavailable;
  * else the failure message.  Every probe that does not find the directory
  * prints both lookups' results to stderr first. */
 static inline char *unc_probe_verdict(const struct unc_probe *p, const char *probe, int *skip)
 {
     *skip = 0;
-    if (p->share == UNC_SHARE_ANSWERED && p->attrs != INVALID_FILE_ATTRIBUTES &&
-        (p->attrs & FILE_ATTRIBUTE_DIRECTORY) != 0)
+    if ((p->share == UNC_SHARE_ANSWERED || p->share == UNC_SHARE_ENUM_DENIED) &&
+        p->attrs != INVALID_FILE_ATTRIBUTES && (p->attrs & FILE_ATTRIBUTE_DIRECTORY) != 0)
         return NULL;
     char *failure = unc_probe_failure(p);
     const int written =
