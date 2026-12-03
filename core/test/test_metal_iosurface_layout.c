@@ -151,8 +151,10 @@ static int plane_matches(const uint8_t *out, unsigned bytes, unsigned plane, uns
 static void fill_biplanar(uint8_t *y_plane, uint8_t *uv_plane, unsigned w, unsigned h,
                           unsigned bytes, unsigned shift, SampleFn f)
 {
-    memset(y_plane, (int)PAD, ROWS * SRC_STRIDE);
-    memset(uv_plane, (int)PAD, ROWS * SRC_STRIDE);
+    for (size_t i = 0u; i < ROWS * SRC_STRIDE; ++i) {
+        y_plane[i] = PAD;
+        uv_plane[i] = PAD;
+    }
     for (unsigned y = 0u; y < h; y++) {
         for (unsigned x = 0u; x < w; x++) {
             put_sample(y_plane + (size_t)y * SRC_STRIDE, bytes, x, f(0u, y, x) << shift);
@@ -193,9 +195,8 @@ static char *biplanar_reads_back(const VmafMetalSurfaceFormat *fmt, unsigned w, 
     const uint8_t *src[2] = {y_plane, uv_plane};
     const VmafMetalSurfacePlane geo[2] = {
         {w, h, bytes, SRC_STRIDE}, {(w + 1u) / 2u, (h + 1u) / 2u, (size_t)2u * bytes, SRC_STRIDE}};
-    uint8_t out[ROWS * DST_STRIDE];
     for (unsigned p = 0u; p < 3u; p++) {
-        memset(out, 0, sizeof(out));
+        uint8_t out[ROWS * DST_STRIDE] = {0};
         mu_assert("bi-planar plane planned and read",
                   read_plane(fmt, src, geo, 2u, p, w, h, out) == 0);
         const unsigned pw = p ? (w + 1u) / 2u : w;
@@ -222,6 +223,7 @@ static char *test_fixture_tells_interleaved_from_planar(void)
     uint8_t y_plane[ROWS * SRC_STRIDE];
     uint8_t uv_plane[ROWS * SRC_STRIDE];
     fill_biplanar(y_plane, uv_plane, 6u, 4u, 1u, 0u, nv12_value);
+    mu_assert("source row padding is preserved", y_plane[6] == PAD && uv_plane[6] == PAD);
     mu_assert("Cb row 0 differs from the interleaved bytes",
               !plane_matches(uv_plane, 1u, 1u, 3u, 1u, nv12_value));
     return NULL;
@@ -231,7 +233,8 @@ static char *test_planar_reads_its_own_plane(void)
 {
     uint8_t planes[3][2u * SRC_STRIDE];
     for (unsigned p = 0u; p < 3u; p++) {
-        memset(planes[p], (int)(10u * (p + 1u)), sizeof(planes[p]));
+        for (size_t i = 0u; i < sizeof(planes[p]); ++i)
+            planes[p][i] = (uint8_t)(10u * (p + 1u));
     }
     const uint8_t *src[3] = {planes[0], planes[1], planes[2]};
     const VmafMetalSurfacePlane geo[3] = {
@@ -243,17 +246,20 @@ static char *test_planar_reads_its_own_plane(void)
     return NULL;
 }
 
-/* A fixture with fewer source planes than the layout names is refused
- * before any read: planar Cr is surface plane 2, which two planes lack. */
+/* Back the missing logical plane with valid storage so dropping the
+ * source-count check would let the planar Cr read succeed. */
 static char *test_read_plane_refuses_missing_source(void)
 {
-    uint8_t planes[2][2u * SRC_STRIDE] = {{0u}};
-    const uint8_t *src[2] = {planes[0], planes[1]};
-    const VmafMetalSurfacePlane geo[2] = {{4u, 2u, 1u, SRC_STRIDE}, {2u, 1u, 1u, SRC_STRIDE}};
+    uint8_t planes[3][2u * SRC_STRIDE] = {{0u}};
+    const uint8_t *src[3] = {planes[0], planes[1], planes[2]};
+    const VmafMetalSurfacePlane geo[3] = {
+        {4u, 2u, 1u, SRC_STRIDE}, {2u, 1u, 1u, SRC_STRIDE}, {2u, 1u, 1u, SRC_STRIDE}};
     uint8_t out[2u * DST_STRIDE] = {0u};
     const VmafMetalSurfaceFormat *planar = fmt_of('y', '4', '2', '0');
     mu_assert("planar Cr from two source planes refused",
               read_plane(planar, src, geo, 2u, 2u, 4u, 2u, out) == -EINVAL);
+    mu_assert("planar Cr from three source planes can be read",
+              read_plane(planar, src, geo, 3u, 2u, 4u, 2u, out) == 0);
     mu_assert("planar Cb from two source planes still read",
               read_plane(planar, src, geo, 2u, 1u, 4u, 2u, out) == 0);
     return NULL;
@@ -292,9 +298,12 @@ static char *test_plan_refusals(void)
             vmaf_metal_plane_read_plan(vmaf_metal_surface_format(c->fourcc), c->plane_count,
                                        c->plane, c->bpc, &c->src, c->dst_w, c->dst_h, &rd);
         if (got != c->expect) {
-            (void)fprintf(stderr, "plan case \"%s\": %d, expected %d\n", c->what, got, c->expect);
+            const int written =
+                fprintf(stderr, "plan case \"%s\": %d, expected %d\n", c->what, got, c->expect);
+            return written < 0 ?
+                       "plan verdict differs from the table and writing the diagnostic failed" :
+                       "plan verdict differs from the table";
         }
-        mu_assert("a plan accepts or refuses as the table says", got == c->expect);
     }
     VmafMetalPlaneRead rd;
     const VmafMetalSurfacePlane uv = {3u, 2u, 2u, 32u};

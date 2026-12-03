@@ -12,10 +12,12 @@
   fake filesystem, including the extended-length UNC form and the spelling of
   each created leaf; `test_mkdirp` covers the refusals and a tree created
   through an extended-length drive path; `test_mkdirp_unc` creates a tree
-  through the local administrative share. It asks the share root first, prints
-  skip and exits 77 only when that lookup reports the share, host or network
-  unavailable, and fails on any other share-root error and on any lookup error
-  below the share root (issue 3741, PR 3725;
+  through the local administrative share. It enumerates `\\localhost\<drive>$\*`
+  with `FindFirstFileW()` before looking up the temporary directory. An empty
+  enumeration counts as a response. The test exits 77 when the share, host or
+  network is unavailable or the account is refused. Other enumeration errors,
+  a failed `FindClose()` and any lookup error below the share root fail the test
+  (issue 3741, PR 3725;
   [mkdirp.cpp](core/src/feature/mkdirp.cpp),
   [test_mkdirp.c](core/test/test_mkdirp.c),
   [test_mkdirp_root_lookups.c](core/test/test_mkdirp_root_lookups.c),
