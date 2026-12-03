@@ -6,7 +6,7 @@ paths:
   - core/src/conversion_policy.h
   - core/src/read_json_model.c
   - core/src/read_json_model.cpp
-invariant: Convert to model's conversion_target on host unless the submitted frame already matches the target; a matching device frame is scored in place.
+invariant: Convert on host unless the frame already matches conversion_target; a matching device frame is scored in place.
 ---
 <!-- markdownlint-disable MD013 -->
 # Model conversion target and input colorimetry

@@ -29,7 +29,10 @@
 #include "vmafx/vmafx.h"
 #include "cuda/vmafx_cuda_internal.h"
 
-/* NOLINTBEGIN(modernize-use-nullptr): C translation unit. */
+/* NOLINTBEGIN(modernize-use-nullptr): C translation unit. The fork builds C as
+ * C23, where clang-tidy also proposes the `nullptr` keyword, but MSVC's
+ * documented /std:clatest C23 feature set does not include `nullptr` and the
+ * required Windows builds compile this TU with cl.exe (C2065). ADR-1138. */
 
 enum { W = 176, H = 144, BPC = 10, POOL = 2 };
 
@@ -131,16 +134,9 @@ static char *test_device_pool_keeps_desc_colour(void)
     return NULL;
 }
 
-static char *test_device_pool_target_submits_in_place(void)
+/* Acquire a target-coloured pool pair, fill it, and submit it in place. */
+static char *check_target_pool_submission(VmafxDevice *device, VmafxContext *context)
 {
-    VmafxDevice *const device = open_cuda_device();
-    if (!device) {
-        (void)fprintf(stderr, "[skip: no CUDA device] ");
-        mu_skipped = 1;
-        return NULL;
-    }
-    VmafxContext *const context = target_context(device);
-    mu_assert("context", context != NULL);
     const VmafxFrameDesc desc = colour_desc(&target);
     VmafxFramePool *pool = NULL;
     mu_assert("pool", vmafx_frame_pool_create(device, &desc, POOL, &pool, NULL) == VMAFX_OK);
@@ -155,9 +151,23 @@ static char *test_device_pool_target_submits_in_place(void)
     vmafx_error_free(error);
     mu_assert("target frame scored in place", status == VMAFX_OK);
     mu_assert("target frame took no host copy", vmafx_test_host_copies() == 0u);
+    vmafx_frame_pool_destroy(pool);
+    return NULL;
+}
+
+static char *test_device_pool_target_submits_in_place(void)
+{
+    VmafxDevice *const device = open_cuda_device();
+    if (!device) {
+        (void)fprintf(stderr, "[skip: no CUDA device] ");
+        mu_skipped = 1;
+        return NULL;
+    }
+    VmafxContext *const context = target_context(device);
+    mu_assert("context", context != NULL);
+    mu_assert_msg(check_target_pool_submission(device, context));
     mu_assert("flush", vmafx_flush(context, NULL) == VMAFX_OK);
     mu_assert("destroy", vmafx_context_destroy(context, NULL) == VMAFX_OK);
-    vmafx_frame_pool_destroy(pool);
     vmafx_device_unref(device);
     return NULL;
 }
