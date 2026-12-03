@@ -17,14 +17,18 @@
  * '/').  It also pins the errno contract for an entry that is not a
  * directory (a regular file, a symlink loop, a dangling symlink) in
  * the middle of the path, at the leaf and before a trailing
- * separator, for a real mkdir failure (an over-long name, a missing
- * prefix below a read-only directory), and for the errno text helper
- * the failure messages use.  On Windows it pins EINVAL for a path that
- * starts with two separators but holds no complete volume root (device
- * paths included), creates a tree through an extended-length path, and
- * pins the verdicts the UNC case reaches on forced probe results;
- * test_mkdirp_unc.c covers the plain UNC spelling and
- * test_mkdirp_root_lookups.c the lookups a root-only path makes.  Every
+ * separator, for a real mkdir failure (an over-long name), and for the
+ * errno text helper the failure messages use.  On Windows it returns 0
+ * for the existing drive root, creates a tree and pins ENOTDIR below a
+ * temporary directory spelled with 100 non-ASCII characters, pins EINVAL
+ * for a path that starts with two separators but holds no complete volume
+ * root (device paths included), creates a tree through an extended-length
+ * path, and pins the verdict of the UNC probe on forced share and lookup
+ * results: skip only when the share root reports the share unavailable,
+ * a failure for any other result.  test_mkdirp_unc.c covers the plain UNC
+ * spelling, test_mkdirp_root_lookups.c the lookups a volume root takes,
+ * and test_mkdirp_read_only.c the prefix below a read-only directory,
+ * which it reports as skipped under root.  Every
  * case spells the paths its teardown removes before the call under test,
  * so every exit removes its tree.  The fixtures live in
  * vmafx_mkdirp_test_util.h.
@@ -53,7 +57,6 @@
 #include "feature/mkdirp.h"
 #include "mu_table.h"
 #include "test.h"
-#include "test_fopen.h"
 #include "vmafx_mkdirp_test_util.h"
 
 /* Set the first n bytes of buf to ch: a bounded loop in place of memset(),
@@ -82,9 +85,9 @@ static char *test_mkdirp_single_level(void)
     return finish_case(close_tree_case(&c), msg, "removing the single-level case must succeed");
 }
 
+#ifdef _WIN32
 static char *test_mkdirp_existing_drive_root(void)
 {
-#ifdef _WIN32
     /* A drive root already exists, but _wmkdir("C:\\") reports EACCES rather
      * than EEXIST.  mkdirp must recognize the directory instead of trusting
      * the mkdir errno.  Use the drive that owns the Windows directory so the
@@ -113,11 +116,9 @@ static char *test_mkdirp_existing_drive_root(void)
     if (rc != 0)
         msg = mkdirp_failure("mkdirp on an existing drive root must return 0", root, rc, errno);
     free(root);
-    if (msg != NULL)
-        return msg;
-#endif
-    return NULL;
+    return msg;
 }
+#endif
 
 static char *test_mkdirp_idempotent_eexist(void)
 {
@@ -172,19 +173,6 @@ static int close_entry_case(struct entry_case *c)
 static char *finish_entry_case(struct entry_case *c, char *msg, const char *cleanup_msg)
 {
     return finish_case(close_entry_case(c), msg, cleanup_msg);
-}
-
-/* Run mkdirp(path) and expect it to fail with errno expect: NULL when it
- * does, else the expect_msg report of mkdirp_failure() with the path, the
- * return code and the errno mkdirp() left. */
-static char *check_mkdirp_errno(const char *path, int expect, const char *expect_msg)
-{
-    errno = 0;
-    const int rc = mkdirp(path, 0770);
-    const int err = errno;
-    if (rc == -1 && err == expect)
-        return NULL;
-    return mkdirp_failure(expect_msg, path, rc, err);
 }
 
 #ifdef _WIN32
@@ -265,45 +253,58 @@ static char *test_mkdirp_incomplete_root(void)
     return NULL;
 }
 
-/* A probe result the UNC case can meet (test_mkdirp_unc.c) and the verdict
- * it must reach: skip only when the share cannot be reached or refuses the
- * account; fail on a missing path, a non-directory or any other error.  The
- * skip rows list every error classify_unc_probe() counts as unavailable, in
- * the order of its list; a change to that list changes these rows. */
+/* A probe the UNC case can meet (test_mkdirp_unc.c) and the verdict it must
+ * reach: skip only when the share root reports the share unavailable; fail
+ * on any other share-root error, and on every lookup result below a share
+ * root that answered except the directory itself.  The skip rows list every
+ * error unc_share_unavailable() takes, in the order of its list; a change to
+ * that list changes these rows. */
 struct unc_probe_case {
-    DWORD attrs;
-    DWORD err;
+    struct unc_probe probe;
     int skip;
     int fail;
 };
 
+/* A share root that refused with err; the directory was not looked up. */
+#define UNC_SHARE_REFUSED(err) {0, (err), INVALID_FILE_ATTRIBUTES, ERROR_SUCCESS}
+/* A share root that answered, then the directory lookup's attrs and err. */
+#define UNC_BELOW_SHARE(attrs, err) {1, ERROR_SUCCESS, (attrs), (err)}
+
 static const struct unc_probe_case unc_probe_cases[] = {
-    {FILE_ATTRIBUTE_DIRECTORY, ERROR_SUCCESS, 0, 0},
-    {INVALID_FILE_ATTRIBUTES, ERROR_ACCESS_DENIED, 1, 0},
-    {INVALID_FILE_ATTRIBUTES, ERROR_REM_NOT_LIST, 1, 0},
-    {INVALID_FILE_ATTRIBUTES, ERROR_BAD_NETPATH, 1, 0},
-    {INVALID_FILE_ATTRIBUTES, ERROR_NETNAME_DELETED, 1, 0},
-    {INVALID_FILE_ATTRIBUTES, ERROR_BAD_DEV_TYPE, 1, 0},
-    {INVALID_FILE_ATTRIBUTES, ERROR_BAD_NET_NAME, 1, 0},
-    {INVALID_FILE_ATTRIBUTES, ERROR_NO_NET_OR_BAD_PATH, 1, 0},
-    {INVALID_FILE_ATTRIBUTES, ERROR_NO_NETWORK, 1, 0},
-    {INVALID_FILE_ATTRIBUTES, ERROR_NETWORK_UNREACHABLE, 1, 0},
-    {INVALID_FILE_ATTRIBUTES, ERROR_HOST_UNREACHABLE, 1, 0},
-    {INVALID_FILE_ATTRIBUTES, ERROR_LOGON_FAILURE, 1, 0},
-    {INVALID_FILE_ATTRIBUTES, ERROR_FILE_NOT_FOUND, 0, 1},
-    {INVALID_FILE_ATTRIBUTES, ERROR_PATH_NOT_FOUND, 0, 1},
-    {INVALID_FILE_ATTRIBUTES, ERROR_INVALID_NAME, 0, 1},
-    {FILE_ATTRIBUTE_NORMAL, ERROR_SUCCESS, 0, 1},
+    {UNC_BELOW_SHARE(FILE_ATTRIBUTE_DIRECTORY, ERROR_SUCCESS), 0, 0},
+    {UNC_SHARE_REFUSED(ERROR_ACCESS_DENIED), 1, 0},
+    {UNC_SHARE_REFUSED(ERROR_REM_NOT_LIST), 1, 0},
+    {UNC_SHARE_REFUSED(ERROR_BAD_NETPATH), 1, 0},
+    {UNC_SHARE_REFUSED(ERROR_NETNAME_DELETED), 1, 0},
+    {UNC_SHARE_REFUSED(ERROR_BAD_DEV_TYPE), 1, 0},
+    {UNC_SHARE_REFUSED(ERROR_BAD_NET_NAME), 1, 0},
+    {UNC_SHARE_REFUSED(ERROR_NO_NET_OR_BAD_PATH), 1, 0},
+    {UNC_SHARE_REFUSED(ERROR_NO_NETWORK), 1, 0},
+    {UNC_SHARE_REFUSED(ERROR_NETWORK_UNREACHABLE), 1, 0},
+    {UNC_SHARE_REFUSED(ERROR_HOST_UNREACHABLE), 1, 0},
+    {UNC_SHARE_REFUSED(ERROR_LOGON_FAILURE), 1, 0},
+    {UNC_SHARE_REFUSED(ERROR_INVALID_NAME), 0, 1},
+    {UNC_SHARE_REFUSED(ERROR_PATH_NOT_FOUND), 0, 1},
+    {UNC_SHARE_REFUSED(ERROR_FILE_NOT_FOUND), 0, 1},
+    {UNC_SHARE_REFUSED(ERROR_DIR_NOT_ROOT), 0, 1},
+    {UNC_BELOW_SHARE(INVALID_FILE_ATTRIBUTES, ERROR_ACCESS_DENIED), 0, 1},
+    {UNC_BELOW_SHARE(INVALID_FILE_ATTRIBUTES, ERROR_NO_NET_OR_BAD_PATH), 0, 1},
+    {UNC_BELOW_SHARE(INVALID_FILE_ATTRIBUTES, ERROR_BAD_NETPATH), 0, 1},
+    {UNC_BELOW_SHARE(INVALID_FILE_ATTRIBUTES, ERROR_FILE_NOT_FOUND), 0, 1},
+    {UNC_BELOW_SHARE(INVALID_FILE_ATTRIBUTES, ERROR_PATH_NOT_FOUND), 0, 1},
+    {UNC_BELOW_SHARE(INVALID_FILE_ATTRIBUTES, ERROR_INVALID_NAME), 0, 1},
+    {UNC_BELOW_SHARE(FILE_ATTRIBUTE_NORMAL, ERROR_SUCCESS), 0, 1},
 };
 
 static char *test_mkdirp_unc_probe_verdict(void)
 {
-    /* Forced probe results, the unexpected errors included: the UNC case
-     * must never turn a broken fixture into a skip. */
+    /* Forced probes, the unexpected errors included: the UNC case must never
+     * turn a broken fixture, or a share that answered and then hid the
+     * directory, into a skip. */
     for (size_t i = 0; i < sizeof(unc_probe_cases) / sizeof(unc_probe_cases[0]); ++i) {
         const struct unc_probe_case *pc = &unc_probe_cases[i];
         int skip = -1;
-        const char *msg = unc_probe_verdict(pc->attrs, pc->err, "(forced probe)", &skip);
+        const char *msg = unc_probe_verdict(&pc->probe, "(forced probe)", &skip);
         mu_assert("a forced UNC probe must reach its verdict",
                   skip == pc->skip && (msg != NULL) == pc->fail);
     }
@@ -323,7 +324,7 @@ static int create_entry(const char *path, const char *target)
         return -1;
 #endif
     }
-    FILE *fp = vmaf_test_fopen(path, "w");
+    FILE *fp = vmaf_fopen_utf8(path, "w");
     if (fp == NULL)
         return -1;
     return fclose(fp) == 0 ? 0 : -1;
@@ -372,6 +373,104 @@ static char *test_mkdirp_regular_file_trailing_separator(void)
                        "with EEXIST");
 }
 
+#ifdef _WIN32
+#define TMP_VALUE_LEN 32767
+#define EURO_NAME_COUNT 100
+
+/* The TMP value GetTempPathW() reads first, saved in a new heap buffer:
+ * *saved is NULL when TMP is unset.  0 on success, -1 on failure. */
+static int save_tmp(wchar_t **saved)
+{
+    *saved = (wchar_t *)malloc(TMP_VALUE_LEN * sizeof(wchar_t));
+    if (*saved == NULL)
+        return -1;
+    const DWORD n = GetEnvironmentVariableW(L"TMP", *saved, TMP_VALUE_LEN);
+    if (n > 0 && n < TMP_VALUE_LEN)
+        return 0;
+    free(*saved);
+    *saved = NULL;
+    return n == 0 && GetLastError() == ERROR_ENVVAR_NOT_FOUND ? 0 : -1;
+}
+
+/* "<temporary directory><100 x U+20AC>" in a new heap buffer, created as a
+ * directory: 300 UTF-8 bytes for 100 UTF-16 units, so the cases below it
+ * pass a temporary directory whose UTF-8 spelling is longer than MAX_PATH
+ * while its UTF-16 spelling stays short.  NULL on failure. */
+static char *make_euro_parent(void)
+{
+    char *base = temp_base_utf8();
+    char *out = base != NULL ? (char *)malloc(CASE_DIR_LEN) : NULL;
+    int made = -1;
+    if (out != NULL) {
+        int n = snprintf(out, CASE_DIR_LEN, "%s", base);
+        for (int i = 0; i < EURO_NAME_COUNT && n > 0 && n < CASE_DIR_LEN; ++i)
+            n += snprintf(out + n, (size_t)(CASE_DIR_LEN - n), "\xE2\x82\xAC");
+        if (n > 0 && n < CASE_DIR_LEN)
+            made = vmaf_mkdir_utf8(out, 0700);
+    }
+    free(base);
+    if (made == 0)
+        return out;
+    free(out);
+    return NULL;
+}
+
+/* Point TMP at parent: 0 on success, -1 on failure. */
+static int set_tmp_utf8(const char *parent)
+{
+    wchar_t *wide = case_wide_path(parent);
+    if (wide == NULL)
+        return -1;
+    const int rc = SetEnvironmentVariableW(L"TMP", wide) ? 0 : -1;
+    free(wide);
+    return rc;
+}
+
+/* The checks below the non-ASCII parent: a tree case that must lie below
+ * it, and a regular file in the middle of a path.  NULL, or the first
+ * failure message. */
+static char *run_euro_cases(const char *parent)
+{
+    struct entry_case c = {NULL, NULL, NULL};
+    mu_assert("preparing a case below a non-ASCII temporary directory must succeed",
+              open_tree_case(&c) == 0);
+    char *msg = strncmp(c.dir, parent, strnlen(parent, CASE_DIR_LEN)) == 0 ?
+                    check_tree_mkdirp(&c, c.below,
+                                      "mkdirp below a non-ASCII temporary directory must succeed") :
+                    "the case directory must lie below the non-ASCII temporary directory";
+    msg = finish_case(close_tree_case(&c), msg,
+                      "removing the case below the non-ASCII temporary directory must succeed");
+    if (msg != NULL)
+        return msg;
+    return check_entry(NULL, "/entry/leaf", ENOTDIR,
+                       "mkdirp below a regular file in a non-ASCII temporary directory must "
+                       "fail with ENOTDIR");
+}
+
+static char *test_mkdirp_non_ascii_parent(void)
+{
+    /* A temporary directory whose UTF-8 spelling is longer than MAX_PATH
+     * bytes: a user profile with non-ASCII letters gives one.  The fixtures
+     * must still spell every case path, and mkdirp() must take it.  TMP is
+     * restored and the parent removed on every exit after they changed. */
+    wchar_t *saved = NULL;
+    mu_assert("saving TMP must succeed", save_tmp(&saved) == 0);
+    char *parent = make_euro_parent();
+    char *msg = "creating the non-ASCII temporary directory must succeed";
+    if (parent != NULL) {
+        msg = set_tmp_utf8(parent) == 0 ? run_euro_cases(parent) : "setting TMP must succeed";
+        const int restored = SetEnvironmentVariableW(L"TMP", saved);
+        if (msg == NULL && !restored)
+            msg = "restoring TMP must succeed";
+        msg = finish_case(teardown_remove(parent, 0, 0), msg,
+                          "removing the non-ASCII temporary directory must succeed");
+    }
+    free(parent);
+    free(saved);
+    return msg;
+}
+#endif
+
 #ifndef _WIN32
 /* The link cases run on POSIX only: creating a symbolic link on Windows needs
  * SeCreateSymbolicLinkPrivilege or developer mode, which CI runners do not
@@ -412,8 +511,8 @@ static char *test_mkdirp_name_too_long(void)
     /* A component longer than NAME_MAX (255 on Linux and macOS) makes mkdir
    * fail with ENAMETOOLONG and leaves the prefix missing.  The lookup of
    * that prefix fails with ENAMETOOLONG too, so this case pins the errno
-   * for over-long names only; test_mkdirp_read_only_prefix tells the mkdir
-   * errno from the lookup errno.  Unlike a permission error, root cannot
+   * for over-long names only; test_mkdirp_read_only.c tells the mkdir errno
+   * from the lookup errno.  Unlike a permission error, root cannot
    * bypass it. */
     char *suffix = (char *)malloc(LONG_NAME_LEN + 7);
     mu_assert("allocating the long-name suffix must succeed", suffix != NULL);
@@ -430,45 +529,6 @@ static char *test_mkdirp_name_too_long(void)
     char *msg = check_mkdirp_errno(
         c.below, ENAMETOOLONG, "mkdirp through an over-long component must fail with ENAMETOOLONG");
     return finish_entry_case(&c, msg, "removing the long-name case must succeed");
-}
-
-/* The checks of the read-only case: NULL, or the first failure message. */
-static char *run_read_only_case(const struct entry_case *c)
-{
-    if (mkdir(c->entry, 0500) != 0)
-        return "creating the read-only directory must succeed";
-    if (geteuid() != 0) {
-        return check_mkdirp_errno(c->below, EACCES,
-                                  "mkdirp below a read-only directory must fail with EACCES");
-    }
-    if (fprintf(stderr, "test_mkdirp_read_only_prefix: not run, root may write a "
-                        "read-only directory\n") < 0)
-        return "the note that the read-only case did not run could not be written to stderr";
-    return NULL;
-}
-
-static char *test_mkdirp_read_only_prefix(void)
-{
-    /* A missing prefix below a read-only directory: mkdir of the prefix
-     * fails with EACCES while its lookup fails with ENOENT, so mkdirp must
-     * report EACCES, the mkdir errno, not the lookup errno.  Root may write
-     * a read-only directory, so under root the case cannot run and says so
-     * on stderr; the static_asserts on mkdirp_error() in mkdirp.cpp pin the
-     * same mapping on every platform. */
-    struct entry_case c = {NULL, NULL, NULL};
-    mu_assert("preparing the read-only case must succeed",
-              open_entry_case(&c, "/entry", "/entry/sub/leaf") == 0);
-    char *sub = case_path(c.dir, "/entry/sub");
-    char *msg =
-        sub != NULL ? run_read_only_case(&c) : "spelling the read-only case paths must succeed";
-    /* The teardown also removes entry/sub/leaf and entry/sub, which only a
-     * process that may write the 0500 entry (root, or one whose capabilities
-     * override the mode) could have created, and that process may remove
-     * them again.  The entry keeps mode 0500: removing an empty directory
-     * needs write permission on its parent only. */
-    const int closed = close_tree_case_with(&c, sub);
-    free(sub);
-    return finish_case(closed, msg, "removing the read-only case must succeed");
 }
 #endif
 
@@ -527,7 +587,6 @@ static char *test_strerror_portable_text_and_cut(void)
 /* Tables keep run_tests() within the tidy branch threshold (mu_table.h). */
 static const MuTest common_tests[] = {
     MU_TEST(test_mkdirp_null_path),
-    MU_TEST(test_mkdirp_existing_drive_root),
     MU_TEST(test_mkdirp_single_level),
     MU_TEST(test_mkdirp_idempotent_eexist),
     MU_TEST(test_mkdirp_normalize_double_slash),
@@ -538,21 +597,22 @@ static const MuTest common_tests[] = {
 };
 
 #ifdef _WIN32
-/* The volume-root cases need the Windows path syntax. */
+/* The drive-root, volume-root and TMP cases need the Windows path syntax
+ * and environment. */
 static const MuTest windows_tests[] = {
-    MU_TEST(test_mkdirp_extended_path),
-    MU_TEST(test_mkdirp_incomplete_root),
+    MU_TEST(test_mkdirp_existing_drive_root), MU_TEST(test_mkdirp_non_ascii_parent),
+    MU_TEST(test_mkdirp_extended_path),       MU_TEST(test_mkdirp_incomplete_root),
     MU_TEST(test_mkdirp_unc_probe_verdict),
 };
 #else
-/* The link cases need POSIX symlink(); the long-name case needs NAME_MAX;
- * the read-only case needs POSIX directory permissions. */
+/* The link cases need POSIX symlink(); the long-name case needs NAME_MAX.
+ * The read-only case lives in test_mkdirp_read_only.c, so its skip under
+ * root does not hide these results. */
 static const MuTest posix_tests[] = {
     MU_TEST(test_mkdirp_symlink_loop_prefix),
     MU_TEST(test_mkdirp_dangling_symlink_prefix),
     MU_TEST(test_mkdirp_dangling_symlink_trailing_separator),
     MU_TEST(test_mkdirp_name_too_long),
-    MU_TEST(test_mkdirp_read_only_prefix),
 };
 #endif
 

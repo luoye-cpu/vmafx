@@ -11,15 +11,16 @@
  * mkdirp() makes, vmaf_path_info_utf8() and vmaf_mkdir_utf8(), are defined
  * below over a fixed table that holds at most the volume root of the case
  * and the directories mkdirp() creates, and they count their calls.  Each
- * case pins the result, the errno, the number of lookups and creates, and
- * the spelling of the first lookup:
+ * case pins the result, the errno, the number of lookups and creates, the
+ * spelling of the first lookup and, when a leaf is created, the spelling of
+ * the last lookup and of the create:
  *   - a root-only path (`C:\`, `\\server\share`, `\\server\share\`, a
  *     share spelled with a doubled separator, `\\?\C:\`, `\\?\UNC\...`)
  *     looks up its root once and creates nothing;
  *   - a missing root fails with ENOENT, and a root that is a file with
  *     ENOTDIR, after that one lookup;
  *   - a missing leaf below an existing root takes a second lookup and one
- *     create;
+ *     create, both on the leaf;
  *   - an incomplete root (`\\`, `\\server\`, `\\?\C:`) or a device path
  *     (`\\.`, `\\.\`, `\\.\C:\child`, `\\.\pipe\name`) fails with EINVAL
  *     before any lookup.
@@ -62,6 +63,8 @@ static struct fake_fs {
     int lookups;
     int creates;
     char *first_lookup;
+    char *last_lookup;
+    char *last_create;
 } fake;
 
 /* A copy of src in a new FAKE_PATH_LEN heap buffer, or NULL when it does not
@@ -84,7 +87,17 @@ static void fake_clear(void)
     for (int i = 0; i < fake.count; i++)
         free(fake.entries[i].path);
     free(fake.first_lookup);
-    memset(&fake, 0, sizeof(fake));
+    free(fake.last_lookup);
+    free(fake.last_create);
+    fake = (struct fake_fs){0};
+}
+
+/* Replace *slot with a copy of path: 0, or -1 when the copy fails. */
+static int fake_note(char **slot, const char *path)
+{
+    free(*slot);
+    *slot = fake_copy(path);
+    return *slot != NULL ? 0 : -1;
 }
 
 /* The entry spelled exactly path, or NULL. */
@@ -113,12 +126,11 @@ static int fake_add(const char *path, enum fake_kind kind)
 
 int vmaf_path_info_utf8(const char *path, VmafPathInfo *info)
 {
-    if (fake.lookups++ == 0) {
-        fake.first_lookup = fake_copy(path);
-        if (fake.first_lookup == NULL) {
-            errno = ENAMETOOLONG;
-            return -1;
-        }
+    const int first = fake.lookups++ == 0;
+    if ((first && fake_note(&fake.first_lookup, path) != 0) ||
+        fake_note(&fake.last_lookup, path) != 0) {
+        errno = ENAMETOOLONG;
+        return -1;
     }
     const struct fake_entry *entry = fake_find(path);
     if (entry == NULL) {
@@ -135,6 +147,10 @@ int vmaf_mkdir_utf8(const char *path, mode_t mode)
 {
     (void)mode;
     fake.creates++;
+    if (fake_note(&fake.last_create, path) != 0) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
     if (fake_find(path) != NULL) {
         errno = EEXIST;
         return -1;
@@ -163,50 +179,71 @@ struct lookup_case {
     int err; /* errno when rc is -1 */
     int lookups;
     int creates;
+    const char *made; /* the last lookup and the create, or NULL without a create */
 };
 
 static const struct lookup_case lookup_cases[] = {
-    /* path, root, kind, rc, errno, lookups, creates */
-    {"C:\\", "C:\\", FAKE_DIR, 0, 0, 1, 0},
-    {"C:/", "C:\\", FAKE_DIR, 0, 0, 1, 0},
-    {"C:\\", "C:\\", FAKE_NONE, -1, ENOENT, 1, 0},
-    {"C:\\leaf", "C:\\", FAKE_NONE, -1, ENOENT, 1, 0},
-    {"C:\\", "C:\\", FAKE_FILE, -1, ENOTDIR, 1, 0},
-    {"C:\\leaf", "C:\\", FAKE_DIR, 0, 0, 2, 1},
-    {"\\\\server\\share", "\\\\server\\share", FAKE_DIR, 0, 0, 1, 0},
-    {"\\\\server\\share\\", "\\\\server\\share", FAKE_DIR, 0, 0, 1, 0},
-    {"\\\\server\\\\share", "\\\\server\\share", FAKE_DIR, 0, 0, 1, 0},
-    {"//server/share/", "\\\\server\\share", FAKE_DIR, 0, 0, 1, 0},
-    {"\\\\server\\share", "\\\\server\\share", FAKE_NONE, -1, ENOENT, 1, 0},
-    {"\\\\server\\share\\leaf", "\\\\server\\share", FAKE_FILE, -1, ENOTDIR, 1, 0},
-    {"\\\\server\\share\\leaf", "\\\\server\\share", FAKE_DIR, 0, 0, 2, 1},
-    {"\\\\.name\\share", "\\\\.name\\share", FAKE_DIR, 0, 0, 1, 0},
-    {"\\\\?\\C:\\", "\\\\?\\C:\\", FAKE_DIR, 0, 0, 1, 0},
-    {"\\\\?\\UNC\\server\\share", "\\\\?\\UNC\\server\\share", FAKE_DIR, 0, 0, 1, 0},
-    {"\\\\?\\UNC\\server\\share\\leaf", "\\\\?\\UNC\\server\\share", FAKE_DIR, 0, 0, 2, 1},
-    {"\\\\", "", FAKE_NONE, -1, EINVAL, 0, 0},
-    {"\\\\\\", "", FAKE_NONE, -1, EINVAL, 0, 0},
-    {"\\\\server", "", FAKE_NONE, -1, EINVAL, 0, 0},
-    {"\\\\server\\", "", FAKE_NONE, -1, EINVAL, 0, 0},
-    {"\\\\?\\C:", "", FAKE_NONE, -1, EINVAL, 0, 0},
-    {"\\\\?\\UNC\\server\\", "", FAKE_NONE, -1, EINVAL, 0, 0},
-    {"\\\\.", "", FAKE_NONE, -1, EINVAL, 0, 0},
-    {"\\\\.\\", "", FAKE_NONE, -1, EINVAL, 0, 0},
-    {"\\\\.\\C:\\child", "", FAKE_NONE, -1, EINVAL, 0, 0},
-    {"//./C:/child", "", FAKE_NONE, -1, EINVAL, 0, 0},
-    {"\\\\.\\pipe\\name", "", FAKE_NONE, -1, EINVAL, 0, 0},
+    /* path, root, kind, rc, errno, lookups, creates, made */
+    {"C:\\", "C:\\", FAKE_DIR, 0, 0, 1, 0, NULL},
+    {"C:/", "C:\\", FAKE_DIR, 0, 0, 1, 0, NULL},
+    {"C:\\", "C:\\", FAKE_NONE, -1, ENOENT, 1, 0, NULL},
+    {"C:\\leaf", "C:\\", FAKE_NONE, -1, ENOENT, 1, 0, NULL},
+    {"C:\\", "C:\\", FAKE_FILE, -1, ENOTDIR, 1, 0, NULL},
+    {"C:\\leaf", "C:\\", FAKE_DIR, 0, 0, 2, 1, "C:\\leaf"},
+    {"\\\\server\\share", "\\\\server\\share", FAKE_DIR, 0, 0, 1, 0, NULL},
+    {"\\\\server\\share\\", "\\\\server\\share", FAKE_DIR, 0, 0, 1, 0, NULL},
+    {"\\\\server\\\\share", "\\\\server\\share", FAKE_DIR, 0, 0, 1, 0, NULL},
+    {"//server/share/", "\\\\server\\share", FAKE_DIR, 0, 0, 1, 0, NULL},
+    {"\\\\server\\share", "\\\\server\\share", FAKE_NONE, -1, ENOENT, 1, 0, NULL},
+    {"\\\\server\\share\\leaf", "\\\\server\\share", FAKE_FILE, -1, ENOTDIR, 1, 0, NULL},
+    {"\\\\server\\share\\leaf", "\\\\server\\share", FAKE_DIR, 0, 0, 2, 1,
+     "\\\\server\\share\\leaf"},
+    {"\\\\.name\\share", "\\\\.name\\share", FAKE_DIR, 0, 0, 1, 0, NULL},
+    {"\\\\?\\C:\\", "\\\\?\\C:\\", FAKE_DIR, 0, 0, 1, 0, NULL},
+    {"\\\\?\\UNC\\server\\share", "\\\\?\\UNC\\server\\share", FAKE_DIR, 0, 0, 1, 0, NULL},
+    {"\\\\?\\UNC\\server\\share\\leaf", "\\\\?\\UNC\\server\\share", FAKE_DIR, 0, 0, 2, 1,
+     "\\\\?\\UNC\\server\\share\\leaf"},
+    {"\\\\", "", FAKE_NONE, -1, EINVAL, 0, 0, NULL},
+    {"\\\\\\", "", FAKE_NONE, -1, EINVAL, 0, 0, NULL},
+    {"\\\\server", "", FAKE_NONE, -1, EINVAL, 0, 0, NULL},
+    {"\\\\server\\", "", FAKE_NONE, -1, EINVAL, 0, 0, NULL},
+    {"\\\\?\\C:", "", FAKE_NONE, -1, EINVAL, 0, 0, NULL},
+    {"\\\\?\\UNC\\server\\", "", FAKE_NONE, -1, EINVAL, 0, 0, NULL},
+    {"\\\\.", "", FAKE_NONE, -1, EINVAL, 0, 0, NULL},
+    {"\\\\.\\", "", FAKE_NONE, -1, EINVAL, 0, 0, NULL},
+    {"\\\\.\\C:\\child", "", FAKE_NONE, -1, EINVAL, 0, 0, NULL},
+    {"//./C:/child", "", FAKE_NONE, -1, EINVAL, 0, 0, NULL},
+    {"\\\\.\\pipe\\name", "", FAKE_NONE, -1, EINVAL, 0, 0, NULL},
 };
 
+/* s, or "" for NULL, for the failure line. */
+static const char *or_empty(const char *s)
+{
+    return s != NULL ? s : "";
+}
+
+/* Whether s is spelled want; a NULL want matches only a NULL s. */
+static int same_path(const char *s, const char *want)
+{
+    if (want == NULL)
+        return s == NULL;
+    return s != NULL && strcmp(s, want) == 0;
+}
+
 /* Whether the last mkdirp() call returned rc with err and made the calls c
- * expects. */
+ * expects: the counts, the first lookup on the root and, when it creates a
+ * directory, the last lookup and the create on that spelling. */
 static int lookup_case_matches(const struct lookup_case *c, int rc, int err)
 {
     if (rc != c->rc || err != c->err)
         return 0;
     if (fake.lookups != c->lookups || fake.creates != c->creates)
         return 0;
-    return c->lookups == 0 ||
-           (fake.first_lookup != NULL && strcmp(fake.first_lookup, c->root) == 0);
+    if (!same_path(fake.last_create, c->made))
+        return 0;
+    if (c->made != NULL && !same_path(fake.last_lookup, c->made))
+        return 0;
+    return c->lookups == 0 || same_path(fake.first_lookup, c->root);
 }
 
 /* Run mkdirp() on c->path over a fake filesystem that holds c->root as
@@ -220,14 +257,17 @@ static char *run_lookup_case(const struct lookup_case *c)
     const int err = rc == 0 ? 0 : errno;
     if (lookup_case_matches(c, rc, err))
         return NULL;
+    const char *made = c->made != NULL ? c->made : "(none)";
     if (fprintf(stderr,
-                "  mkdirp(\"%s\"): rc %d, errno %d, %d lookups (first \"%s\"), %d creates; "
-                "want rc %d, errno %d, %d lookups (first \"%s\"), %d creates\n",
-                c->path, rc, err, fake.lookups, fake.first_lookup != NULL ? fake.first_lookup : "",
-                fake.creates, c->rc, c->err, c->lookups, c->root, c->creates) < 0)
+                "  mkdirp(\"%s\"): rc %d, errno %d, %d lookups (first \"%s\", last \"%s\"), %d "
+                "creates (last \"%s\"); want rc %d, errno %d, %d lookups (first \"%s\"), %d "
+                "creates (leaf \"%s\")\n",
+                c->path, rc, err, fake.lookups, or_empty(fake.first_lookup),
+                or_empty(fake.last_lookup), fake.creates, or_empty(fake.last_create), c->rc, c->err,
+                c->lookups, c->root, c->creates, made) < 0)
         return "a root case failed and the failure could not be written to stderr";
-    return "mkdirp must look up a volume root once and refuse an incomplete root before any "
-           "lookup";
+    return "mkdirp must look up a volume root once, create a missing leaf by its own spelling "
+           "and refuse an incomplete root before any lookup";
 }
 
 static char *test_mkdirp_root_lookups(void)

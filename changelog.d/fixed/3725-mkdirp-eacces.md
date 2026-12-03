@@ -7,5 +7,8 @@
   the leaf itself keeps `EEXIST`, also when the path ends in one or more
   separators, and any other `mkdir` failure keeps its own errno. The link
   cases are tested on POSIX only, because the tests create the links with
-  `symlink()` (issue 3724, PR 3725; [mkdirp.cpp](core/src/feature/mkdirp.cpp),
-  [test_mkdirp.c](core/test/test_mkdirp.c)).
+  `symlink()`. The prefix below a read-only directory runs in its own
+  `test_mkdirp_read_only` executable, which reports a skip under root rather
+  than a pass (issue 3724, PR 3725; [mkdirp.cpp](core/src/feature/mkdirp.cpp),
+  [test_mkdirp.c](core/test/test_mkdirp.c),
+  [test_mkdirp_read_only.c](core/test/test_mkdirp_read_only.c)).

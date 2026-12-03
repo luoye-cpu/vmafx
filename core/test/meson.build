@@ -10314,8 +10314,9 @@ test('test_feature_collector_coverage', test_feature_collector_coverage, suite :
 # cambi.c's `heatmaps_path` sidecar, which no unit test exercises.  This
 # binary drives the public `mkdirp` symbol directly with NULL guard,
 # single-level mkdir, EEXIST idempotence, and double-slash normalization;
-# on Windows also the extended-length tree and the EINVAL refusal of an
-# incomplete volume root.  The shared fixtures live in
+# on Windows also the existing drive root, a non-ASCII temporary directory,
+# the extended-length tree, the EINVAL refusal of an incomplete volume root
+# and the forced UNC probe verdicts.  The shared fixtures live in
 # vmafx_mkdirp_test_util.h.
 # Compiles `mkdirp.cpp` and its UTF-8 path dependency into the binary directly.
 # The file is part of
@@ -10330,10 +10331,24 @@ test_mkdirp = executable('test_mkdirp',
 )
 test('test_mkdirp', test_mkdirp, suite : ['fast'])
 
+# mkdirp() below a read-only directory (POSIX only).  Its own binary: under
+# root the case cannot run and exits 77, which meson reports as SKIP, and
+# that skip must not hide the test_mkdirp results.
+if host_machine.system() != 'windows'
+    test_mkdirp_read_only = executable('test_mkdirp_read_only',
+        ['test.c', 'test_mkdirp_read_only.c', '../src/feature/mkdirp.cpp',
+         '../src/compat/path_utf8.c'],
+        include_directories : [libvmaf_inc, test_inc, include_directories('../src/')],
+        dependencies: [pthread_dependency, sycl_dependency],
+        kwargs : test_link_kwargs,
+    )
+    test('test_mkdirp_read_only', test_mkdirp_read_only, suite : ['fast'])
+endif
+
 # mkdirp() through the plain UNC path \\localhost\<drive>$ (Windows only).
-# Its own binary: when the administrative share is unavailable it exits 77,
-# which meson reports as SKIP, and that skip must not hide the test_mkdirp
-# results.
+# Its own binary: when the share root reports the administrative share
+# unavailable it exits 77, which meson reports as SKIP, and that skip must
+# not hide the test_mkdirp results.
 if host_machine.system() == 'windows'
     test_mkdirp_unc = executable('test_mkdirp_unc',
         ['test.c', 'test_mkdirp_unc.c', '../src/feature/mkdirp.cpp',
