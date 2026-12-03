@@ -453,18 +453,38 @@ static char *check_invalid_utf8_error_paths(void)
 /* A vmaf_path_utf8_to_wide() call that must fail with err. */
 struct utf8_to_wide_refusal {
     const char *path;
-    int with_buffer; /* pass the 4-unit buffer, else NULL */
     size_t len;
-    int err;
     char *msg;
+    int with_buffer; /* pass the 4-unit buffer, else NULL */
+    int err;
 };
 
 static const struct utf8_to_wide_refusal utf8_to_wide_refusals[] = {
-    {"a\xC3\xA9", 1, 2, ENAMETOOLONG, "a buffer one unit short must fail with ENAMETOOLONG"},
-    {"\xFF\xFE", 1, 4, EILSEQ, "invalid UTF-8 must fail with EILSEQ"},
-    {"a", 1, 0, EINVAL, "a zero capacity must fail with EINVAL"},
-    {NULL, 1, 4, EINVAL, "a NULL path must fail with EINVAL"},
-    {"a", 0, 4, EINVAL, "a NULL buffer must fail with EINVAL"},
+    {.path = "a\xC3\xA9",
+     .len = 2,
+     .msg = "a buffer one unit short must fail with ENAMETOOLONG",
+     .with_buffer = 1,
+     .err = ENAMETOOLONG},
+    {.path = "\xFF\xFE",
+     .len = 4,
+     .msg = "invalid UTF-8 must fail with EILSEQ",
+     .with_buffer = 1,
+     .err = EILSEQ},
+    {.path = "a",
+     .len = 0,
+     .msg = "a zero capacity must fail with EINVAL",
+     .with_buffer = 1,
+     .err = EINVAL},
+    {.path = NULL,
+     .len = 4,
+     .msg = "a NULL path must fail with EINVAL",
+     .with_buffer = 1,
+     .err = EINVAL},
+    {.path = "a",
+     .len = 4,
+     .msg = "a NULL buffer must fail with EINVAL",
+     .with_buffer = 0,
+     .err = EINVAL},
 };
 
 /* vmaf_path_utf8_to_wide(): a path that fits converts to UTF-16, and each

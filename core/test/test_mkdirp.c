@@ -511,10 +511,11 @@ static char *check_tmp_round_trip(const wchar_t *initial)
     if (set_tmp(initial) != 0 || save_tmp(&saved) != 0)
         return "setting and saving the fixture TMP must succeed";
     char *msg = NULL;
-    if (set_tmp(L"replacement") != 0 || set_tmp(saved) != 0)
+    if (set_tmp(L"replacement") != 0 || set_tmp(saved) != 0) {
         msg = "changing and restoring the fixture TMP must succeed";
-    else if (!tmp_matches(initial))
+    } else if (!tmp_matches(initial)) {
         msg = "restored TMP must match the initial value and presence";
+    }
     free(saved);
     return msg;
 }
