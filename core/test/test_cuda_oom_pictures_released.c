@@ -186,7 +186,21 @@ static char *skip_delayed_memory(VmafContext *vmaf, VmafCudaState *state)
                   "[skip: device memory not returned within %u ms after the hog was freed; "
                   "the Windows driver can hold freed memory until process exit (issue #3277)] ",
                   MEMORY_BACK_POLLS * MEMORY_BACK_POLL_MS);
-    return skip_context(vmaf, state);
+    /* The driver state that triggers this skip also makes the pinned-host free
+     * in vmaf_close() return CUDA_ERROR_OUT_OF_MEMORY.  The skip is the result;
+     * log the cleanup code instead of turning it into a failure.  The caller's
+     * state is freed only after a successful close, matching the ownership rule
+     * in vmaf_close(); a failed close retains it until process exit. */
+    const int close_rc = vmaf_close(vmaf);
+    if (close_rc != 0) {
+        (void)fprintf(stderr, "[skip: vmaf_close returned %d] ", close_rc);
+    } else {
+        const int free_rc = vmaf_cuda_state_free(state);
+        if (free_rc != 0)
+            (void)fprintf(stderr, "[skip: vmaf_cuda_state_free returned %d] ", free_rc);
+    }
+    mu_skipped = 1;
+    return NULL;
 }
 #endif
 

@@ -1,0 +1,1 @@
+- **Windows CUDA OOM test:** the delayed-memory skip path now logs `vmaf_close()`'s return code and still exits 77 instead of failing on the pinned-host free that the driver refuses while it holds freed memory ([VMAFx/vmafx#3277](https://github.com/vidiko/vmafx/issues/3277)).
