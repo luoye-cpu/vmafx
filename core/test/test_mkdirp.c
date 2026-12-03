@@ -20,7 +20,8 @@
  * separator, for a real mkdir failure (an over-long name), and for the
  * errno text helper the failure messages use.  On Windows it returns 0
  * for the existing drive root, creates a tree and pins ENOTDIR below a
- * temporary directory whose UTF-8 spelling exceeds MAX_PATH, pins EINVAL
+ * temporary directory whose UTF-8 spelling exceeds MAX_PATH, including
+ * a padded base that forces an extended-length spelling, pins EINVAL
  * for a path that starts with two separators but holds no complete volume
  * root (device paths included), creates a tree through an extended-length
  * path, and pins the verdict of the UNC probe on forced share and lookup
@@ -176,13 +177,25 @@ static char *finish_entry_case(struct entry_case *c, char *msg, const char *clea
 }
 
 #ifdef _WIN32
-/* "\\?\<dir><suffix>" in a new heap buffer, or NULL. */
+#define EXTENDED_PREFIX "\\\\?\\"
+
+static int is_extended_path(const char *path)
+{
+    return strncmp(path, EXTENDED_PREFIX, sizeof(EXTENDED_PREFIX) - 1u) == 0;
+}
+
+/* Attach suffix to a fully qualified drive or UNC path in extended-length
+ * form. Return a new heap buffer, or NULL. */
 static char *extended_path(const char *dir, const char *suffix)
 {
+    if (is_extended_path(dir))
+        return case_path(dir, suffix);
+    const int unc = dir[0] == '\\' && dir[1] == '\\';
     char *out = (char *)malloc(CASE_PATH_LEN);
     if (out == NULL)
         return NULL;
-    const int n = snprintf(out, CASE_PATH_LEN, "\\\\?\\%s%s", dir, suffix);
+    const char *prefix = unc ? "\\\\?\\UNC\\" : EXTENDED_PREFIX;
+    const int n = snprintf(out, CASE_PATH_LEN, "%s%s%s", prefix, unc ? &dir[2] : dir, suffix);
     if (n > 0 && n < CASE_PATH_LEN)
         return out;
     free(out);
@@ -289,6 +302,12 @@ static const struct unc_probe_case unc_probe_cases[] = {
     UNC_ENUM_DENIED(FILE_ATTRIBUTE_DIRECTORY, ERROR_SUCCESS, 0, 0),
     UNC_ENUM_DENIED(INVALID_FILE_ATTRIBUTES, ERROR_ACCESS_DENIED, 1, 0),
     UNC_ENUM_DENIED(INVALID_FILE_ATTRIBUTES, ERROR_BAD_NET_NAME, 1, 0),
+    UNC_ENUM_DENIED(INVALID_FILE_ATTRIBUTES, ERROR_BAD_NETPATH, 0, 1),
+    UNC_ENUM_DENIED(INVALID_FILE_ATTRIBUTES, ERROR_NETNAME_DELETED, 0, 1),
+    UNC_ENUM_DENIED(INVALID_FILE_ATTRIBUTES, ERROR_NO_NETWORK, 0, 1),
+    UNC_ENUM_DENIED(INVALID_FILE_ATTRIBUTES, ERROR_NETWORK_UNREACHABLE, 0, 1),
+    UNC_ENUM_DENIED(INVALID_FILE_ATTRIBUTES, ERROR_HOST_UNREACHABLE, 0, 1),
+    UNC_ENUM_DENIED(INVALID_FILE_ATTRIBUTES, ERROR_LOGON_FAILURE, 0, 1),
     UNC_ENUM_DENIED(INVALID_FILE_ATTRIBUTES, ERROR_FILE_NOT_FOUND, 0, 1),
     UNC_ENUM_DENIED(INVALID_FILE_ATTRIBUTES, ERROR_GEN_FAILURE, 0, 1),
     UNC_ENUM_DENIED(FILE_ATTRIBUTE_NORMAL, ERROR_SUCCESS, 0, 1),
@@ -520,11 +539,15 @@ static char *test_save_tmp(void)
 }
 
 #define EURO_UTF8 "\xE2\x82\xAC"
-#define EURO_EXPECTED_PREFIX "C:\\\xE2\x82\xAC\xE2\x82\xAC"
+#define EURO_BYTES (sizeof(EURO_UTF8) - 1u)
+#define EURO_COMPONENT_MAX 40u
+#define EURO_MAX_COUNT (MAX_PATH / EURO_BYTES + 1u)
+#define EURO_MAX_COMPONENTS ((EURO_MAX_COUNT + EURO_COMPONENT_MAX - 1u) / EURO_COMPONENT_MAX)
+#define EURO_EXPECTED_PREFIX "\\\xE2\x82\xAC\xE2\x82\xAC"
 #define EURO_TREE_DIR "\\tree"
 #define EURO_FILE_DIR "\\file"
-#define EURO_FILE_BELOW "/entry/leaf"
-/* The file case has the longest suffix below the unique parent. */
+#define EURO_FILE_BELOW "\\entry\\leaf"
+/* The file case has the longest suffix below the Euro parent. */
 #define EURO_CASE_SUFFIX_LEN (sizeof(EURO_FILE_DIR) + sizeof(EURO_FILE_BELOW) - 2u)
 /* Directory creation must leave room for an 8.3 name after the deepest directory. */
 #define EURO_TREE_SUFFIX_LEN (sizeof(EURO_TREE_DIR) + sizeof(MKDIRP_LEAF_SUB) - 2u)
@@ -538,98 +561,107 @@ static int advance_euro_offset(int written, size_t capacity, size_t *used)
     return 0;
 }
 
-static int format_euro_prefix(char *out, size_t capacity, const char *base, size_t euro_count)
+/* Append a separator and one component of at most 40 Euros. */
+static int format_euro_component(char *out, size_t capacity, size_t count)
 {
-    size_t used = 0;
-    const int base_written = snprintf(out, capacity, "%s", base);
-    if (advance_euro_offset(base_written, capacity, &used) != 0)
+    if (capacity < 2u || count == 0u || count > EURO_COMPONENT_MAX)
         return -1;
-    for (size_t i = 0; i < euro_count && i < MAX_PATH; ++i) {
+    out[0] = '\\';
+    size_t used = 1u;
+    for (size_t i = 0; i < count; ++i) {
         const int written = snprintf(&out[used], capacity - used, "%s", EURO_UTF8);
         if (advance_euro_offset(written, capacity, &used) != 0)
             return -1;
     }
-    return euro_count <= MAX_PATH ? 0 : -1;
+    return 0;
 }
 
-static int euro_path_fits(size_t base_units, size_t component_units)
+static int euro_path_fits(size_t base_units, size_t parent_units)
 {
-    return base_units < MAX_PATH && component_units < MAX_PATH &&
-           base_units + component_units + EURO_CASE_SUFFIX_LEN < MAX_PATH;
+    return base_units < MAX_PATH && parent_units < MAX_PATH &&
+           base_units + parent_units + EURO_CASE_SUFFIX_LEN < MAX_PATH;
 }
 
-/* A zero budget selects the short base. The UTF-8 prefix alone must exceed
- * MAX_PATH, regardless of the process ID or sequence in the unique suffix. */
+static size_t euro_count_for_bytes(size_t base_bytes)
+{
+    return base_bytes > MAX_PATH ? 1u : (MAX_PATH - base_bytes) / EURO_BYTES + 1u;
+}
+
+static size_t euro_component_size(size_t remaining)
+{
+    return remaining < EURO_COMPONENT_MAX ? remaining : EURO_COMPONENT_MAX;
+}
+
+/* Zero selects the extended spelling. Count the separator of each Euro
+ * component and allow for the longest unique directory name. */
 static size_t euro_count_for_base(size_t base_units, size_t base_bytes)
 {
-    const size_t count =
-        base_bytes > MAX_PATH ? 1u : (MAX_PATH - base_bytes) / (sizeof(EURO_UTF8) - 1u) + 1u;
-    const size_t component = count + MKDIRP_UNIQUE_NAME_MAX;
-    if (!euro_path_fits(base_units, component) ||
-        base_units + component + EURO_TREE_SUFFIX_LEN > EURO_MAX_DIR_UNITS)
+    const size_t count = euro_count_for_bytes(base_bytes);
+    const size_t separators = (count + EURO_COMPONENT_MAX - 1u) / EURO_COMPONENT_MAX;
+    const size_t parent_units = count + separators + MKDIRP_UNIQUE_NAME_MAX;
+    if (!euro_path_fits(base_units, parent_units) ||
+        base_units + parent_units + EURO_TREE_SUFFIX_LEN > EURO_MAX_DIR_UNITS)
         return 0u;
     return count;
 }
 
+static int euro_components_fit(size_t remaining)
+{
+    for (size_t i = 0; i < EURO_MAX_COMPONENTS && remaining > 0u; ++i) {
+        const size_t part = euro_component_size(remaining);
+        if (part > 40u)
+            return 0;
+        remaining -= part;
+    }
+    return remaining == 0u;
+}
+
 static char *test_euro_parent_budget(void)
 {
-    const size_t short_units = sizeof("C:\\") - 1u + MKDIRP_UNIQUE_NAME_MAX + 1u;
-    mu_assert("the 216-unit ASCII temp base must select the short base",
-              euro_count_for_base(216u, 216u) == 0u);
-    const size_t count = euro_count_for_base(short_units, short_units);
-    mu_assert("the short base must allow a UTF-8 prefix above MAX_PATH",
-              short_units + count * (sizeof(EURO_UTF8) - 1u) > MAX_PATH);
-    mu_assert("all paths below the short base must fit in UTF-16",
-              short_units + count + MKDIRP_UNIQUE_NAME_MAX + EURO_CASE_SUFFIX_LEN < MAX_PATH);
-
-    const size_t limit = EURO_MAX_DIR_UNITS - EURO_TREE_SUFFIX_LEN - MKDIRP_UNIQUE_NAME_MAX - 1u;
+    mu_assert("a 205-unit ASCII base must select the extended fixture",
+              euro_count_for_base(205u, 205u) == 0u);
+    const size_t limit = EURO_MAX_DIR_UNITS - EURO_TREE_SUFFIX_LEN - MKDIRP_UNIQUE_NAME_MAX - 2u;
     mu_assert("an exact directory budget fits one Euro",
               euro_count_for_base(limit, MAX_PATH) == 1u);
-    mu_assert("one unit over the directory budget selects the short base",
+    mu_assert("one unit over the directory budget selects the extended fixture",
               euro_count_for_base(limit + 1u, MAX_PATH) == 0u);
     const size_t multibyte_units = 120u;
     mu_assert("one Euro ending at MAX_PATH bytes is insufficient",
               euro_count_for_base(multibyte_units, MAX_PATH - 3u) == 2u);
     mu_assert("one Euro ending above MAX_PATH bytes is sufficient",
               euro_count_for_base(multibyte_units, MAX_PATH - 2u) == 1u);
+
+    const size_t drive_root_len = sizeof("C:\\") - 1u;
+    const size_t largest = euro_count_for_base(drive_root_len, drive_root_len);
+    mu_assert("the largest budget must fit in components of at most 40 Euros",
+              largest > 40u && euro_components_fit(largest));
     return NULL;
 }
 
 static char *test_euro_parent_bounds(void)
 {
-    const size_t component = MKDIRP_UNIQUE_NAME_MAX + 1u;
+    const size_t component = MKDIRP_UNIQUE_NAME_MAX + 2u;
     const size_t limit = MAX_PATH - component - EURO_CASE_SUFFIX_LEN;
     mu_assert("the complete fixture may use MAX_PATH minus one units",
               euro_path_fits(limit - 1u, component));
     mu_assert("the complete fixture cannot use MAX_PATH units", !euro_path_fits(limit, component));
 
     const size_t capacity = sizeof(EURO_EXPECTED_PREFIX);
-    char *prefix = (char *)malloc(capacity);
+    const size_t oversized_capacity = 2u + 41u * EURO_BYTES;
+    char *prefix = (char *)malloc(oversized_capacity);
     mu_assert("allocating the Euro prefix must succeed", prefix != NULL);
-    const int formatted = format_euro_prefix(prefix, capacity, "C:\\", 2) == 0 &&
+    const int formatted = format_euro_component(prefix, capacity, 2u) == 0 &&
                           strcmp(prefix, EURO_EXPECTED_PREFIX) == 0;
-    const int refused = formatted && format_euro_prefix(prefix, capacity - 1u, "C:\\", 2) == -1;
+    const int refused = formatted && format_euro_component(prefix, capacity - 1u, 2u) == -1;
+    const int oversized = format_euro_component(prefix, oversized_capacity, 41u);
     free(prefix);
     mu_assert("formatting must fit the full prefix and terminator", formatted);
     mu_assert("formatting must refuse a truncated Euro write", refused);
-    size_t used = sizeof("C:\\") - 1u;
+    mu_assert("formatting must refuse a component of 41 Euros", oversized == -1);
+    size_t used = 1u;
     mu_assert("a negative write result must leave the offset unchanged",
-              advance_euro_offset(-1, capacity, &used) == -1 && used == sizeof("C:\\") - 1u);
+              advance_euro_offset(-1, capacity, &used) == -1 && used == 1u);
     return NULL;
-}
-
-static char *make_euro_parent(const char *base, size_t euro_count, char *out)
-{
-    char *prefix = (char *)malloc(CASE_DIR_LEN);
-    if (prefix == NULL)
-        return "allocating the non-ASCII directory prefix must succeed";
-    char *msg = NULL;
-    if (format_euro_prefix(prefix, CASE_DIR_LEN, base, euro_count) != 0)
-        msg = "formatting the non-ASCII directory prefix must succeed";
-    else if (windows_mkdtemp(out, CASE_DIR_LEN, prefix) == NULL)
-        msg = "creating the non-ASCII temporary directory must succeed";
-    free(prefix);
-    return msg;
 }
 
 static int open_euro_case(struct entry_case *c, const char *parent, const char *dir_suffix,
@@ -653,110 +685,195 @@ static char *run_euro_cases(const char *parent)
     mu_assert_msg(
         finish_case(close_tree_case(&c), msg, "removing the non-ASCII tree must succeed"));
     mu_assert("preparing a file case below the non-ASCII parent must succeed",
-              open_euro_case(&c, parent, EURO_FILE_DIR, "/entry", EURO_FILE_BELOW) == 0);
+              open_euro_case(&c, parent, EURO_FILE_DIR, "\\entry", EURO_FILE_BELOW) == 0);
     return check_open_entry(&c, NULL, ENOTDIR,
                             "mkdirp below a regular file in a non-ASCII temporary directory must "
                             "fail with ENOTDIR");
 }
 
-static char *run_euro_fixture(const char *base, size_t euro_count)
+/* Append a component within path's allocated capacity, then create it. */
+static char *make_euro_component(char *path, size_t end, size_t count)
 {
-    char *parent = (char *)malloc(CASE_DIR_LEN);
-    char *other = (char *)malloc(CASE_DIR_LEN);
+    /* SAFETY: end is the terminator of the last successfully formatted path. */
+    if (format_euro_component(&path[end], CASE_PATH_LEN - end, count) != 0)
+        return "formatting a Euro directory component must succeed";
+    if (vmaf_mkdir_utf8(path, 0700) != 0)
+        return "creating a Euro directory component must succeed";
+    return NULL;
+}
+
+/* Build the parent below the unique directory and unwind to that directory
+ * even if creating a component or running a case fails. */
+static char *run_euro_components(char *path, size_t remaining)
+{
+    size_t ends[EURO_MAX_COMPONENTS + 1u] = {strnlen(path, CASE_PATH_LEN)};
+    size_t depth = 0;
+    char *msg = NULL;
+    for (; depth < EURO_MAX_COMPONENTS && remaining > 0u; ++depth) {
+        const size_t count = euro_component_size(remaining);
+        msg = make_euro_component(path, ends[depth], count);
+        if (msg != NULL)
+            break;
+        ends[depth + 1u] = ends[depth] + 1u + count * EURO_BYTES;
+        remaining -= count;
+    }
+
+    path[ends[depth]] = '\0';
+    if (msg == NULL) {
+        msg = remaining == 0u && ends[depth] > MAX_PATH ?
+                  run_euro_cases(path) :
+                  "the complete Euro parent must exceed MAX_PATH in UTF-8 bytes";
+    }
+    int closed = 0;
+    for (; depth > 0u; --depth) {
+        closed = teardown_merge(closed, teardown_remove(path, 0, 0));
+        path[ends[depth - 1u]] = '\0';
+    }
+    return finish_case(closed, msg, "removing the Euro directory components must succeed");
+}
+
+static char *run_euro_fixture(const char *base, size_t euro_count, size_t units, size_t bytes)
+{
+    if (fprintf(stderr, "non-ASCII fixture: %s (base %zu UTF-16 units, %zu UTF-8 bytes)\n",
+                is_extended_path(base) ? "extended-length" : "ordinary", units, bytes) < 0)
+        return "the non-ASCII fixture path lengths could not be written to stderr";
+    char *parent = (char *)malloc(CASE_PATH_LEN);
+    char *other = (char *)malloc(CASE_PATH_LEN);
     if (parent == NULL || other == NULL) {
         free(other);
         free(parent);
         return "allocating the non-ASCII parents must succeed";
     }
-    char *msg = make_euro_parent(base, euro_count, parent);
-    const int made = msg == NULL;
-    if (made) {
-        msg = make_euro_parent(base, euro_count, other);
-        if (msg == NULL) {
+    char *msg = "creating the unique fixture directory must succeed";
+    if (windows_mkdtemp(parent, CASE_PATH_LEN, base) != NULL) {
+        msg = "creating the second unique fixture directory must succeed";
+        if (windows_mkdtemp(other, CASE_PATH_LEN, base) != NULL) {
             if (strcmp(parent, other) != 0) {
                 msg = finish_case(teardown_remove(other, 0, 0), NULL,
-                                  "removing the second non-ASCII parent must succeed");
+                                  "removing the second unique directory must succeed");
             } else {
-                msg = "two fixture parents must have different names";
+                msg = "two fixture directories must have different names";
             }
         }
         if (msg == NULL) {
-            msg = strnlen(parent, CASE_DIR_LEN) > MAX_PATH ?
-                      run_euro_cases(parent) :
-                      "the non-ASCII parent must exceed MAX_PATH in UTF-8 bytes";
+            msg = strncmp(parent, base, strnlen(base, CASE_PATH_LEN)) == 0 ?
+                      run_euro_components(parent, euro_count) :
+                      "the unique fixture directory must be under the temporary base";
         }
         msg = finish_case(teardown_remove(parent, 0, 0), msg,
-                          "removing the non-ASCII parent must succeed");
+                          "removing the unique fixture directory must succeed");
     }
     free(other);
     free(parent);
     return msg;
 }
 
-/* A unique directory at the root of the temp drive, without a trailing separator. */
-static char *make_short_euro_dir(const char *temp_base)
+/* Length of the temporary base in UTF-16 units, or zero on conversion failure. */
+static size_t euro_base_units(const char *base)
 {
-    if (strncmp(temp_base, "\\\\?\\", 4u) == 0)
-        temp_base = &temp_base[4];
-    if (strnlen(temp_base, 3u) < 3u || temp_base[1] != ':' || !mkdirp_is_separator(temp_base[2]))
-        return NULL;
-    const size_t root_len = sizeof("C:\\");
-    char *root = (char *)malloc(root_len);
-    if (root == NULL)
-        return NULL;
-    const int n = snprintf(root, root_len, "%c:\\", temp_base[0]);
-    char *dir = n == (int)root_len - 1 ? (char *)malloc(CASE_DIR_LEN) : NULL;
-    if (dir != NULL && windows_mkdtemp(dir, CASE_DIR_LEN, root) == NULL) {
-        free(dir);
-        dir = NULL;
-    }
-    free(root);
-    return dir;
-}
-
-static char *euro_base_failure(size_t temp_units, size_t temp_bytes)
-{
-    if (fprintf(stderr,
-                "non-ASCII fixture: temporary base has %zu UTF-16 units and %zu UTF-8 "
-                "bytes; no usable short base on its drive\n",
-                temp_units, temp_bytes) < 0)
-        return "the non-ASCII fixture path lengths could not be written to stderr";
-    return "creating a short base with room for the non-ASCII fixture must succeed";
-}
-
-static char *run_euro_fixture_at_base(const char *temp_base)
-{
-    wchar_t *wide = case_wide_path(temp_base);
+    wchar_t *wide = case_wide_path(base);
     if (wide == NULL)
-        return "the temporary base must have a valid UTF-16 spelling";
-    const size_t temp_units = wcsnlen(wide, CASE_PATH_LEN);
-    const size_t temp_bytes = strnlen(temp_base, CASE_DIR_LEN);
+        return 0u;
+    const size_t units = wcsnlen(wide, CASE_PATH_LEN);
     free(wide);
-    const size_t count = euro_count_for_base(temp_units, temp_bytes);
-    if (count != 0u)
-        return run_euro_fixture(temp_base, count);
+    return units;
+}
 
-    char *short_dir = make_short_euro_dir(temp_base);
-    if (short_dir == NULL)
-        return euro_base_failure(temp_units, temp_bytes);
-    char *short_base = case_path(short_dir, "\\");
-    const size_t short_len = short_base != NULL ? strnlen(short_base, CASE_PATH_LEN) : 0u;
-    const size_t short_count = short_len != 0u ? euro_count_for_base(short_len, short_len) : 0u;
-    char *msg = short_count != 0u ? run_euro_fixture(short_base, short_count) :
-                                    euro_base_failure(temp_units, temp_bytes);
-    const int closed = teardown_remove(short_dir, 0, 0);
-    free(short_base);
-    free(short_dir);
-    return finish_case(closed, msg, "removing the short non-ASCII fixture base must succeed");
+/* Select the spelling for both cases and report the base's original lengths. */
+static char *run_euro_fixture_at_base(const char *temp_base, int require_extended)
+{
+    const size_t units = euro_base_units(temp_base);
+    if (units == 0u)
+        return "the temporary base must have a valid UTF-16 spelling";
+    const size_t bytes = strnlen(temp_base, CASE_PATH_LEN);
+    const size_t count = euro_count_for_base(units, bytes);
+    if (require_extended && count != 0u)
+        return "the padded base must exhaust the ordinary budget";
+    if (count != 0u)
+        return run_euro_fixture(temp_base, count, units, bytes);
+
+    char *extended = extended_path(temp_base, "");
+    if (extended == NULL)
+        return "spelling the extended-length temporary base must succeed";
+    char *msg = is_extended_path(extended) ?
+                    run_euro_fixture(extended, euro_count_for_bytes(bytes), units, bytes) :
+                    "the fallback must use the extended-length prefix";
+    free(extended);
+    return msg;
+}
+
+/* Leave room for the unique tail in the padding directory name. Its prefix
+ * alone is too long to fit another unique name and a Euro tree below it. */
+static char *make_euro_padding(const char *base, char *out)
+{
+    const size_t units = euro_base_units(base);
+    if (units == 0u)
+        return "the temporary base must have a valid UTF-16 spelling";
+    const size_t pad_to = EURO_MAX_DIR_UNITS - MKDIRP_UNIQUE_NAME_MAX;
+    char *prefix = units > pad_to ? extended_path(base, "") : case_path(base, "");
+    if (prefix == NULL)
+        return "spelling the padding prefix must succeed";
+    const size_t pad = units < pad_to ? pad_to - units : 0u;
+    const size_t bytes = strnlen(prefix, CASE_PATH_LEN);
+    char *msg = "the padding prefix must fit the fixture buffer";
+    if (bytes + pad < CASE_PATH_LEN) {
+        fill_bytes(&prefix[bytes], pad, 'p');
+        prefix[bytes + pad] = '\0';
+        msg = windows_mkdtemp(out, CASE_PATH_LEN, prefix) != NULL ?
+                  NULL :
+                  "creating the ASCII padding directory must succeed";
+    }
+    free(prefix);
+    return msg;
 }
 
 static char *test_mkdirp_non_ascii_parent(void)
 {
     char *base = temp_base_utf8();
     mu_assert("reading the temporary directory must succeed", base != NULL);
-    char *msg = run_euro_fixture_at_base(base);
+    char *msg = run_euro_fixture_at_base(base, 0);
     free(base);
     return msg;
+}
+
+static char *test_mkdirp_non_ascii_extended_parent(void)
+{
+    char *base = temp_base_utf8();
+    mu_assert("reading the temporary directory must succeed", base != NULL);
+    char *padding = (char *)malloc(CASE_PATH_LEN);
+    char *msg = padding != NULL ? make_euro_padding(base, padding) :
+                                  "allocating the ASCII padding directory must succeed";
+    free(base);
+    if (msg == NULL) {
+        char *padded_base = case_path(padding, "\\");
+        msg = padded_base != NULL ? run_euro_fixture_at_base(padded_base, 1) :
+                                    "spelling the padded base must succeed";
+        free(padded_base);
+        msg = finish_case(teardown_remove(padding, 0, 0), msg,
+                          "removing the ASCII padding directory must succeed");
+    }
+    free(padding);
+    return msg;
+}
+
+static char *test_euro_extended_spelling(void)
+{
+    static const struct {
+        const char *base;
+        const char *expected;
+    } cases[] = {
+        {"C:\\temp\\", "\\\\?\\C:\\temp\\leaf"},
+        {"\\\\server\\share\\temp\\", "\\\\?\\UNC\\server\\share\\temp\\leaf"},
+        {"\\\\?\\C:\\temp\\", "\\\\?\\C:\\temp\\leaf"},
+        {"\\\\?\\UNC\\server\\share\\temp\\", "\\\\?\\UNC\\server\\share\\temp\\leaf"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        char *path = extended_path(cases[i].base, "leaf");
+        const int matches = path != NULL && strcmp(path, cases[i].expected) == 0;
+        free(path);
+        mu_assert("the extended spelling must preserve the drive or UNC base", matches);
+    }
+    return NULL;
 }
 #endif
 
@@ -889,10 +1006,16 @@ static const MuTest common_tests[] = {
 /* The drive-root, volume-root and TMP cases need the Windows path syntax
  * and environment. */
 static const MuTest windows_tests[] = {
-    MU_TEST(test_mkdirp_existing_drive_root), MU_TEST(test_mkdirp_non_ascii_parent),
-    MU_TEST(test_euro_parent_bounds),         MU_TEST(test_save_tmp),
-    MU_TEST(test_mkdirp_extended_path),       MU_TEST(test_mkdirp_incomplete_root),
-    MU_TEST(test_mkdirp_unc_probe_verdict),   MU_TEST(test_euro_parent_budget),
+    MU_TEST(test_mkdirp_existing_drive_root),
+    MU_TEST(test_mkdirp_non_ascii_parent),
+    MU_TEST(test_mkdirp_non_ascii_extended_parent),
+    MU_TEST(test_euro_parent_bounds),
+    MU_TEST(test_save_tmp),
+    MU_TEST(test_mkdirp_extended_path),
+    MU_TEST(test_mkdirp_incomplete_root),
+    MU_TEST(test_mkdirp_unc_probe_verdict),
+    MU_TEST(test_euro_parent_budget),
+    MU_TEST(test_euro_extended_spelling),
 };
 #else
 /* The link cases need POSIX symlink(); the long-name case needs NAME_MAX.

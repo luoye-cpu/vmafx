@@ -525,8 +525,8 @@ static inline wchar_t *unc_root_pattern(char drive)
     return pattern;
 }
 
-/* Errors that can indicate an unavailable share. Access denied during root
- * enumeration needs confirmation from the known descendant. */
+/* Errors that can indicate an unavailable share at the root enumeration.
+ * A denied enumeration reaches the descendant lookup instead. */
 static inline int unc_share_unavailable(DWORD err)
 {
     switch (err) {
@@ -542,6 +542,13 @@ static inline int unc_share_unavailable(DWORD err)
     default:
         return 0;
     }
+}
+
+/* A known descendant confirms refusal after a denied enumeration only when
+ * the lookup is denied or the share name is missing. */
+static inline int unc_denied_descendant(DWORD err)
+{
+    return err == ERROR_ACCESS_DENIED || err == ERROR_BAD_NET_NAME;
 }
 
 enum unc_share_result {
@@ -615,7 +622,7 @@ static inline struct unc_probe look_up_unc(char drive, const wchar_t *dir,
     return p;
 }
 
-/* After a denied enumeration, only a share-unavailable descendant error
+/* After a denied enumeration, only ERROR_ACCESS_DENIED or ERROR_BAD_NET_NAME
  * confirms a skip. Every lookup error after an answered enumeration fails. */
 static inline char *unc_probe_failure(const struct unc_probe *p)
 {
@@ -629,7 +636,7 @@ static inline char *unc_probe_failure(const struct unc_probe *p)
                    "the UNC share root enumeration must succeed or report the share unavailable";
     }
     if (p->share == UNC_SHARE_ENUM_DENIED && p->attrs == INVALID_FILE_ATTRIBUTES &&
-        unc_share_unavailable(p->attr_err))
+        unc_denied_descendant(p->attr_err))
         return NULL;
     return "the UNC share must show the existing temporary directory as a directory";
 }
