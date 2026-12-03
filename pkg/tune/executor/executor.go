@@ -183,6 +183,7 @@ func VMAFVersionFromReport(payload map[string]any) string {
 // `VMAFX <version> (auto-backend, precision=max)`; either stream may also
 // carry unrelated lines, which are skipped.
 func ParseVMAFVersionText(text string) string {
+	text = boundVMAFProbeText(text)
 	for _, line := range strings.Split(text, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
@@ -203,18 +204,71 @@ func ParseVMAFVersionText(text string) string {
 	return ""
 }
 
-// probeVMAFCache memoises the `vmaf --version` probe, keyed by binary path.
-// The answer cannot change within a process and a crash-heavy run would
-// otherwise re-probe for every failed row.
-var (
-	probeVMAFCacheMu sync.Mutex
-	probeVMAFCache   = map[string]string{}
+const (
+	vmafProbeTimeout  = 5 * time.Second
+	vmafProbeMaxBytes = 64 * 1024
+	vmafProbeMaxLines = 200
 )
+
+// boundVMAFProbeText keeps a noisy or malformed `--version` process from
+// making parsing unbounded. The version line is expected near the start.
+func boundVMAFProbeText(text string) string {
+	if len(text) > vmafProbeMaxBytes {
+		text = text[:vmafProbeMaxBytes]
+	}
+	lines := strings.Split(text, "\n")
+	if len(lines) > vmafProbeMaxLines {
+		lines = lines[:vmafProbeMaxLines]
+	}
+	return strings.Join(lines, "\n")
+}
+
+type vmafProbeCacheEntry struct {
+	version string
+	size    int64
+	modTime time.Time
+}
+
+type vmafProbeCall struct {
+	done    chan struct{}
+	version string
+}
+
+// probeVMAFCache memoises the `vmaf --version` probe, keyed by the resolved
+// binary path. The stat identity invalidates the entry when the executable is
+// replaced or repointed during a long-lived process. Empty results are not
+// cached: a transient probe miss must be retried by a later row.
+var (
+	probeVMAFCacheMu  sync.Mutex
+	probeVMAFCache    = map[string]vmafProbeCacheEntry{}
+	probeVMAFInflight = map[string]*vmafProbeCall{}
+)
+
+// vmafProbeIdentity resolves the executable path and the stat fields that make
+// a cached version stale when the binary changes. A missing path still gets a
+// key so repeated misses share the same negative probe.
+func vmafProbeIdentity(vmafBin string) (string, int64, time.Time, bool) {
+	path := vmafBin
+	if !strings.ContainsAny(vmafBin, `/\`) {
+		if resolved, err := exec.LookPath(vmafBin); err == nil {
+			path = resolved
+		}
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return path, 0, time.Time{}, false
+	}
+	return path, info.Size(), info.ModTime(), true
+}
 
 // ProbeVMAFVersion returns the binary's own version string, or "" when the
 // probe cannot be run or parsed. It exists for rows whose scoring failed
 // before a JSON report was written — the case where knowing a stale system
 // `vmaf` produced the failure is the whole point (#3733).
+//
+// The probe is bounded and single-flight: concurrent rows for the same binary
+// share one subprocess, and a replaced binary gets a fresh probe. A probe that
+// returns nothing is not cached, so a later row can retry it.
 func ProbeVMAFVersion(ctx context.Context, vmafBin string, run Runner) string {
 	if vmafBin == "" {
 		vmafBin = "vmaf"
@@ -222,15 +276,28 @@ func ProbeVMAFVersion(ctx context.Context, vmafBin string, run Runner) string {
 	if run == nil {
 		run = ExecRunner
 	}
-	probeVMAFCacheMu.Lock()
-	cached, hit := probeVMAFCache[vmafBin]
-	probeVMAFCacheMu.Unlock()
-	if hit {
-		return cached
-	}
+	key, size, modTime, statOK := vmafProbeIdentity(vmafBin)
 
+	probeVMAFCacheMu.Lock()
+	if entry, hit := probeVMAFCache[key]; hit &&
+		(!statOK || (entry.size == size && entry.modTime.Equal(modTime))) {
+		version := entry.version
+		probeVMAFCacheMu.Unlock()
+		return version
+	}
+	if call, running := probeVMAFInflight[key]; running {
+		probeVMAFCacheMu.Unlock()
+		<-call.done
+		return call.version
+	}
+	call := &vmafProbeCall{done: make(chan struct{})}
+	probeVMAFInflight[key] = call
+	probeVMAFCacheMu.Unlock()
+
+	probeCtx, cancel := context.WithTimeout(ctx, vmafProbeTimeout)
+	defer cancel()
 	version := ""
-	if res, err := run(ctx, []string{vmafBin, "--version"}); err == nil {
+	if res, err := run(probeCtx, []string{vmafBin, "--version"}); err == nil {
 		version = ParseVMAFVersionText(res.Stdout)
 		if version == "" {
 			version = ParseVMAFVersionText(res.Stderr)
@@ -238,7 +305,14 @@ func ProbeVMAFVersion(ctx context.Context, vmafBin string, run Runner) string {
 	}
 
 	probeVMAFCacheMu.Lock()
-	probeVMAFCache[vmafBin] = version
+	if version != "" {
+		probeVMAFCache[key] = vmafProbeCacheEntry{version: version, size: size, modTime: modTime}
+	} else {
+		delete(probeVMAFCache, key)
+	}
+	call.version = version
+	close(call.done)
+	delete(probeVMAFInflight, key)
 	probeVMAFCacheMu.Unlock()
 	return version
 }
@@ -482,17 +556,20 @@ func RunScore(ctx context.Context, req ScoreRequest, vmafBin, workDir string, ru
 	}
 	// The version comes from the JSON report whenever the run produced one:
 	// libvmaf writes it there itself, so a piped run records the real binary
-	// instead of "unknown" (#3733). The banner and the `--version` probe are
-	// fallbacks for a failed run that never wrote a report.
+	// instead of "unknown" (#3733). The report is read even when the process
+	// exits non-zero: a usable report still names the binary that produced it.
+	// Score and feature aggregates are only consumed from a successful run.
 	reportVersion := ""
-	if res.ExitCode == 0 {
-		data, readErr := os.ReadFile(jsonPath) // #nosec G304 -- workDir is created by RunPlan
-		if readErr == nil {
-			var payload map[string]any
-			if err := json.Unmarshal(data, &payload); err != nil {
+	data, readErr := os.ReadFile(jsonPath) // #nosec G304 -- workDir is created by RunPlan
+	if readErr == nil {
+		var payload map[string]any
+		if err := json.Unmarshal(data, &payload); err != nil {
+			if res.ExitCode == 0 {
 				out.ExitStatus = 65
-			} else {
-				reportVersion = VMAFVersionFromReport(payload)
+			}
+		} else {
+			reportVersion = VMAFVersionFromReport(payload)
+			if res.ExitCode == 0 {
 				score, ok := ParseVMAFScore(payload)
 				if !ok {
 					out.ExitStatus = 65

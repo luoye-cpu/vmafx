@@ -6,9 +6,13 @@ package executor
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // writeScoreReport writes the JSON report the scoring driver reads, carrying
@@ -139,8 +143,156 @@ func TestRunScoreKeepsUnknownWhenNothingReportsAVersion(t *testing.T) {
 	}
 }
 
-// TestParseVMAFVersionText pins the three shapes `vmaf --version` can take
-// plus the empty case.
+// TestRunScoreReadsVersionFromFailedReport keeps provenance even when the
+// scoring process fails after writing its report. The row must still name the
+// binary that produced the failed attempt.
+func TestRunScoreReadsVersionFromFailedReport(t *testing.T) {
+	t.Parallel()
+
+	const want = "v1.0.0-rc.3-858-g7a1f53bbca"
+	run := func(_ context.Context, argv []string) (CommandResult, error) {
+		writeScoreReport(t, argv, want)
+		return CommandResult{Stderr: "", ExitCode: 1}, nil
+	}
+
+	got := RunScore(context.Background(), scoreRequest(t), "vmaf-report-fail-test", t.TempDir(), run)
+	if got.BinaryVersion != want {
+		t.Errorf("binary version = %q, want %q", got.BinaryVersion, want)
+	}
+	if got.ExitStatus != 1 {
+		t.Errorf("exit status = %d, want 1", got.ExitStatus)
+	}
+}
+
+// TestProbeVMAFVersionHonorsContextTimeout bounds the fallback probe: a
+// hung binary must not stall every remaining row.
+func TestProbeVMAFVersionHonorsContextTimeout(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	run := func(ctx context.Context, _ []string) (CommandResult, error) {
+		<-ctx.Done()
+		return CommandResult{}, ctx.Err()
+	}
+	start := time.Now()
+	if got := ProbeVMAFVersion(ctx, "vmaf-timeout-test", run); got != "" {
+		t.Errorf("version = %q, want empty", got)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("probe took %v; context deadline was not honored", elapsed)
+	}
+}
+
+// TestProbeVMAFVersionDoesNotCacheEmpty allows a later row to retry a
+// transient probe miss instead of preserving "unknown" for the whole run.
+func TestProbeVMAFVersionDoesNotCacheEmpty(t *testing.T) {
+	t.Parallel()
+
+	var calls atomic.Int32
+	run := func(_ context.Context, _ []string) (CommandResult, error) {
+		if calls.Add(1) == 1 {
+			return CommandResult{ExitCode: 1}, nil
+		}
+		return CommandResult{Stdout: "3.2.1\n"}, nil
+	}
+	if got := ProbeVMAFVersion(context.Background(), "vmaf-transient-test", run); got != "" {
+		t.Errorf("first version = %q, want empty", got)
+	}
+	if got := ProbeVMAFVersion(context.Background(), "vmaf-transient-test", run); got != "3.2.1" {
+		t.Errorf("second version = %q, want 3.2.1", got)
+	}
+	if calls.Load() != 2 {
+		t.Errorf("probe ran %d times, want 2", calls.Load())
+	}
+}
+
+// TestProbeVMAFVersionReprobesReplacedBinary invalidates the cache when the
+// executable behind the same path changes.
+func TestProbeVMAFVersionReprobesReplacedBinary(t *testing.T) {
+	t.Parallel()
+
+	bin := filepath.Join(t.TempDir(), "vmaf")
+	if err := os.WriteFile(bin, []byte("one"), 0o700); err != nil {
+		t.Fatalf("write first binary: %v", err)
+	}
+	var calls atomic.Int32
+	run := func(_ context.Context, _ []string) (CommandResult, error) {
+		return CommandResult{Stdout: fmt.Sprintf("3.0.%d\n", calls.Add(1))}, nil
+	}
+	if got := ProbeVMAFVersion(context.Background(), bin, run); got != "3.0.1" {
+		t.Errorf("first version = %q, want 3.0.1", got)
+	}
+	if err := os.WriteFile(bin, []byte("two-two"), 0o700); err != nil {
+		t.Fatalf("replace binary: %v", err)
+	}
+	if got := ProbeVMAFVersion(context.Background(), bin, run); got != "3.0.2" {
+		t.Errorf("second version = %q, want 3.0.2", got)
+	}
+	if calls.Load() != 2 {
+		t.Errorf("probe ran %d times, want 2", calls.Load())
+	}
+}
+
+// TestProbeVMAFVersionSingleFlight keeps concurrent rows from spawning one
+// probe per row.
+func TestProbeVMAFVersionSingleFlight(t *testing.T) {
+	t.Parallel()
+
+	bin := filepath.Join(t.TempDir(), "vmaf")
+	if err := os.WriteFile(bin, []byte("one"), 0o700); err != nil {
+		t.Fatalf("write binary: %v", err)
+	}
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var calls atomic.Int32
+	run := func(_ context.Context, _ []string) (CommandResult, error) {
+		calls.Add(1)
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+		return CommandResult{Stdout: "3.2.1\n"}, nil
+	}
+
+	const workers = 8
+	var wg sync.WaitGroup
+	results := make([]string, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			results[i] = ProbeVMAFVersion(context.Background(), bin, run)
+		}(i)
+	}
+	<-entered
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	if calls.Load() != 1 {
+		t.Errorf("probe ran %d times, want 1", calls.Load())
+	}
+	for i, got := range results {
+		if got != "3.2.1" {
+			t.Errorf("worker %d version = %q, want 3.2.1", i, got)
+		}
+	}
+}
+
+// TestParseVMAFVersionTextBoundsNoise keeps a pathological probe from making
+// parsing walk an unbounded blob before finding (or not finding) a version.
+func TestParseVMAFVersionTextBoundsNoise(t *testing.T) {
+	t.Parallel()
+
+	noise := make([]byte, vmafProbeMaxBytes+1024)
+	for i := range noise {
+		noise[i] = 'x'
+	}
+	if got := ParseVMAFVersionText(string(noise)); got != "" {
+		t.Errorf("version = %q, want empty", got)
+	}
+}
 func TestParseVMAFVersionText(t *testing.T) {
 	t.Parallel()
 

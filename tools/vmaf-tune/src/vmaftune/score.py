@@ -13,8 +13,10 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
+import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -107,9 +109,26 @@ class ScoreResult:
 # ``probe_vmaf_version`` for the reads that do work on a piped run (#3733).
 _VMAF_VERSION_RE = re.compile(r"VMAFX? version[: ]+(\S+)")
 
-# ``vmaf --version`` cannot change within a process; a crash-heavy run would
-# otherwise re-probe for every failed row.
-_VERSION_PROBE_CACHE: dict[str, str] = {}
+# ``vmaf --version`` is cheap but a crash-heavy run would otherwise re-probe
+# for every failed row. Cache successful probes keyed by the resolved binary
+# path and its stat identity, so a replaced executable is re-probed. Empty
+# results are deliberately not cached; a transient miss must be retryable.
+_VERSION_PROBE_TIMEOUT_S = 5.0
+_VERSION_OUTPUT_LIMIT = 64 * 1024
+_VERSION_LINE_LIMIT = 200
+_VERSION_PROBE_CACHE: dict[str, tuple[str, tuple[int, int] | None]] = {}
+_VERSION_PROBE_INFLIGHT: dict[str, threading.Event] = {}
+_VERSION_PROBE_LOCK = threading.Lock()
+
+
+def _version_probe_identity(vmaf_bin: str) -> tuple[str, tuple[int, int] | None]:
+    """Return the resolved binary path and a cheap stat identity."""
+    path = shutil.which(vmaf_bin) or vmaf_bin
+    try:
+        stat = Path(path).stat()
+    except OSError:
+        return path, None
+    return path, (stat.st_size, stat.st_mtime_ns)
 
 
 def version_from_report(payload: dict[str, Any]) -> str:
@@ -129,9 +148,11 @@ def parse_version_text(text: str) -> str:
 
     A stock build prints the bare version on stderr; VMAFx mode prints
     ``VMAFX <version> (auto-backend, precision=max)``. Unrelated lines are
-    skipped.
+    skipped. The input and line count are bounded so a noisy probe cannot make
+    parsing unbounded.
     """
-    for line in text.splitlines():
+    text = text[:_VERSION_OUTPUT_LIMIT]
+    for line in text.splitlines()[:_VERSION_LINE_LIMIT]:
         fields = line.split()
         if not fields:
             continue
@@ -147,27 +168,49 @@ def parse_version_text(text: str) -> str:
 
 
 def probe_vmaf_version(vmaf_bin: str, runner_fn: Any) -> str:
-    """Best-effort ``vmaf --version`` probe, memoised per binary path.
+    """Best-effort ``vmaf --version`` probe, memoised per binary identity.
 
     Used for rows whose scoring failed before a JSON report existed, where
-    knowing which binary produced the failure is the whole point. Any failure
-    degrades to ``""`` so the caller keeps ``unknown``.
+    knowing which binary produced the failure is the whole point. Concurrent
+    callers share one subprocess; a timeout or any other failure degrades to
+    ``""`` so the caller keeps ``unknown``. Empty results are not cached so a
+    later row can retry a transient miss.
     """
-    key = vmaf_bin or "vmaf"
-    cached = _VERSION_PROBE_CACHE.get(key)
-    if cached is not None:
-        return cached
+    key, identity = _version_probe_identity(vmaf_bin or "vmaf")
+    while True:
+        with _VERSION_PROBE_LOCK:
+            cached = _VERSION_PROBE_CACHE.get(key)
+            if cached is not None and cached[1] == identity:
+                return cached[0]
+            wait = _VERSION_PROBE_INFLIGHT.get(key)
+            if wait is None:
+                wait = threading.Event()
+                _VERSION_PROBE_INFLIGHT[key] = wait
+                break
+        wait.wait()
+
     version = ""
     try:
         completed = runner_fn(
-            [key, "--version"], capture_output=True, text=True, check=False
+            [key, "--version"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=_VERSION_PROBE_TIMEOUT_S,
         )
         version = parse_version_text(getattr(completed, "stdout", "") or "")
         if not version:
             version = parse_version_text(getattr(completed, "stderr", "") or "")
     except Exception:  # the probe is best effort by contract
         version = ""
-    _VERSION_PROBE_CACHE[key] = version
+    finally:
+        with _VERSION_PROBE_LOCK:
+            if version:
+                _VERSION_PROBE_CACHE[key] = (version, identity)
+            else:
+                _VERSION_PROBE_CACHE.pop(key, None)
+            _VERSION_PROBE_INFLIGHT.pop(key, None)
+            wait.set()
     return version
 
 
@@ -302,9 +345,7 @@ def parse_vmaf_json(payload: dict[str, Any]) -> float:
     raise ValueError("vmaf JSON missing pooled_metrics.vmaf.mean")
 
 
-def _find_pooled_block(
-    pooled: dict[str, Any], name: str, pooled_key: str
-) -> dict[str, Any] | None:
+def _find_pooled_block(pooled: dict[str, Any], name: str, pooled_key: str) -> dict[str, Any] | None:
     """Return the pooled block for ``name``: integer_* key, bare name, then prefix."""
     block = pooled.get(pooled_key)
     if not isinstance(block, dict):
@@ -499,15 +540,21 @@ def _read_score_payload(
     exists).
     """
     score = float("nan")
-    if rc != 0 or not json_path.exists():
+    if not json_path.exists():
         return rc, score, {}, {}, ""
     try:
         with json_path.open("r", encoding="utf-8") as fh:
             payload = json.load(fh)
     except json.JSONDecodeError:
         # vmaf exited 0 but wrote corrupt/partial JSON (e.g. killed
-        # mid-write): NaN score and a non-zero status, not a crash.
-        return 65, score, {}, {}, ""
+        # mid-write): NaN score and a non-zero status, not a crash. A
+        # non-zero process status wins over the synthetic 65.
+        return (65 if rc == 0 else rc), score, {}, {}, ""
+    report_version = version_from_report(payload)
+    if rc != 0:
+        # A usable report still names the binary even when scoring failed;
+        # callers use the version without treating the failed run as valid.
+        return rc, score, {}, {}, report_version
     try:
         score = parse_vmaf_json(payload)
     except ValueError:
@@ -515,7 +562,7 @@ def _read_score_payload(
     # Per-feature aggregates are best-effort: a cambi-only model exposes no
     # ``adm2``; the corpus row writer fills missing entries with NaN.
     means, stds = parse_feature_aggregates(payload, CANONICAL6_FEATURES)
-    return rc, score, means, stds, version_from_report(payload)
+    return rc, score, means, stds, report_version
 
 
 def _run_vmaf_once(
@@ -573,8 +620,6 @@ def run_score(
     runner_fn = runner or subprocess.run
     if workdir is None:
         with tempfile.TemporaryDirectory() as tmp:
-            return _run_vmaf_once(
-                req, Path(tmp) / "vmaf.json", runner_fn, vmaf_bin, backend
-            )
+            return _run_vmaf_once(req, Path(tmp) / "vmaf.json", runner_fn, vmaf_bin, backend)
     workdir.mkdir(parents=True, exist_ok=True)
     return _run_vmaf_once(req, workdir / "vmaf.json", runner_fn, vmaf_bin, backend)

@@ -1,5 +1,6 @@
+# Research-3733: where `vmafx-tune` should read the vmaf binary version
+
 <!-- markdownlint-disable MD013 -->
-# Research: where `vmafx-tune` should read the vmaf binary version
 
 **Date**: 2026-12-03
 **Issue**: [#3733](https://github.com/vidiko/vmafx/issues/3733)

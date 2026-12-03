@@ -34,9 +34,7 @@ def _request(tmp_path: Path) -> ScoreRequest:
     dist = tmp_path / "dist.yuv"
     ref.touch()
     dist.touch()
-    return ScoreRequest(
-        reference=ref, distorted=dist, width=320, height=240, pix_fmt="yuv420p"
-    )
+    return ScoreRequest(reference=ref, distorted=dist, width=320, height=240, pix_fmt="yuv420p")
 
 
 def _write_report(cmd: list[str], *, version: Any = None) -> None:
@@ -58,9 +56,7 @@ def test_piped_run_records_the_report_version(tmp_path: Path) -> None:
         _write_report(cmd, version=REPORT_VERSION)
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    result = run_score(
-        _request(tmp_path), vmaf_bin="vmaf-report", runner=_runner, workdir=tmp_path
-    )
+    result = run_score(_request(tmp_path), vmaf_bin="vmaf-report", runner=_runner, workdir=tmp_path)
     assert result.vmaf_binary_version == REPORT_VERSION
     assert result.exit_status == 0
     assert probes == [], "the probe must not run when the report carries a version"
@@ -75,9 +71,7 @@ def test_vmafx_banner_form_is_parsed(tmp_path: Path) -> None:
             returncode=0, stdout="", stderr="VMAFX version 3.2.1 (precision=max)\n"
         )
 
-    result = run_score(
-        _request(tmp_path), vmaf_bin="vmaf-banner", runner=_runner, workdir=tmp_path
-    )
+    result = run_score(_request(tmp_path), vmaf_bin="vmaf-banner", runner=_runner, workdir=tmp_path)
     assert result.vmaf_binary_version == "3.2.1"
 
 
@@ -95,17 +89,13 @@ def test_failed_run_falls_back_to_the_version_probe(tmp_path: Path) -> None:
             )
         return SimpleNamespace(returncode=1, stdout="", stderr="")
 
-    result = run_score(
-        _request(tmp_path), vmaf_bin="vmaf-probe", runner=_runner, workdir=tmp_path
-    )
+    result = run_score(_request(tmp_path), vmaf_bin="vmaf-probe", runner=_runner, workdir=tmp_path)
     assert result.vmaf_binary_version == REPORT_VERSION
     assert result.exit_status == 1
     assert sum(1 for c in calls if c[1:] == ["--version"]) == 1
 
     # A second failed row reuses the cached probe.
-    run_score(
-        _request(tmp_path), vmaf_bin="vmaf-probe", runner=_runner, workdir=tmp_path
-    )
+    run_score(_request(tmp_path), vmaf_bin="vmaf-probe", runner=_runner, workdir=tmp_path)
     assert sum(1 for c in calls if c[1:] == ["--version"]) == 1
 
 
@@ -113,10 +103,58 @@ def test_unknown_is_kept_when_no_read_succeeds(tmp_path: Path) -> None:
     def _runner(cmd: list[str], **kw: Any) -> Any:
         return SimpleNamespace(returncode=1, stdout="", stderr="")
 
-    result = run_score(
-        _request(tmp_path), vmaf_bin="vmaf-silent", runner=_runner, workdir=tmp_path
-    )
+    result = run_score(_request(tmp_path), vmaf_bin="vmaf-silent", runner=_runner, workdir=tmp_path)
     assert result.vmaf_binary_version == "unknown"
+
+
+def test_failed_report_still_records_version(tmp_path: Path) -> None:
+    """A usable report names the binary even when scoring exits non-zero."""
+
+    def _runner(cmd: list[str], **kw: Any) -> Any:
+        _write_report(cmd, version=REPORT_VERSION)
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    result = run_score(
+        _request(tmp_path), vmaf_bin="vmaf-report-fail", runner=_runner, workdir=tmp_path
+    )
+    assert result.vmaf_binary_version == REPORT_VERSION
+    assert result.exit_status == 1
+
+
+def test_probe_is_bounded_and_empty_results_are_retried(tmp_path: Path) -> None:
+    binary = tmp_path / "vmaf"
+    binary.write_text("one", encoding="utf-8")
+    calls: list[float | None] = []
+
+    def _runner(cmd: list[str], **kw: Any) -> Any:
+        calls.append(kw.get("timeout"))
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    assert probe_vmaf_version(str(binary), _runner) == ""
+    assert probe_vmaf_version(str(binary), _runner) == ""
+    assert calls == [5.0, 5.0], "empty results must not be cached as final"
+
+
+def test_probe_reprobes_a_replaced_binary(tmp_path: Path) -> None:
+    binary = tmp_path / "vmaf"
+    binary.write_text("3.0.1", encoding="utf-8")
+    calls = 0
+
+    def _runner(cmd: list[str], **kw: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return SimpleNamespace(
+            returncode=0, stdout=binary.read_text(encoding="utf-8") + "\n", stderr=""
+        )
+
+    assert probe_vmaf_version(str(binary), _runner) == "3.0.1"
+    binary.write_text("3.0.2", encoding="utf-8")
+    assert probe_vmaf_version(str(binary), _runner) == "3.0.2"
+    assert calls == 2
+
+
+def test_parse_version_text_ignores_unbounded_noise() -> None:
+    assert parse_version_text("x" * (70 * 1024)) == ""
 
 
 @pytest.mark.parametrize(
