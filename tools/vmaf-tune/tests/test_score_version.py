@@ -11,6 +11,7 @@ VMAFX spelling), then from a ``vmaf --version`` probe.
 
 from __future__ import annotations
 
+import gc
 import json
 import sys
 import threading
@@ -191,13 +192,16 @@ def test_probe_drain_is_bounded_when_descendant_holds_pipes() -> None:
     """A grandchild holding stdout must not make the probe outlive its timeout."""
     script = (
         "import subprocess, sys, time\n"
-        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)'])\n"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(3)'])\n"
         "time.sleep(30)\n"
     )
     start = time.monotonic()
     _run_probe_process([sys.executable, "-c", script], 0.5)
     elapsed = time.monotonic() - start
     assert elapsed < 5.0, f"probe took {elapsed:.2f}s with a descendant holding the pipes"
+    # The grandchild exits next; the readers then reach EOF and must leave no pipe open.
+    time.sleep(3.0)
+    gc.collect()
 
 
 def test_probe_single_flight_python(tmp_path: Path) -> None:

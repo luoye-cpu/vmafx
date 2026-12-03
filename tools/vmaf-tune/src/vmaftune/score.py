@@ -180,6 +180,10 @@ def _drain_probe_stream(stream: Any, chunks: list[bytes], limit: int) -> None:
     while True:
         chunk = stream.read(8192)
         if not chunk:
+            # The reader owns its pipe: close it at EOF so a descendant that
+            # outlives the probe cannot leave the file to the GC and turn a
+            # later test into a ResourceWarning failure.
+            stream.close()
             return
         if total >= limit:
             continue
