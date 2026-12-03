@@ -120,33 +120,20 @@ static inline char *temp_base_utf8(void)
     free(wide);
     return out;
 }
-#endif
+#define MKDIRP_UNIQUE_PREFIX "vmaf_mkdirp_"
+/* Two Windows unsigned longs, their separator and the literal prefix. */
+#define MKDIRP_UNIQUE_NAME_MAX (sizeof(MKDIRP_UNIQUE_PREFIX) - 1u + 10u + 1u + 10u)
 
-/* Portable mkdtemp replacement: MSYS2/MinGW64 in GitHub Actions does not
- * expose a usable /tmp from the MINGW64 shell.  On _WIN32 the helper takes
- * the temporary directory from GetTempPathW() as UTF-8 and creates a
- * uniquely named subdirectory with vmaf_mkdir_utf8(), so a non-ASCII
- * temporary path reaches mkdirp() in the encoding it expects.  On POSIX it
- * fills the buffer with a /tmp/vmaf_mkdirp_XXXXXX template and delegates to
- * mkdtemp(3).  The caller passes a buffer and its size; the helper fills it
- * and returns it on success (NULL on failure).  The caller removes the
- * directory with remove_dir(). */
-static inline char *portable_mkdtemp(char *tmpl, size_t tmpl_len)
+/* Append a unique directory name to prefix. A collision, including a
+ * delete-pending name from this process, advances the sequence. */
+static inline char *windows_mkdtemp(char *tmpl, size_t tmpl_len, const char *prefix)
 {
-#ifdef _WIN32
-    /* Windows can defer the delete of a parent until after its removal
-     * returns.  A per-call sequence keeps later tests from colliding with
-     * that delete-pending name even when the PID is unchanged, and a name
-     * that already exists (left by an earlier run under the same PID) moves
-     * on to the next number, at most 100 times. */
     static unsigned long mkdtemp_seq;
-    char *base = temp_base_utf8();
-    if (base == NULL)
-        return NULL;
     char *made = NULL;
     for (int attempt = 0; attempt < 100 && made == NULL; ++attempt) {
-        const int n = snprintf(tmpl, tmpl_len, "%svmaf_mkdirp_%lu_%lu", base,
-                               (unsigned long)GetCurrentProcessId(), ++mkdtemp_seq);
+        ++mkdtemp_seq;
+        const int n = snprintf(tmpl, tmpl_len, "%s%s%lu_%lu", prefix, MKDIRP_UNIQUE_PREFIX,
+                               (unsigned long)GetCurrentProcessId(), mkdtemp_seq);
         if (n <= 0 || (size_t)n >= tmpl_len)
             break;
         if (vmaf_mkdir_utf8(tmpl, 0700) == 0)
@@ -154,6 +141,19 @@ static inline char *portable_mkdtemp(char *tmpl, size_t tmpl_len)
         else if (errno != EEXIST)
             break;
     }
+    return made;
+}
+#endif
+
+/* Create a unique directory below the platform temporary directory. The
+ * caller owns the buffer and removes the directory after use. */
+static inline char *portable_mkdtemp(char *tmpl, size_t tmpl_len)
+{
+#ifdef _WIN32
+    char *base = temp_base_utf8();
+    if (base == NULL)
+        return NULL;
+    char *made = windows_mkdtemp(tmpl, tmpl_len, base);
     free(base);
     return made;
 #else
@@ -391,10 +391,21 @@ static inline void free_entry_case(struct entry_case *c)
     c->dir = NULL;
 }
 
-/* Create the temporary directory of a case and the paths dir<entry_suffix>
- * and dir<below_suffix>.  0 on success; -1 on failure, after which the
- * directory is gone and every buffer is freed (-2 when the directory could
- * not be removed either; the removal reports its error). */
+/* Prepare the two paths below the owned case directory. On failure
+ * remove the directory and free every buffer. A cleanup failure returns -2. */
+static inline int prepare_entry_case(struct entry_case *c, const char *entry_suffix,
+                                     const char *below_suffix)
+{
+    c->entry = case_path(c->dir, entry_suffix);
+    c->below = case_path(c->dir, below_suffix);
+    if (c->entry != NULL && c->below != NULL)
+        return 0;
+    const int removed = teardown_remove(c->dir, 0, 0);
+    free_entry_case(c);
+    return removed == 0 ? -1 : -2;
+}
+
+/* Create and prepare a case with its own temporary directory. */
 static inline int open_entry_case(struct entry_case *c, const char *entry_suffix,
                                   const char *below_suffix)
 {
@@ -407,13 +418,7 @@ static inline int open_entry_case(struct entry_case *c, const char *entry_suffix
         free_entry_case(c);
         return -1;
     }
-    c->entry = case_path(c->dir, entry_suffix);
-    c->below = case_path(c->dir, below_suffix);
-    if (c->entry != NULL && c->below != NULL)
-        return 0;
-    const int removed = teardown_remove(c->dir, 0, 0);
-    free_entry_case(c);
-    return removed == 0 ? -1 : -2;
+    return prepare_entry_case(c, entry_suffix, below_suffix);
 }
 
 /* Create a tree case: its temporary directory and the local spellings of
@@ -496,60 +501,129 @@ static inline char *check_mkdirp_errno(const char *path, int expect, const char 
 }
 
 #ifdef _WIN32
-/* 1 when err, the error of GetVolumeInformationW() on the administrative
- * share root \\localhost\<drive>$\, says this host does not serve that
- * share to this account, else 0.  The list holds the share, host and
- * network errors a runner without SMB, without the Server or Workstation
- * service or without administrative shares gives (no network provider
- * accepts the path: ERROR_NO_NET_OR_BAD_PATH; the share or host is not
- * there: ERROR_BAD_NETPATH, ERROR_BAD_NET_NAME and the rest), a name that
- * is not served as a disk share (ERROR_BAD_DEV_TYPE), and the refusals a
- * host gives an account it does not let use the administrative share
- * (ERROR_ACCESS_DENIED, ERROR_LOGON_FAILURE: a non-administrator, or a
- * token the remote UAC filter strips).  Any other error at the share root,
- * ERROR_DIR_NOT_ROOT and ERROR_INVALID_NAME included, means the fixture
- * spelled the root wrongly, so it fails. */
-static inline int unc_share_unavailable(DWORD err)
+/* "\\localhost\<drive>$" plus sep in a new heap buffer, or NULL. */
+static inline char *unc_root(char drive, const char *sep)
 {
-    static const DWORD unavailable[] = {
-        ERROR_ACCESS_DENIED,      ERROR_REM_NOT_LIST,  ERROR_BAD_NETPATH,
-        ERROR_NETNAME_DELETED,    ERROR_BAD_DEV_TYPE,  ERROR_BAD_NET_NAME,
-        ERROR_NO_NET_OR_BAD_PATH, ERROR_NO_NETWORK,    ERROR_NETWORK_UNREACHABLE,
-        ERROR_HOST_UNREACHABLE,   ERROR_LOGON_FAILURE,
-    };
-    for (size_t i = 0; i < sizeof(unavailable) / sizeof(unavailable[0]); ++i) {
-        if (unavailable[i] == err)
-            return 1;
-    }
-    return 0;
+    char *out = (char *)malloc(CASE_PATH_LEN);
+    if (out == NULL)
+        return NULL;
+    const int n = snprintf(out, CASE_PATH_LEN, "\\\\localhost\\%c$%s", drive, sep);
+    if (n > 0 && n < CASE_PATH_LEN)
+        return out;
+    free(out);
+    return NULL;
 }
 
-/* What the UNC case's two lookups found.  share_ok is nonzero when
- * GetVolumeInformationW(), a call that supports share roots, answered for
- * the share root \\localhost\<drive>$\ with its trailing separator;
- * share_err is its GetLastError() value otherwise.  attrs is
- * GetFileAttributesW() on the UNC spelling of the case's existing
- * temporary directory, made only after the share root answered, and
- * attr_err its GetLastError() value when attrs is INVALID_FILE_ATTRIBUTES. */
+/* The wildcard share-root pattern in a new UTF-16 buffer, or NULL. */
+static inline wchar_t *unc_root_pattern(char drive)
+{
+    char *root = unc_root(drive, "\\*");
+    if (root == NULL)
+        return NULL;
+    wchar_t *pattern = case_wide_path(root);
+    free(root);
+    return pattern;
+}
+
+/* On the fixed localhost disk-share pattern, skip only for access or logon
+ * refusal, a missing network path or share, a dropped share connection,
+ * no network, or an unreachable network or host. */
+static inline int unc_share_unavailable(DWORD err)
+{
+    switch (err) {
+    case ERROR_ACCESS_DENIED:       /* This account cannot access the share. */
+    case ERROR_LOGON_FAILURE:       /* The share rejected the logon. */
+    case ERROR_BAD_NETPATH:         /* The network path could not be found. */
+    case ERROR_BAD_NET_NAME:        /* The named share could not be found. */
+    case ERROR_NETNAME_DELETED:     /* The network connection was dropped. */
+    case ERROR_NO_NETWORK:          /* The network is unavailable. */
+    case ERROR_NETWORK_UNREACHABLE: /* The network cannot be reached. */
+    case ERROR_HOST_UNREACHABLE:    /* The host cannot be reached. */
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+enum unc_share_result {
+    UNC_SHARE_PATTERN_FAILED,
+    UNC_SHARE_FAILED,
+    UNC_SHARE_ANSWERED,
+    UNC_SHARE_CLOSE_FAILED,
+};
+
 struct unc_probe {
-    int share_ok;
+    enum unc_share_result share;
     DWORD share_err;
     DWORD attrs;
     DWORD attr_err;
 };
 
-/* The failure message for a probe that did not find the directory, or NULL
- * when the share root reported the share unavailable.  Once the share root
- * answered, the directory exists locally and the share must show it, so
- * every lookup error below the share root fails, ERROR_ACCESS_DENIED
- * included. */
+struct unc_lookup_ops {
+    HANDLE (*find_first)(LPCWSTR, LPWIN32_FIND_DATAW);
+    BOOL (*find_close)(HANDLE);
+    DWORD (*attributes)(LPCWSTR);
+};
+
+/* Adapt Win32 calls to the test callbacks. The caller reads GetLastError(). */
+static inline HANDLE unc_find_first(LPCWSTR path, LPWIN32_FIND_DATAW data)
+{
+    return FindFirstFileW(path, data);
+}
+
+static inline BOOL unc_find_close(HANDLE handle)
+{
+    return FindClose(handle);
+}
+
+static inline DWORD unc_attributes(LPCWSTR path)
+{
+    return GetFileAttributesW(path);
+}
+
+/* Enumerate the share root and close its search handle before looking up
+ * the existing temporary directory through that share. */
+static inline struct unc_probe look_up_unc(char drive, const wchar_t *dir,
+                                           const struct unc_lookup_ops *ops)
+{
+    struct unc_probe p = {UNC_SHARE_PATTERN_FAILED, ERROR_SUCCESS, INVALID_FILE_ATTRIBUTES,
+                          ERROR_SUCCESS};
+    wchar_t *pattern = unc_root_pattern(drive);
+    if (pattern == NULL)
+        return p;
+    p.share = UNC_SHARE_ANSWERED;
+    WIN32_FIND_DATAW data;
+    const HANDLE handle = ops->find_first(pattern, &data);
+    const DWORD find_err = handle == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+    free(pattern);
+    if (handle == INVALID_HANDLE_VALUE) {
+        p.share_err = find_err;
+        if (p.share_err != ERROR_FILE_NOT_FOUND && p.share_err != ERROR_NO_MORE_FILES) {
+            p.share = UNC_SHARE_FAILED;
+            return p;
+        }
+    } else if (!ops->find_close(handle)) {
+        p.share_err = GetLastError();
+        p.share = UNC_SHARE_CLOSE_FAILED;
+        return p;
+    }
+    p.attrs = ops->attributes(dir);
+    if (p.attrs == INVALID_FILE_ATTRIBUTES)
+        p.attr_err = GetLastError();
+    return p;
+}
+
+/* Every lookup error after the share answers fails, including access denied. */
 static inline char *unc_probe_failure(const struct unc_probe *p)
 {
-    if (!p->share_ok) {
+    if (p->share == UNC_SHARE_PATTERN_FAILED)
+        return "spelling the UNC share pattern in UTF-16 must succeed";
+    if (p->share == UNC_SHARE_CLOSE_FAILED)
+        return "closing the UNC share enumeration must succeed";
+    if (p->share == UNC_SHARE_FAILED) {
         return unc_share_unavailable(p->share_err) ?
                    NULL :
-                   "the UNC share root lookup must succeed or report the share "
-                   "unavailable";
+                   "the UNC share root enumeration must succeed or report the share unavailable";
     }
     return "the UNC share must show the existing temporary directory as a directory";
 }
@@ -561,7 +635,7 @@ static inline char *unc_probe_failure(const struct unc_probe *p)
 static inline char *unc_probe_verdict(const struct unc_probe *p, const char *probe, int *skip)
 {
     *skip = 0;
-    if (p->share_ok && p->attrs != INVALID_FILE_ATTRIBUTES &&
+    if (p->share == UNC_SHARE_ANSWERED && p->attrs != INVALID_FILE_ATTRIBUTES &&
         (p->attrs & FILE_ATTRIBUTE_DIRECTORY) != 0)
         return NULL;
     char *failure = unc_probe_failure(p);
@@ -569,8 +643,8 @@ static inline char *unc_probe_verdict(const struct unc_probe *p, const char *pro
         fprintf(stderr,
                 "  UNC probe of \"%s\": share root %s (Win32 error %lu), attributes 0x%lx, "
                 "Win32 error %lu: %s\n",
-                probe, p->share_ok ? "answered" : "refused", (unsigned long)p->share_err,
-                (unsigned long)p->attrs, (unsigned long)p->attr_err,
+                probe, p->share == UNC_SHARE_ANSWERED ? "answered" : "failed",
+                (unsigned long)p->share_err, (unsigned long)p->attrs, (unsigned long)p->attr_err,
                 failure == NULL ? "share unavailable, skipping" : failure);
     if (written < 0)
         return "the UNC probe result could not be written to stderr";

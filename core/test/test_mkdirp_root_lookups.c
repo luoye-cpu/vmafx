@@ -207,6 +207,7 @@ static const struct lookup_case lookup_cases[] = {
     {"\\\\\\", "", FAKE_NONE, -1, EINVAL, 0, 0, NULL},
     {"\\\\server", "", FAKE_NONE, -1, EINVAL, 0, 0, NULL},
     {"\\\\server\\", "", FAKE_NONE, -1, EINVAL, 0, 0, NULL},
+    {"\\\\server\\\\", "", FAKE_NONE, -1, EINVAL, 0, 0, NULL},
     {"\\\\?\\C:", "", FAKE_NONE, -1, EINVAL, 0, 0, NULL},
     {"\\\\?\\UNC\\server\\", "", FAKE_NONE, -1, EINVAL, 0, 0, NULL},
     {"\\\\.", "", FAKE_NONE, -1, EINVAL, 0, 0, NULL},

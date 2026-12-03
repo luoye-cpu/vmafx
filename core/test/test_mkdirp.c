@@ -20,7 +20,7 @@
  * separator, for a real mkdir failure (an over-long name), and for the
  * errno text helper the failure messages use.  On Windows it returns 0
  * for the existing drive root, creates a tree and pins ENOTDIR below a
- * temporary directory spelled with 100 non-ASCII characters, pins EINVAL
+ * temporary directory whose UTF-8 spelling exceeds MAX_PATH, pins EINVAL
  * for a path that starts with two separators but holds no complete volume
  * root (device paths included), creates a tree through an extended-length
  * path, and pins the verdict of the UNC probe on forced share and lookup
@@ -47,6 +47,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #ifdef _WIN32
+#include <wchar.h>
 #include <windows.h>
 #else
 #include <unistd.h>
@@ -59,8 +60,7 @@
 #include "test.h"
 #include "vmafx_mkdirp_test_util.h"
 
-/* Set the first n bytes of buf to ch: a bounded loop in place of memset(),
- * whose returned pointer every caller would discard. */
+/* Fill the first n bytes of buf with ch. */
 static void fill_bytes(char *buf, size_t n, char ch)
 {
     for (size_t i = 0; i < n; ++i)
@@ -253,58 +253,115 @@ static char *test_mkdirp_incomplete_root(void)
     return NULL;
 }
 
-/* A probe the UNC case can meet (test_mkdirp_unc.c) and the verdict it must
- * reach: skip only when the share root reports the share unavailable; fail
- * on any other share-root error, and on every lookup result below a share
- * root that answered except the directory itself.  The skip rows list every
- * error unc_share_unavailable() takes, in the order of its list; a change to
- * that list changes these rows. */
-struct unc_probe_case {
-    struct unc_probe probe;
-    int skip;
-    int fail;
+/* System error 1203 can mean an invalid path as well as no network provider. */
+#define UNC_AMBIGUOUS_PATH 1203u
+
+#define UNC_CALL_BITS 2u
+enum unc_call {
+    UNC_FIND = 1u,
+    UNC_CLOSE = 2u,
+    UNC_ATTRIBUTES = 3u,
+    UNC_FIND_CLOSE = (UNC_FIND << UNC_CALL_BITS) | UNC_CLOSE,
+    UNC_FIND_ATTRIBUTES = (UNC_FIND << UNC_CALL_BITS) | UNC_ATTRIBUTES,
+    UNC_FIND_CLOSE_ATTRIBUTES = (UNC_FIND_CLOSE << UNC_CALL_BITS) | UNC_ATTRIBUTES,
 };
 
-/* A share root that refused with err; the directory was not looked up. */
-#define UNC_SHARE_REFUSED(err) {0, (err), INVALID_FILE_ATTRIBUTES, ERROR_SUCCESS}
-/* A share root that answered, then the directory lookup's attrs and err. */
-#define UNC_BELOW_SHARE(attrs, err) {1, ERROR_SUCCESS, (attrs), (err)}
+struct unc_probe_case {
+    DWORD find_err, close_err, attrs, attr_err;
+    unsigned calls;
+    int skip, fail;
+};
+
+#define UNC_SHARE_REFUSED(err, skip)                                                               \
+    {(err), 0, INVALID_FILE_ATTRIBUTES, 0, UNC_FIND, (skip), !(skip)}
+#define UNC_BELOW_SHARE(attrs, err, fail)                                                          \
+    {0, 0, (attrs), (err), UNC_FIND_CLOSE_ATTRIBUTES, 0, (fail)}
 
 static const struct unc_probe_case unc_probe_cases[] = {
-    {UNC_BELOW_SHARE(FILE_ATTRIBUTE_DIRECTORY, ERROR_SUCCESS), 0, 0},
-    {UNC_SHARE_REFUSED(ERROR_ACCESS_DENIED), 1, 0},
-    {UNC_SHARE_REFUSED(ERROR_REM_NOT_LIST), 1, 0},
-    {UNC_SHARE_REFUSED(ERROR_BAD_NETPATH), 1, 0},
-    {UNC_SHARE_REFUSED(ERROR_NETNAME_DELETED), 1, 0},
-    {UNC_SHARE_REFUSED(ERROR_BAD_DEV_TYPE), 1, 0},
-    {UNC_SHARE_REFUSED(ERROR_BAD_NET_NAME), 1, 0},
-    {UNC_SHARE_REFUSED(ERROR_NO_NET_OR_BAD_PATH), 1, 0},
-    {UNC_SHARE_REFUSED(ERROR_NO_NETWORK), 1, 0},
-    {UNC_SHARE_REFUSED(ERROR_NETWORK_UNREACHABLE), 1, 0},
-    {UNC_SHARE_REFUSED(ERROR_HOST_UNREACHABLE), 1, 0},
-    {UNC_SHARE_REFUSED(ERROR_LOGON_FAILURE), 1, 0},
-    {UNC_SHARE_REFUSED(ERROR_INVALID_NAME), 0, 1},
-    {UNC_SHARE_REFUSED(ERROR_PATH_NOT_FOUND), 0, 1},
-    {UNC_SHARE_REFUSED(ERROR_FILE_NOT_FOUND), 0, 1},
-    {UNC_SHARE_REFUSED(ERROR_DIR_NOT_ROOT), 0, 1},
-    {UNC_BELOW_SHARE(INVALID_FILE_ATTRIBUTES, ERROR_ACCESS_DENIED), 0, 1},
-    {UNC_BELOW_SHARE(INVALID_FILE_ATTRIBUTES, ERROR_NO_NET_OR_BAD_PATH), 0, 1},
-    {UNC_BELOW_SHARE(INVALID_FILE_ATTRIBUTES, ERROR_BAD_NETPATH), 0, 1},
-    {UNC_BELOW_SHARE(INVALID_FILE_ATTRIBUTES, ERROR_FILE_NOT_FOUND), 0, 1},
-    {UNC_BELOW_SHARE(INVALID_FILE_ATTRIBUTES, ERROR_PATH_NOT_FOUND), 0, 1},
-    {UNC_BELOW_SHARE(INVALID_FILE_ATTRIBUTES, ERROR_INVALID_NAME), 0, 1},
-    {UNC_BELOW_SHARE(FILE_ATTRIBUTE_NORMAL, ERROR_SUCCESS), 0, 1},
+    UNC_BELOW_SHARE(FILE_ATTRIBUTE_DIRECTORY, ERROR_SUCCESS, 0),
+    {ERROR_FILE_NOT_FOUND, 0, FILE_ATTRIBUTE_DIRECTORY, 0, UNC_FIND_ATTRIBUTES, 0, 0},
+    {ERROR_NO_MORE_FILES, 0, FILE_ATTRIBUTE_DIRECTORY, 0, UNC_FIND_ATTRIBUTES, 0, 0},
+    {0, ERROR_ACCESS_DENIED, INVALID_FILE_ATTRIBUTES, 0, UNC_FIND_CLOSE, 0, 1},
+    UNC_SHARE_REFUSED(ERROR_ACCESS_DENIED, 1),
+    UNC_SHARE_REFUSED(ERROR_LOGON_FAILURE, 1),
+    UNC_SHARE_REFUSED(ERROR_BAD_NETPATH, 1),
+    UNC_SHARE_REFUSED(ERROR_BAD_NET_NAME, 1),
+    UNC_SHARE_REFUSED(ERROR_NETNAME_DELETED, 1),
+    UNC_SHARE_REFUSED(ERROR_NO_NETWORK, 1),
+    UNC_SHARE_REFUSED(ERROR_NETWORK_UNREACHABLE, 1),
+    UNC_SHARE_REFUSED(ERROR_HOST_UNREACHABLE, 1),
+    UNC_SHARE_REFUSED(UNC_AMBIGUOUS_PATH, 0),
+    UNC_SHARE_REFUSED(ERROR_REM_NOT_LIST, 0),
+    UNC_SHARE_REFUSED(ERROR_BAD_DEV_TYPE, 0),
+    UNC_SHARE_REFUSED(ERROR_INVALID_NAME, 0),
+    UNC_SHARE_REFUSED(ERROR_PATH_NOT_FOUND, 0),
+    UNC_SHARE_REFUSED(ERROR_DIR_NOT_ROOT, 0),
+    UNC_BELOW_SHARE(INVALID_FILE_ATTRIBUTES, ERROR_ACCESS_DENIED, 1),
+    UNC_BELOW_SHARE(INVALID_FILE_ATTRIBUTES, UNC_AMBIGUOUS_PATH, 1),
+    UNC_BELOW_SHARE(INVALID_FILE_ATTRIBUTES, ERROR_BAD_NETPATH, 1),
+    UNC_BELOW_SHARE(INVALID_FILE_ATTRIBUTES, ERROR_FILE_NOT_FOUND, 1),
+    UNC_BELOW_SHARE(INVALID_FILE_ATTRIBUTES, ERROR_PATH_NOT_FOUND, 1),
+    UNC_BELOW_SHARE(INVALID_FILE_ATTRIBUTES, ERROR_INVALID_NAME, 1),
+    UNC_BELOW_SHARE(FILE_ATTRIBUTE_NORMAL, ERROR_SUCCESS, 1),
 };
+
+static const wchar_t *const fake_unc_dir = L"\\\\localhost\\C$\\case";
+
+static struct unc_probe_trace {
+    const struct unc_probe_case *row;
+    unsigned calls;
+    size_t count;
+    int args_ok;
+} unc_trace;
+
+static void record_unc_call(unsigned call, int args_ok)
+{
+    if (unc_trace.count >= 3u) {
+        unc_trace.args_ok = 0;
+        return;
+    }
+    unc_trace.calls = (unc_trace.calls << UNC_CALL_BITS) | call;
+    ++unc_trace.count;
+    unc_trace.args_ok = unc_trace.args_ok && args_ok;
+}
+
+static HANDLE fake_unc_find(LPCWSTR path, LPWIN32_FIND_DATAW data)
+{
+    record_unc_call(UNC_FIND, wcscmp(path, L"\\\\localhost\\C$\\*") == 0 && data != NULL);
+    SetLastError(unc_trace.row->find_err);
+    return unc_trace.row->find_err == ERROR_SUCCESS ? &unc_trace : INVALID_HANDLE_VALUE;
+}
+
+static BOOL fake_unc_close(HANDLE handle)
+{
+    record_unc_call(UNC_CLOSE, handle == &unc_trace);
+    SetLastError(unc_trace.row->close_err);
+    return unc_trace.row->close_err == ERROR_SUCCESS;
+}
+
+static DWORD fake_unc_attributes(LPCWSTR path)
+{
+    record_unc_call(UNC_ATTRIBUTES, wcscmp(path, fake_unc_dir) == 0);
+    SetLastError(unc_trace.row->attr_err);
+    return unc_trace.row->attrs;
+}
 
 static char *test_mkdirp_unc_probe_verdict(void)
 {
-    /* Forced probes, the unexpected errors included: the UNC case must never
-     * turn a broken fixture, or a share that answered and then hid the
-     * directory, into a skip. */
+    static const struct unc_lookup_ops ops = {fake_unc_find, fake_unc_close, fake_unc_attributes};
+    wchar_t *other_drive = unc_root_pattern('D');
+    mu_assert("spelling the share pattern must succeed", other_drive != NULL);
+    const int matches_drive = wcscmp(other_drive, L"\\\\localhost\\D$\\*") == 0;
+    free(other_drive);
+    mu_assert("the share pattern uses the requested drive", matches_drive);
     for (size_t i = 0; i < sizeof(unc_probe_cases) / sizeof(unc_probe_cases[0]); ++i) {
         const struct unc_probe_case *pc = &unc_probe_cases[i];
+        unc_trace = (struct unc_probe_trace){pc, 0, 0, 1};
+        const struct unc_probe probe = look_up_unc('C', fake_unc_dir, &ops);
+        mu_assert("UNC enumeration, close and lookup must use the expected arguments and order",
+                  unc_trace.args_ok && unc_trace.calls == pc->calls);
         int skip = -1;
-        const char *msg = unc_probe_verdict(&pc->probe, "(forced probe)", &skip);
+        const char *msg = unc_probe_verdict(&probe, "(forced probe)", &skip);
         mu_assert("a forced UNC probe must reach its verdict",
                   skip == pc->skip && (msg != NULL) == pc->fail);
     }
@@ -330,26 +387,27 @@ static int create_entry(const char *path, const char *target)
     return fclose(fp) == 0 ? 0 : -1;
 }
 
-/* An entry that is not a directory at dir/entry: a regular file when target
- * is NULL, else a symbolic link to target.  mkdirp on the entry itself must
- * fail with EEXIST, as mkdir() reports it; mkdirp on dir<below_suffix> must
- * fail with expect_below, else expect_msg is the failure message.  Setup and
- * teardown live in helpers so every failure path owns no buffer and the
- * body stays within the tidy branch threshold. */
+/* Check an open regular-file or symlink case, then remove its tree. */
+static char *check_open_entry(struct entry_case *c, const char *target, int expect_below,
+                              const char *expect_msg)
+{
+    char *msg = create_entry(c->entry, target) == 0 ? NULL : "creating the entry must succeed";
+    if (msg == NULL) {
+        msg = check_mkdirp_errno(
+            c->entry, EEXIST, "mkdirp on an entry that is not a directory must fail with EEXIST");
+    }
+    if (msg == NULL)
+        msg = check_mkdirp_errno(c->below, expect_below, expect_msg);
+    return finish_entry_case(c, msg, "removing the entry case must succeed");
+}
+
 static char *check_entry(const char *target, const char *below_suffix, int expect_below,
                          const char *expect_msg)
 {
     struct entry_case c = {NULL, NULL, NULL};
     mu_assert("preparing the entry case must succeed",
               open_entry_case(&c, "/entry", below_suffix) == 0);
-    char *msg = create_entry(c.entry, target) == 0 ? NULL : "creating the entry must succeed";
-    if (msg == NULL) {
-        msg = check_mkdirp_errno(
-            c.entry, EEXIST, "mkdirp on an entry that is not a directory must fail with EEXIST");
-    }
-    if (msg == NULL)
-        msg = check_mkdirp_errno(c.below, expect_below, expect_msg);
-    return finish_entry_case(&c, msg, "removing the entry case must succeed");
+    return check_open_entry(&c, target, expect_below, expect_msg);
 }
 
 static char *test_mkdirp_regular_file_prefix(void)
@@ -374,99 +432,229 @@ static char *test_mkdirp_regular_file_trailing_separator(void)
 }
 
 #ifdef _WIN32
-#define TMP_VALUE_LEN 32767
-#define EURO_NAME_COUNT 100
+#define TMP_VALUE_LEN (32767u + 1u)
 
-/* The TMP value GetTempPathW() reads first, saved in a new heap buffer:
- * *saved is NULL when TMP is unset.  0 on success, -1 on failure. */
+/* On success NULL represents a missing TMP, and L"" represents an empty TMP. */
 static int save_tmp(wchar_t **saved)
 {
     *saved = (wchar_t *)malloc(TMP_VALUE_LEN * sizeof(wchar_t));
     if (*saved == NULL)
         return -1;
+    SetLastError(ERROR_SUCCESS);
     const DWORD n = GetEnvironmentVariableW(L"TMP", *saved, TMP_VALUE_LEN);
-    if (n > 0 && n < TMP_VALUE_LEN)
+    const DWORD err = n == 0 ? GetLastError() : ERROR_SUCCESS;
+    if (n < TMP_VALUE_LEN && err == ERROR_SUCCESS) {
+        (*saved)[n] = L'\0';
         return 0;
+    }
     free(*saved);
     *saved = NULL;
-    return n == 0 && GetLastError() == ERROR_ENVVAR_NOT_FOUND ? 0 : -1;
+    return err == ERROR_ENVVAR_NOT_FOUND ? 0 : -1;
 }
 
-/* "<temporary directory><100 x U+20AC>" in a new heap buffer, created as a
- * directory: 300 UTF-8 bytes for 100 UTF-16 units, so the cases below it
- * pass a temporary directory whose UTF-8 spelling is longer than MAX_PATH
- * while its UTF-16 spelling stays short.  NULL on failure. */
-static char *make_euro_parent(void)
+static int set_tmp(const wchar_t *value)
 {
-    char *base = temp_base_utf8();
-    char *out = base != NULL ? (char *)malloc(CASE_DIR_LEN) : NULL;
-    int made = -1;
-    if (out != NULL) {
-        int n = snprintf(out, CASE_DIR_LEN, "%s", base);
-        for (int i = 0; i < EURO_NAME_COUNT && n > 0 && n < CASE_DIR_LEN; ++i)
-            n += snprintf(out + n, (size_t)(CASE_DIR_LEN - n), "\xE2\x82\xAC");
-        if (n > 0 && n < CASE_DIR_LEN)
-            made = vmaf_mkdir_utf8(out, 0700);
+    if (SetEnvironmentVariableW(L"TMP", value))
+        return 0;
+    const DWORD err = GetLastError();
+    return value == NULL && err == ERROR_ENVVAR_NOT_FOUND ? 0 : -1;
+}
+
+static int tmp_matches(const wchar_t *expected)
+{
+    wchar_t *value = NULL;
+    const int saved = save_tmp(&value);
+    const int matches =
+        saved == 0 &&
+        (expected != NULL ? value != NULL && wcscmp(value, expected) == 0 : value == NULL);
+    free(value);
+    return matches;
+}
+
+static char *check_tmp_round_trip(const wchar_t *initial)
+{
+    wchar_t *saved = NULL;
+    if (set_tmp(initial) != 0 || save_tmp(&saved) != 0)
+        return "setting and saving the fixture TMP must succeed";
+    char *msg = NULL;
+    if (set_tmp(L"replacement") != 0 || set_tmp(saved) != 0)
+        msg = "changing and restoring the fixture TMP must succeed";
+    else if (!tmp_matches(initial))
+        msg = "restored TMP must match the initial value and presence";
+    free(saved);
+    return msg;
+}
+
+static char *test_save_tmp(void)
+{
+    static const wchar_t *const values[] = {NULL, L"", L"original"};
+    wchar_t *original = NULL;
+    mu_assert("saving the original TMP must succeed", save_tmp(&original) == 0);
+    char *msg = NULL;
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]) && msg == NULL; ++i)
+        msg = check_tmp_round_trip(values[i]);
+    const int restored = set_tmp(original);
+    free(original);
+    if (restored != 0) {
+        if (fprintf(stderr, "restoring the original TMP failed\n") < 0 && msg == NULL)
+            return "the TMP restoration failure could not be written to stderr";
+        if (msg == NULL)
+            return "restoring the original TMP must succeed";
     }
-    free(base);
-    if (made == 0)
-        return out;
-    free(out);
+    return msg;
+}
+
+#define EURO_UTF8 "\xE2\x82\xAC"
+#define EURO_EXPECTED_PREFIX "C:\\\xE2\x82\xAC\xE2\x82\xAC"
+#define EURO_TREE_DIR "\\tree"
+#define EURO_FILE_DIR "\\file"
+#define EURO_FILE_BELOW "/entry/leaf"
+/* The file case has the longest suffix below the unique parent. */
+#define EURO_CASE_SUFFIX_LEN (sizeof(EURO_FILE_DIR EURO_FILE_BELOW) - 1u)
+
+static int advance_euro_offset(int written, size_t capacity, size_t *used)
+{
+    if (written < 0 || (size_t)written >= capacity - *used)
+        return -1;
+    *used += (size_t)written;
+    return 0;
+}
+
+static int format_euro_prefix(char *out, size_t capacity, const char *base, size_t euro_count)
+{
+    size_t used = 0;
+    const int base_written = snprintf(out, capacity, "%s", base);
+    if (advance_euro_offset(base_written, capacity, &used) != 0)
+        return -1;
+    for (size_t i = 0; i < euro_count && i < MAX_PATH; ++i) {
+        const int written = snprintf(&out[used], capacity - used, "%s", EURO_UTF8);
+        if (advance_euro_offset(written, capacity, &used) != 0)
+            return -1;
+    }
+    return euro_count <= MAX_PATH ? 0 : -1;
+}
+
+static int euro_path_fits(size_t base_units, size_t component_units)
+{
+    return base_units + component_units + EURO_CASE_SUFFIX_LEN < MAX_PATH;
+}
+
+static char *test_euro_parent_bounds(void)
+{
+    const size_t component = MKDIRP_UNIQUE_NAME_MAX + 1u;
+    const size_t limit = MAX_PATH - component - EURO_CASE_SUFFIX_LEN;
+    mu_assert("the complete fixture may use MAX_PATH minus one units",
+              euro_path_fits(limit - 1u, component));
+    mu_assert("the complete fixture cannot use MAX_PATH units", !euro_path_fits(limit, component));
+
+    const size_t capacity = sizeof(EURO_EXPECTED_PREFIX);
+    char *prefix = (char *)malloc(capacity);
+    mu_assert("allocating the Euro prefix must succeed", prefix != NULL);
+    const int formatted = format_euro_prefix(prefix, capacity, "C:\\", 2) == 0 &&
+                          strcmp(prefix, EURO_EXPECTED_PREFIX) == 0;
+    const int refused = formatted && format_euro_prefix(prefix, capacity - 1u, "C:\\", 2) == -1;
+    free(prefix);
+    mu_assert("formatting must fit the full prefix and terminator", formatted);
+    mu_assert("formatting must refuse a truncated Euro write", refused);
+    size_t used = sizeof("C:\\") - 1u;
+    mu_assert("a negative write result must leave the offset unchanged",
+              advance_euro_offset(-1, capacity, &used) == -1 && used == sizeof("C:\\") - 1u);
     return NULL;
 }
 
-/* Point TMP at parent: 0 on success, -1 on failure. */
-static int set_tmp_utf8(const char *parent)
+/* Reserve space in UTF-16 for the longest child before naming or making
+ * the parent. Use enough Euros for its UTF-8 spelling to exceed MAX_PATH. */
+static char *make_euro_parent(const char *base, char *out)
 {
-    wchar_t *wide = case_wide_path(parent);
-    if (wide == NULL)
-        return -1;
-    const int rc = SetEnvironmentVariableW(L"TMP", wide) ? 0 : -1;
-    free(wide);
-    return rc;
+    const size_t base_bytes = strnlen(base, CASE_DIR_LEN);
+    wchar_t *wide_base = case_wide_path(base);
+    if (wide_base == NULL)
+        return "the temporary base must have a valid UTF-16 spelling";
+    const size_t base_units = wcsnlen(wide_base, CASE_PATH_LEN);
+    free(wide_base);
+    const size_t euro_count =
+        base_bytes > MAX_PATH ? 1u : (MAX_PATH - base_bytes) / (sizeof(EURO_UTF8) - 1u) + 1u;
+    const size_t component_units = euro_count + MKDIRP_UNIQUE_NAME_MAX;
+    if (!euro_path_fits(base_units, component_units)) {
+        if (fprintf(stderr, "non-ASCII fixture needs %zu + %zu + %zu UTF-16 units below %u\n",
+                    base_units, component_units, EURO_CASE_SUFFIX_LEN, (unsigned)MAX_PATH) < 0)
+            return "the non-ASCII fixture path lengths could not be written to stderr";
+        return "the temporary base, unique component and case suffix must fit below MAX_PATH";
+    }
+    char *prefix = (char *)malloc(CASE_DIR_LEN);
+    if (prefix == NULL)
+        return "allocating the non-ASCII directory prefix must succeed";
+    char *msg = NULL;
+    if (format_euro_prefix(prefix, CASE_DIR_LEN, base, euro_count) != 0)
+        msg = "formatting the non-ASCII directory prefix must succeed";
+    else if (windows_mkdtemp(out, CASE_DIR_LEN, prefix) == NULL)
+        msg = "creating the non-ASCII temporary directory must succeed";
+    free(prefix);
+    return msg;
 }
 
-/* The checks below the non-ASCII parent: a tree case that must lie below
- * it, and a regular file in the middle of a path.  NULL, or the first
- * failure message. */
+static int open_euro_case(struct entry_case *c, const char *parent, const char *dir_suffix,
+                          const char *entry_suffix, const char *below_suffix)
+{
+    c->dir = case_path(parent, dir_suffix);
+    if (c->dir == NULL || vmaf_mkdir_utf8(c->dir, 0700) != 0) {
+        free_entry_case(c);
+        return -1;
+    }
+    return prepare_entry_case(c, entry_suffix, below_suffix);
+}
+
 static char *run_euro_cases(const char *parent)
 {
     struct entry_case c = {NULL, NULL, NULL};
-    mu_assert("preparing a case below a non-ASCII temporary directory must succeed",
-              open_tree_case(&c) == 0);
-    char *msg = strncmp(c.dir, parent, strnlen(parent, CASE_DIR_LEN)) == 0 ?
-                    check_tree_mkdirp(&c, c.below,
-                                      "mkdirp below a non-ASCII temporary directory must succeed") :
-                    "the case directory must lie below the non-ASCII temporary directory";
-    msg = finish_case(close_tree_case(&c), msg,
-                      "removing the case below the non-ASCII temporary directory must succeed");
-    if (msg != NULL)
-        return msg;
-    return check_entry(NULL, "/entry/leaf", ENOTDIR,
-                       "mkdirp below a regular file in a non-ASCII temporary directory must "
-                       "fail with ENOTDIR");
+    mu_assert("preparing a tree case below the non-ASCII parent must succeed",
+              open_euro_case(&c, parent, EURO_TREE_DIR, MKDIRP_LEAF, MKDIRP_LEAF_SUB) == 0);
+    char *msg =
+        check_tree_mkdirp(&c, c.below, "mkdirp below a non-ASCII temporary directory must succeed");
+    mu_assert_msg(
+        finish_case(close_tree_case(&c), msg, "removing the non-ASCII tree must succeed"));
+    mu_assert("preparing a file case below the non-ASCII parent must succeed",
+              open_euro_case(&c, parent, EURO_FILE_DIR, "/entry", EURO_FILE_BELOW) == 0);
+    return check_open_entry(&c, NULL, ENOTDIR,
+                            "mkdirp below a regular file in a non-ASCII temporary directory must "
+                            "fail with ENOTDIR");
 }
 
 static char *test_mkdirp_non_ascii_parent(void)
 {
-    /* A temporary directory whose UTF-8 spelling is longer than MAX_PATH
-     * bytes: a user profile with non-ASCII letters gives one.  The fixtures
-     * must still spell every case path, and mkdirp() must take it.  TMP is
-     * restored and the parent removed on every exit after they changed. */
-    wchar_t *saved = NULL;
-    mu_assert("saving TMP must succeed", save_tmp(&saved) == 0);
-    char *parent = make_euro_parent();
-    char *msg = "creating the non-ASCII temporary directory must succeed";
-    if (parent != NULL) {
-        msg = set_tmp_utf8(parent) == 0 ? run_euro_cases(parent) : "setting TMP must succeed";
-        const int restored = SetEnvironmentVariableW(L"TMP", saved);
-        if (msg == NULL && !restored)
-            msg = "restoring TMP must succeed";
-        msg = finish_case(teardown_remove(parent, 0, 0), msg,
-                          "removing the non-ASCII temporary directory must succeed");
+    char *base = temp_base_utf8();
+    mu_assert("reading the temporary directory must succeed", base != NULL);
+    char *parent = (char *)malloc(CASE_DIR_LEN);
+    char *other = (char *)malloc(CASE_DIR_LEN);
+    if (parent == NULL || other == NULL) {
+        free(other);
+        free(parent);
+        free(base);
+        return "allocating the non-ASCII parents must succeed";
     }
+    char *msg = make_euro_parent(base, parent);
+    const int made = msg == NULL;
+    if (made) {
+        msg = make_euro_parent(base, other);
+        if (msg == NULL) {
+            if (strcmp(parent, other) != 0) {
+                msg = finish_case(teardown_remove(other, 0, 0), NULL,
+                                  "removing the second non-ASCII parent must succeed");
+            } else {
+                msg = "two fixture parents must have different names";
+            }
+        }
+        if (msg == NULL) {
+            msg = strnlen(parent, CASE_DIR_LEN) > MAX_PATH ?
+                      run_euro_cases(parent) :
+                      "the non-ASCII parent must exceed MAX_PATH in UTF-8 bytes";
+        }
+        msg = finish_case(teardown_remove(parent, 0, 0), msg,
+                          "removing the non-ASCII parent must succeed");
+    }
+    free(other);
     free(parent);
-    free(saved);
+    free(base);
     return msg;
 }
 #endif
@@ -601,6 +789,7 @@ static const MuTest common_tests[] = {
  * and environment. */
 static const MuTest windows_tests[] = {
     MU_TEST(test_mkdirp_existing_drive_root), MU_TEST(test_mkdirp_non_ascii_parent),
+    MU_TEST(test_euro_parent_bounds),         MU_TEST(test_save_tmp),
     MU_TEST(test_mkdirp_extended_path),       MU_TEST(test_mkdirp_incomplete_root),
     MU_TEST(test_mkdirp_unc_probe_verdict),
 };

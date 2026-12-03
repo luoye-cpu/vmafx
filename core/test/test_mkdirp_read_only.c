@@ -9,7 +9,7 @@
  *
  * A missing prefix below a read-only directory: mkdir of the prefix fails
  * with EACCES while its lookup fails with ENOENT, so mkdirp() must report
- * EACCES, the mkdir errno, not the lookup errno.  Root may write a
+ * EACCES, the mkdir errno, and leave both descendants absent.  Root may write a
  * read-only directory, so under root the case cannot run: it prints skip
  * and the executable exits 77, which meson reports as SKIP.  Its own
  * executable keeps that skip from hiding the test_mkdirp results.  The
@@ -38,13 +38,22 @@
 #ifndef _WIN32
 /* The checks of the read-only case: NULL, or the first failure message.
  * Sets mu_skipped under root. */
-static char *run_read_only_case(const struct entry_case *c)
+static char *run_read_only_case(const struct entry_case *c, const char *sub)
 {
     if (mkdir(c->entry, 0500) != 0)
         return "creating the read-only directory must succeed";
     if (geteuid() != 0) {
-        return check_mkdirp_errno(c->below, EACCES,
-                                  "mkdirp below a read-only directory must fail with EACCES");
+        mu_assert_msg(check_mkdirp_errno(
+            c->below, EACCES, "mkdirp below a read-only directory must fail with EACCES"));
+        struct stat info;
+        const int sub_status = lstat(sub, &info);
+        const int sub_errno = errno;
+        const int leaf_status = lstat(c->below, &info);
+        const int leaf_errno = errno;
+        mu_assert("the read-only case must leave both descendants absent",
+                  sub_status == -1 && sub_errno == ENOENT && leaf_status == -1 &&
+                      leaf_errno == ENOENT);
+        return NULL;
     }
     if (fprintf(stderr, "test_mkdirp_read_only_prefix: root may write a read-only "
                         "directory, skipping\n") < 0)
@@ -59,8 +68,8 @@ static char *test_mkdirp_read_only_prefix(void)
     mu_assert("preparing the read-only case must succeed",
               open_entry_case(&c, "/entry", "/entry/sub/leaf") == 0);
     char *sub = case_path(c.dir, "/entry/sub");
-    char *msg =
-        sub != NULL ? run_read_only_case(&c) : "spelling the read-only case paths must succeed";
+    char *msg = sub != NULL ? run_read_only_case(&c, sub) :
+                              "spelling the read-only case paths must succeed";
     /* The teardown also removes entry/sub/leaf and entry/sub, which only a
      * process that may write the 0500 entry (root, or one whose capabilities
      * override the mode) could have created, and that process may remove
