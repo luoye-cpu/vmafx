@@ -136,10 +136,11 @@ static inline char *windows_mkdtemp(char *tmpl, size_t tmpl_len, const char *pre
                                (unsigned long)GetCurrentProcessId(), mkdtemp_seq);
         if (n <= 0 || (size_t)n >= tmpl_len)
             break;
-        if (vmaf_mkdir_utf8(tmpl, 0700) == 0)
+        if (vmaf_mkdir_utf8(tmpl, 0700) == 0) {
             made = tmpl;
-        else if (errno != EEXIST)
+        } else if (errno != EEXIST) {
             break;
+        }
     }
     return made;
 }
@@ -259,10 +260,11 @@ static inline int remove_dir_status(const char *path, unsigned long *sys_err)
         return -1;
     DWORD err = ERROR_SUCCESS;
     int rc = -1;
-    if (remove_dir_attempts(wpath, &err))
+    if (remove_dir_attempts(wpath, &err)) {
         rc = wait_path_gone(wpath, &err);
-    else
+    } else {
         errno = win32_path_errno(err);
+    }
     const int saved = errno;
     free(wpath);
     errno = saved;
@@ -600,7 +602,7 @@ static inline struct unc_probe look_up_unc(char drive, const wchar_t *dir,
         return p;
     p.share = UNC_SHARE_ANSWERED;
     WIN32_FIND_DATAW data;
-    const HANDLE handle = ops->find_first(pattern, &data);
+    HANDLE handle = ops->find_first(pattern, &data);
     const DWORD find_err = handle == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
     free(pattern);
     if (handle == INVALID_HANDLE_VALUE) {
