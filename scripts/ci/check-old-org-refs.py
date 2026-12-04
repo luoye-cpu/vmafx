@@ -36,10 +36,8 @@ MAX_TEXT_BYTES = 8 * 1_048_576
 BINARY_SAMPLE_BYTES = 8192
 
 
-# MEL category C (10 days). First entered 2026-11-20, renewed on 2026-12-01;
-# revisit when the vidiko image tags publish.
-EXPIRY = dt.date(2026, 12, 11)
-ENTRY = dt.date(2026, 12, 1)
+EXPIRY = dt.date(2026, 11, 30)
+ENTRY = dt.date(2026, 11, 20)
 INLINE_MARKER = "old-org-" "ok"
 
 
@@ -124,7 +122,6 @@ EXCEPTIONS = (
         ),
         match_pattern=GHCR_REF,
         expiry=dt.date(2027, 3, 20),
-        entry=dt.date(2026, 11, 20),
         mel="D",
     ),
     ExceptionRule(
