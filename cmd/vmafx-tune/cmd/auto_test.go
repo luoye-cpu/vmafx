@@ -40,10 +40,10 @@ func TestParseAllowCodecs(t *testing.T) {
 	}
 }
 
-// TestAutoFlagSurfaceMatchesPython pins the inherited flags and defaults against
-// the Python argparse surface, plus the fork-local raw-YUV geometry flags from
-// issue 3732. Operators script against these; a rename or a changed default is
-// a breaking change, not an implementation detail.
+// TestAutoFlagSurfaceMatchesPython pins the flag names and defaults against
+// the Python argparse surface, including the --execute geometry flags.
+// Operators script against these; a rename or a changed default is a
+// breaking change, not an implementation detail.
 func TestAutoFlagSurfaceMatchesPython(t *testing.T) {
 	t.Parallel()
 

@@ -19,10 +19,9 @@ import (
 	"github.com/VMAFx/vmafx/pkg/tune/executor"
 )
 
-// autoFlags holds flags parsed by the auto subcommand. Inherited names and
-// defaults mirror the Python `vmaf-tune auto` argparse surface; width, height,
-// pix-fmt and framerate mirror `_add_auto_execute_args` and are fork-local
-// additions for issue 3732.
+// autoFlags holds flags parsed by the auto subcommand. Names and defaults
+// mirror the Python `vmaf-tune auto` argparse surface, including the
+// --execute geometry flags from `_add_auto_execute_args`.
 type autoFlags struct {
 	src               string
 	width             int
