@@ -119,6 +119,37 @@ static char *test_mkdirp_existing_drive_root(void)
     free(root);
     return msg;
 }
+
+static char *test_mkdirp_from_drive_root_cwd(void)
+{
+    /* This is the shape reported in issue 3724: an absolute path under a
+     * temporary directory while the process cwd is the drive root.  The old
+     * walk created the bare `C:` prefix there, and mkdir on the root returned
+     * EACCES.  The root check must start the walk after `C:\` instead. */
+    struct entry_case c = {NULL, NULL, NULL};
+    if (open_entry_case(&c, MKDIRP_LEAF, MKDIRP_LEAF) != 0)
+        return "preparing the drive-root cwd case must succeed";
+    char *msg = NULL;
+    if (c.dir[1] != ':')
+        msg = "the temporary directory must be drive-rooted";
+    char saved[MAX_PATH];
+    const DWORD saved_len = GetCurrentDirectoryA(MAX_PATH, saved);
+    if (msg == NULL && (saved_len == 0 || saved_len >= MAX_PATH))
+        msg = "saving the current directory must succeed";
+    const char root[] = {c.dir[0], ':', '\\', '\0'};
+    int changed = 0;
+    if (msg == NULL) {
+        changed = SetCurrentDirectoryA(root) != 0;
+        if (!changed)
+            msg = "switching to the drive root must succeed";
+    }
+    if (msg == NULL)
+        msg = check_tree_mkdirp(&c, c.entry,
+                                "mkdirp of an absolute path from the drive root must succeed");
+    if (changed && !SetCurrentDirectoryA(saved) && msg == NULL)
+        msg = "restoring the current directory must succeed";
+    return finish_case(close_tree_case(&c), msg, "removing the drive-root cwd case must succeed");
+}
 #endif
 
 static char *test_mkdirp_idempotent_eexist(void)
@@ -1184,6 +1215,7 @@ static const MuTest common_tests[] = {
  * and environment. */
 static const MuTest windows_tests[] = {
     MU_TEST(test_mkdirp_existing_drive_root),
+    MU_TEST(test_mkdirp_from_drive_root_cwd),
     MU_TEST(test_mkdirp_non_ascii_parent),
     MU_TEST(test_mkdirp_non_ascii_extended_parent),
     MU_TEST(test_euro_path_bounds),
