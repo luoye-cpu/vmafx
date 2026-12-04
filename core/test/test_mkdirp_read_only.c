@@ -9,15 +9,17 @@
  *
  * A missing prefix below a read-only directory: mkdir of the prefix fails
  * with EACCES while its lookup fails with ENOENT, so mkdirp() must report
- * EACCES, the mkdir errno, and leave both descendants absent.  Root may write a
- * read-only directory, so under root the case cannot run: it prints skip
- * and the executable exits 77, which meson reports as SKIP.  Its own
- * executable keeps that skip from hiding the test_mkdirp results.  The
+ * EACCES, the mkdir errno, and leave both descendants absent.  A process that
+ * may write a read-only directory (root, or one whose capabilities override
+ * the mode) cannot run the case: an independent write probe reports that and
+ * the executable prints skip and exits 77, which meson reports as SKIP.  Its
+ * own executable keeps that skip from hiding the test_mkdirp results.  The
  * static_asserts on mkdirp_error() in mkdirp.cpp pin the same mapping on
  * every platform.  The fixtures live in vmafx_mkdirp_test_util.h.
  */
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -36,13 +38,48 @@
  * required Windows build compiles the tests with cl.exe. ADR-1138. */
 
 #ifndef _WIN32
+/* Probe whether this process can write entry, rather than assuming that only
+ * root can: a process with CAP_DAC_OVERRIDE may write a 0500 directory too.
+ * Returns NULL with *writable set when the probe settles the question, or the
+ * first fixture failure message. */
+static char *probe_entry_write(const char *entry, int *writable)
+{
+    char *probe = case_path(entry, "/.write-probe");
+    if (probe == NULL)
+        return "spelling the read-only write probe path must succeed";
+    const int fd = open(probe, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    const int open_errno = errno;
+    if (fd >= 0) {
+        const int closed = close(fd);
+        const int removed = unlink(probe);
+        free(probe);
+        if (closed != 0)
+            return "closing the read-only write probe must succeed";
+        if (removed != 0)
+            return "removing the read-only write probe must succeed";
+        *writable = 1;
+        return NULL;
+    }
+    free(probe);
+    if (open_errno == EACCES) {
+        *writable = 0;
+        return NULL;
+    }
+    return "probing write access to the read-only entry must fail with EACCES";
+}
+
 /* The checks of the read-only case: NULL, or the first failure message.
- * Sets mu_skipped under root. */
+ * Sets mu_skipped when the write probe reports that this process may write
+ * the read-only directory. */
 static char *run_read_only_case(const struct entry_case *c, const char *sub)
 {
     if (mkdir(c->entry, 0500) != 0)
         return "creating the read-only directory must succeed";
-    if (geteuid() != 0) {
+    int writable = 0;
+    char *probe_msg = probe_entry_write(c->entry, &writable);
+    if (probe_msg != NULL)
+        return probe_msg;
+    if (!writable) {
         mu_assert_msg(check_mkdirp_errno(
             c->below, EACCES, "mkdirp below a read-only directory must fail with EACCES"));
         struct stat info;
@@ -55,8 +92,8 @@ static char *run_read_only_case(const struct entry_case *c, const char *sub)
                       leaf_errno == ENOENT);
         return NULL;
     }
-    if (fprintf(stderr, "test_mkdirp_read_only_prefix: root may write a read-only "
-                        "directory, skipping\n") < 0)
+    if (fprintf(stderr, "test_mkdirp_read_only_prefix: this process may write a "
+                        "read-only directory, skipping\n") < 0)
         return "the note that the read-only case was skipped could not be written to stderr";
     mu_skipped = 1;
     return NULL;

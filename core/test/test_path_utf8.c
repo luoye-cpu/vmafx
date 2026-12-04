@@ -507,6 +507,7 @@ static char *test_utf8_to_wide(void)
 {
     wchar_t *wide = (wchar_t *)calloc(4, sizeof(wchar_t));
     mu_assert("allocating the UTF-16 buffer must succeed", wide != NULL);
+    wide[2] = L'X';
     const int fits = vmaf_path_utf8_to_wide("a\xC3\xA9", wide, 3);
     const int spelled = wide[0] == L'a' && wide[1] == 0x00E9 && wide[2] == L'\0';
     char *msg = fits == 0 && spelled ? NULL : "a path that fits must convert to UTF-16";
