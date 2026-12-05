@@ -119,6 +119,42 @@ static char *test_mkdirp_existing_drive_root(void)
     free(root);
     return msg;
 }
+
+static char *test_mkdirp_from_drive_root_cwd(void)
+{
+    /* This is the shape reported in issue 3724: an absolute path under a
+     * temporary directory while the process cwd is the drive root.  The old
+     * walk created the bare `C:` prefix there, and mkdir on the root returned
+     * EACCES.  The root check must start the walk after `C:\` instead. */
+    struct entry_case c = {NULL, NULL, NULL};
+    if (open_entry_case(&c, MKDIRP_LEAF, MKDIRP_LEAF) != 0)
+        return "preparing the drive-root cwd case must succeed";
+    char *msg = NULL;
+    if (c.dir[1] != ':')
+        msg = "the temporary directory must be drive-rooted";
+    char *saved = (char *)malloc(MAX_PATH);
+    if (saved == NULL)
+        msg = "allocating the saved-directory buffer must succeed";
+    DWORD saved_len = 0;
+    if (msg == NULL)
+        saved_len = GetCurrentDirectoryA(MAX_PATH, saved);
+    if (msg == NULL && (saved_len == 0 || saved_len >= MAX_PATH))
+        msg = "saving the current directory must succeed";
+    const char root[] = {c.dir[0], ':', '\\', '\0'};
+    int changed = 0;
+    if (msg == NULL) {
+        changed = SetCurrentDirectoryA(root) != 0;
+        if (!changed)
+            msg = "switching to the drive root must succeed";
+    }
+    if (msg == NULL)
+        msg = check_tree_mkdirp(&c, c.entry,
+                                "mkdirp of an absolute path from the drive root must succeed");
+    if (changed && !SetCurrentDirectoryA(saved) && msg == NULL)
+        msg = "restoring the current directory must succeed";
+    free(saved);
+    return finish_case(close_tree_case(&c), msg, "removing the drive-root cwd case must succeed");
+}
 #endif
 
 static char *test_mkdirp_idempotent_eexist(void)
@@ -1168,54 +1204,6 @@ static char *test_strerror_portable_text_and_cut(void)
 }
 
 /* Tables keep run_tests() within the tidy branch threshold (mu_table.h). */
-#ifdef _WIN32
-/* With the cwd at X:\, the old walk resolves X: to the root, where mkdir
- * fails with EACCES. This reproduces issue 3724 on Windows even when the
- * original cwd and the temp directory share a drive. */
-static char *drive_root_cwd_case(char *parent, char *saved_cwd, char *path)
-{
-    mu_assert("mkdtemp must succeed", MKDTEMP(parent, MAX_PATH) != NULL);
-
-    const char drive = parent[0];
-    const int has_drive_letter = (drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z');
-    mu_assert("temp directory must have a drive letter", has_drive_letter && parent[1] == ':');
-
-    mu_assert("_getcwd must save the current directory", _getcwd(saved_cwd, MAX_PATH) != NULL);
-
-    const char root[] = {drive, ':', '\\', '\0'};
-    const int chdir_rc = _chdir(root);
-    const int n = snprintf(path, MAX_PATH, "%s\\leaf", parent);
-    const int path_fits = n >= 0 && (size_t)n < MAX_PATH;
-    const int rc = chdir_rc == 0 && path_fits ? mkdirp(path, 0770) : -1;
-    const int restore_rc = _chdir(saved_cwd);
-
-    mu_assert("_chdir must switch to the temp drive root", chdir_rc == 0);
-    mu_assert("_chdir must restore the current directory", restore_rc == 0);
-    mu_assert("leaf path must fit in the buffer", path_fits);
-    mu_assert("mkdirp of an absolute path must succeed with the cwd at its drive root", rc == 0);
-
-    const int remove_leaf_rc = _rmdir(path);
-    const int remove_parent_rc = _rmdir(parent);
-    mu_assert("mkdirp must actually create the directory", remove_leaf_rc == 0);
-    mu_assert("test directories must be removed", remove_leaf_rc == 0 && remove_parent_rc == 0);
-    return NULL;
-}
-
-static char *test_mkdirp_from_drive_root_cwd(void)
-{
-    char *parent = (char *)malloc(MAX_PATH);
-    char *saved_cwd = (char *)malloc(MAX_PATH);
-    char *path = (char *)malloc(MAX_PATH);
-    char *message = "test buffers must be allocated";
-    if (parent != NULL && saved_cwd != NULL && path != NULL)
-        message = drive_root_cwd_case(parent, saved_cwd, path);
-    free(path);
-    free(saved_cwd);
-    free(parent);
-    return message;
-}
-#endif
-
 static const MuTest common_tests[] = {
     MU_TEST(test_mkdirp_null_path),
     MU_TEST(test_mkdirp_single_level),
@@ -1223,9 +1211,6 @@ static const MuTest common_tests[] = {
     MU_TEST(test_mkdirp_normalize_double_slash),
     MU_TEST(test_mkdirp_regular_file_prefix),
     MU_TEST(test_mkdirp_regular_file_trailing_separator),
-#ifdef _WIN32
-    MU_TEST(test_mkdirp_from_drive_root_cwd),
-#endif
     MU_TEST(test_strerror_portable_no_buffer),
     MU_TEST(test_strerror_portable_text_and_cut),
 };
@@ -1235,6 +1220,7 @@ static const MuTest common_tests[] = {
  * and environment. */
 static const MuTest windows_tests[] = {
     MU_TEST(test_mkdirp_existing_drive_root),
+    MU_TEST(test_mkdirp_from_drive_root_cwd),
     MU_TEST(test_mkdirp_non_ascii_parent),
     MU_TEST(test_mkdirp_non_ascii_extended_parent),
     MU_TEST(test_euro_path_bounds),
