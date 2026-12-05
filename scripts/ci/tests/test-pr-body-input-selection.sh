@@ -29,26 +29,26 @@
 #
 #   closed fd 0   `bash gate.sh 0<&-`. The old code ran `PR_BODY="$(cat)"`,
 #                 the command substitution's pipe took the freed descriptor
-#                 0, `cat` read the pipe it was writing to, and the gate
-#                 HUNG — measured at the 12 s timeout below, unbounded in
-#                 reality. Every case here is wrapped in `timeout` and a
-#                 124 is reported as a hang, not merely as a wrong code.
+#                 0, and `cat` read the pipe it was writing to. That read
+#                 never returns. Each case gets a bounded timeout; the old
+#                 12 s limit timed out a working ffmpeg-surface gate under
+#                 load (one-minute load average around 47), so the default
+#                 hang bound is now ${hang_bound_s} seconds.
 #
-# Exit 124 stopped meaning "hung" all by itself (issue #3457): under a
-# parallel pre-push run the ffmpeg-patches gate can spend its whole 12 s
-# budget in the #2435 invariant tree scans, which run before the PR-body
-# stage in that gate, and die killed-but-working. The surface-gate cases
-# below pass `--skip-invariants`, so their 12 s budget measures the fd-0
-# decision instead of the tree scans — the measured cause is out of the
-# window. A 124 whose output carries the gate's `PR body from ...` line
-# decided what fd 0 was inside the budget, so the case is re-run once with
-# a 60 s budget and judged as usual: a slow case that completes with its
-# expected verdict passes, a second timeout is HUNG, because a hang after
-# the decision is still a hang. A 124 without the line never reached the
-# decision and is HUNG outright. The planted cases at the bottom keep the
-# HUNG verdict real — a gate that blocks on fd 0 prints nothing before the
-# decision and must never be reclassified as a slow pass.
-#
+# Exit 124 is not proof of a hang on its own (issue #3457): under a parallel
+# pre-push run the ffmpeg-patches gate can spend a short budget in the #2435
+# invariant tree scans, which run before the PR-body stage in that gate, and
+# die killed-but-working. The surface-gate cases below pass
+# `--skip-invariants`, so their budget measures the fd-0 decision instead of
+# the tree scans — the measured cause is out of the window. A 124 whose
+# output carries the gate's `PR body from ...` line decided what fd 0 was
+# inside the budget, so the case is re-run once with a 60 s budget and judged
+# as usual: a slow case that completes with its expected verdict passes, a
+# second timeout is HUNG, because a hang after the decision is still a hang.
+# A 124 without the line never reached the decision and is HUNG outright.
+# The planted cases at the bottom keep the HUNG verdict real — a gate that
+# blocks on fd 0 prints nothing before the decision and must never be
+# reclassified as a slow pass.
 #   /dev/null     `bash gate.sh </dev/null`, the shape a CI step, a git
 #                 hook and `nohup` all produce. Not a terminal, carries no
 #                 body, and must be named as such.
@@ -91,6 +91,7 @@ trap 'rm -rf -- "${work}"' EXIT
 
 pass_count=0
 fail_count=0
+readonly hang_bound_s=120
 
 pass() {
   echo "PASS: $1"
@@ -104,20 +105,19 @@ fail() {
 
 # run_case <expected-exit|hung> <name> <shell-snippet> [budget] [rerun-budget]
 #
-# The snippet runs under `timeout "${budget}" bash -c` (default 12 s), from
-# the repo root, with
-# PR_BODY unset unless the snippet sets it. Exit 124 is reported as a hang
-# because that is the regression this file exists to catch — but a 124 whose
-# output carries the gate's `PR body from ...` line decided what fd 0 was
-# inside the budget, so the kill landed on post-decision work or on load
-# (issue #3457): the case is re-run once with the re-run budget (default
-# 60 s) and judged as
-# usual — a slow case that completes with its expected verdict passes, a
-# second timeout is HUNG, because a hang after the decision is still a hang.
-# expected="hung" is the planted negative control: the case must time out
-# (either shape) and is reported as HUNG; anything else fails.
+# The snippet runs under `timeout "${budget}" bash -c` (default
+# ${hang_bound_s} s), from the repo root, with PR_BODY unset unless the
+# snippet sets it. Exit 124 is reported as a hang because that is the
+# regression this file exists to catch — but a 124 whose output carries the
+# gate's `PR body from ...` line decided what fd 0 was inside the budget, so
+# the kill landed on post-decision work or on load (issue #3457): the case is
+# re-run once with the re-run budget (default 60 s) and judged as usual — a
+# slow case that completes with its expected verdict passes, a second timeout
+# is HUNG, because a hang after the decision is still a hang. expected="hung"
+# is the planted negative control: the case must time out (either shape) and
+# is reported as HUNG; anything else fails.
 run_case() {
-  local expected="$1" name="$2" snippet="$3" budget="${4:-12}" rerun_budget="${5:-60}"
+  local expected="$1" name="$2" snippet="$3" budget="${4:-${hang_bound_s}}" rerun_budget="${5:-60}"
   local out="" code=0 rerun=""
   out="$(cd "${repo_root}" && timeout "${budget}" env -u PR_BODY bash -c "${snippet}" 2>&1)" || code=$?
   printf '%s' "${out}" >"${work}/last-output.txt"
