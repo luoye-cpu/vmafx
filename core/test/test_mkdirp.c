@@ -1155,7 +1155,10 @@ static char *test_strerror_portable_no_buffer(void)
     fill_bytes(buf, 8, 'x');
     const char *no_buf = vmaf_strerror_portable(EINVAL, NULL, 8);
     const char *zero_len = vmaf_strerror_portable(EINVAL, buf, 0);
-    const int untouched = buf[0] == 'x';
+    int untouched = 1;
+    for (size_t i = 0; i < 8; ++i) {
+        untouched &= buf[i] == 'x';
+    }
     free(buf);
 
     mu_assert("a NULL buffer must give the fallback text", strcmp(no_buf, "unknown error") == 0);
