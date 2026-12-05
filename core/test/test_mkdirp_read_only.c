@@ -19,7 +19,6 @@
  */
 
 #include <errno.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -38,8 +37,10 @@
  * required Windows build compiles the tests with cl.exe. ADR-1138. */
 
 #ifndef _WIN32
-/* Probe whether this process can write entry, rather than assuming that only
- * root can: a process with CAP_DAC_OVERRIDE may write a 0500 directory too.
+/* Probe whether this process can create a directory in entry, rather than
+ * assuming that only root can: a process with CAP_DAC_OVERRIDE may write a
+ * 0500 directory too.  mkdir needs the same write and search permissions as
+ * creating the probe file this check used to open, without a raw open() call.
  * Returns NULL with *writable set when the probe settles the question, or the
  * first fixture failure message. */
 static char *probe_entry_write(const char *entry, int *writable)
@@ -47,21 +48,18 @@ static char *probe_entry_write(const char *entry, int *writable)
     char *probe = case_path(entry, "/.write-probe");
     if (probe == NULL)
         return "spelling the read-only write probe path must succeed";
-    const int fd = open(probe, O_WRONLY | O_CREAT | O_EXCL, 0600);
-    const int open_errno = errno;
-    if (fd >= 0) {
-        const int closed = close(fd);
-        const int removed = unlink(probe);
+    const int rc = mkdir(probe, 0700);
+    const int mkdir_errno = errno;
+    if (rc == 0) {
+        const int removed = rmdir(probe);
         free(probe);
-        if (closed != 0)
-            return "closing the read-only write probe must succeed";
         if (removed != 0)
             return "removing the read-only write probe must succeed";
         *writable = 1;
         return NULL;
     }
     free(probe);
-    if (open_errno == EACCES) {
+    if (mkdir_errno == EACCES) {
         *writable = 0;
         return NULL;
     }

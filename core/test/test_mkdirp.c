@@ -132,8 +132,12 @@ static char *test_mkdirp_from_drive_root_cwd(void)
     char *msg = NULL;
     if (c.dir[1] != ':')
         msg = "the temporary directory must be drive-rooted";
-    char saved[MAX_PATH];
-    const DWORD saved_len = GetCurrentDirectoryA(MAX_PATH, saved);
+    char *saved = (char *)malloc(MAX_PATH);
+    if (saved == NULL)
+        msg = "allocating the saved-directory buffer must succeed";
+    DWORD saved_len = 0;
+    if (msg == NULL)
+        saved_len = GetCurrentDirectoryA(MAX_PATH, saved);
     if (msg == NULL && (saved_len == 0 || saved_len >= MAX_PATH))
         msg = "saving the current directory must succeed";
     const char root[] = {c.dir[0], ':', '\\', '\0'};
@@ -148,6 +152,7 @@ static char *test_mkdirp_from_drive_root_cwd(void)
                                 "mkdirp of an absolute path from the drive root must succeed");
     if (changed && !SetCurrentDirectoryA(saved) && msg == NULL)
         msg = "restoring the current directory must succeed";
+    free(saved);
     return finish_case(close_tree_case(&c), msg, "removing the drive-root cwd case must succeed");
 }
 #endif
