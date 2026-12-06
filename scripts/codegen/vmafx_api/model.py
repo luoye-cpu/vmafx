@@ -281,6 +281,7 @@ class Option:
     proto_field: int
     surfaces: tuple[str, ...] = ()  # the surfaces this option is on
     choices: tuple[int, ...] = ()  # an integer option limited to these values
+    cli_enum_values: tuple[str, ...] = ()  # CLI-only enum values (a superset of values)
     repeat: tuple[str, ...] = ()  # surfaces on which it is given several times (a list)
     default_macro: str = ""  # the default is the library's, named by this C macro
     default_form: str = ""  # how the MCP schema spells that default: "version={}" + macro value

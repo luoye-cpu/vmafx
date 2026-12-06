@@ -2203,7 +2203,11 @@ static int vmaf_close_backends(VmafContext *vmaf)
     vmaf_hip_shared_frame_destroy(&vmaf->hip.frame);
     vmaf->hip.state = NULL;
 #endif
-#if !defined(HAVE_CUDA) && !defined(HAVE_SYCL) && !defined(HAVE_METAL) && !defined(HAVE_HIP)
+#ifdef HAVE_VULKAN
+    vmaf->vulkan.state = NULL;
+#endif
+#if !defined(HAVE_CUDA) && !defined(HAVE_SYCL) && !defined(HAVE_METAL) && !defined(HAVE_HIP) && \
+    !defined(HAVE_VULKAN)
     (void)vmaf; /* CPU-only build: no backend state to release. */
 #endif
     return 0;
@@ -2957,7 +2961,7 @@ static bool fex_ctx_runs_on_caller_thread(const VmafFeatureExtractorContext *fex
 {
     const uint64_t not_pooled = VMAF_FEATURE_EXTRACTOR_CUDA | VMAF_FEATURE_EXTRACTOR_SYCL |
                                 VMAF_FEATURE_EXTRACTOR_HIP | VMAF_FEATURE_EXTRACTOR_METAL |
-                                VMAF_FEATURE_EXTRACTOR_TEMPORAL;
+                                VMAF_FEATURE_EXTRACTOR_VULKAN | VMAF_FEATURE_EXTRACTOR_TEMPORAL;
     return (fex_ctx->fex->flags & not_pooled) != 0 || fex_ctx->caller_thread_dispatch;
 }
 
@@ -3293,7 +3297,8 @@ static int flush_non_temporal_cpu_extractors(VmafContext *vmaf)
         if (fex->flags & VMAF_FEATURE_EXTRACTOR_TEMPORAL)
             continue;
         if (fex->flags & (VMAF_FEATURE_EXTRACTOR_CUDA | VMAF_FEATURE_EXTRACTOR_SYCL |
-                          VMAF_FEATURE_EXTRACTOR_HIP | VMAF_FEATURE_EXTRACTOR_METAL))
+                          VMAF_FEATURE_EXTRACTOR_HIP | VMAF_FEATURE_EXTRACTOR_METAL |
+                          VMAF_FEATURE_EXTRACTOR_VULKAN))
             continue;
         if (!fex->flush)
             continue;
@@ -3344,7 +3349,7 @@ static int flush_context_threaded(VmafContext *vmaf)
         for (unsigned i = 0; i < rfe.cnt; i++) {
             if (!(rfe.fex_ctx[i]->fex->flags &
                   (VMAF_FEATURE_EXTRACTOR_TEMPORAL | VMAF_FEATURE_EXTRACTOR_HIP |
-                   VMAF_FEATURE_EXTRACTOR_METAL)))
+                   VMAF_FEATURE_EXTRACTOR_METAL | VMAF_FEATURE_EXTRACTOR_VULKAN)))
                 continue;
             /* Leave GPU extractors entirely to flush_context_cuda /
              * flush_context_sycl, which run collect-then-flush in the same

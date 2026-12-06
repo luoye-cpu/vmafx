@@ -129,7 +129,7 @@ list from the same source.
 | `--rgb_transfer` | | `bt709` \| `srgb` \| `pq` \| `hlg` | | Raw RGB input: the transfer characteristic of the R'G'B' samples (checked, not applied); no default. |
 | `--rgb_out_range` | | `limited` \| `full` | | Raw RGB input: the range of the Y'CbCr frame made; limited is the range the VMAF models are trained on; no default. |
 | `--model` | `-m` | string | library default (`VMAF_DEFAULT_MODEL_VERSION`) | Model, colon-delimited: version= a built-in model, path= a model file, name= the name in the report, disable_clip, enable_transform, &lt;feature&gt;.&lt;option&gt;=&lt;value&gt; overloads. Several models score in one pass (repeat the option; the filter separates them with \|). |
-| `--backend` | | `auto` \| `cpu` \| `cuda` \| `sycl` \| `hip` \| `metal` | `auto` | Backend: auto uses the available ones; any other value runs that backend alone and fails when it is not available. |
+| `--backend` | | `auto` \| `cpu` \| `cuda` \| `sycl` \| `hip` \| `metal` \| `vulkan` | `auto` | Backend: auto uses the available ones; any other value runs that backend alone and fails when it is not available. |
 | `--no_cuda` | | bool | `false` | Disable the CUDA backend. |
 | `--no_sycl` | | bool | `false` | Disable the SYCL (oneAPI) backend. |
 | `--no_hip` | | bool | `false` | Disable the HIP (ROCm) backend. |

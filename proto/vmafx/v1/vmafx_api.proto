@@ -44,7 +44,7 @@ message ScoreOptions {
   optional string backend = 12;
 
   // GPU of the selected backend: auto, or a device index. Needs a GPU backend that selects devices
-  // by index (sycl, hip, metal). Unset: auto.
+  // by index (vulkan, sycl, hip, metal). Unset: auto.
   optional string device = 13;
 
   // Worker threads of the feature extractors, capped to the hardware threads (0: score in the

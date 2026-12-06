@@ -698,7 +698,7 @@ explain how the options combine.
 | `threads` | `n_threads` | uint | | Worker threads of the feature extractors, capped to the hardware threads (0: score in the calling thread). |
 | `cpumask` | | uint | | Bitmask of CPU instruction sets the extractors must not use. |
 | `gpumask` | | uint | | Bitmask of GPU operations the extractors must not use. |
-| `device` | | string | `auto` | GPU of the selected backend: auto, or a device index. Needs a GPU backend that selects devices by index (sycl, hip, metal). |
+| `device` | | string | `auto` | GPU of the selected backend: auto, or a device index. Needs a GPU backend that selects devices by index (vulkan, sycl, hip, metal). |
 | `subsample` | `n_subsample` | uint >= 1 | `1` | Score every n-th frame (1: every frame). |
 | `log_path` | | string | | Report file. |
 | `log_fmt` | | `json` \| `xml` \| `csv` \| `sub` | `json` | Report format; json and xml carry the backend receipt. |

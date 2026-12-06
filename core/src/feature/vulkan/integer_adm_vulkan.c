@@ -319,39 +319,41 @@ static const VmafOption options[] = {
         .type = VMAF_OPT_TYPE_DOUBLE,
         .default_val.d = DEFAULT_ADM_ENHN_GAIN_LIMIT,
         .min = 1.0,
-        .max = 1000.0,
+        .max = DEFAULT_ADM_ENHN_GAIN_LIMIT,
         .flags = VMAF_OPT_FLAG_FEATURE_PARAM | VMAF_OPT_FLAG_DEFAULT_ONLY,
     },
     {
         .name = "adm_norm_view_dist",
         .alias = "nvd",
-        .help = "normalized viewing distance in inches, overrides autodetection, "
-                "value <= 0 means autodetect",
+        .help = "normalized viewing distance = viewing distance / ref display's physical height",
         .offset = offsetof(AdmVulkanState, adm_norm_view_dist),
         .type = VMAF_OPT_TYPE_DOUBLE,
         .default_val.d = DEFAULT_ADM_NORM_VIEW_DIST,
-        .min = 0.0,
-        .max = 100.0,
+        .min = 0.75,
+        .max = 24.0,
         .flags = VMAF_OPT_FLAG_FEATURE_PARAM | VMAF_OPT_FLAG_DEFAULT_ONLY,
     },
     {
         .name = "adm_norm_view_dist_extra",
-        .help = "extra normalized viewing distance in inches, which will be used to "
-                "enable a second viewing distance",
+        .alias = "nvde",
+        .help = "second normalized viewing distance; when > 0, ADM is also evaluated at it "
+                "from the same DWT and decouple, and its scores carry that distance's nvd "
+                "suffix",
         .offset = offsetof(AdmVulkanState, adm_norm_view_dist_extra),
         .type = VMAF_OPT_TYPE_DOUBLE,
         .default_val.d = 0.0,
         .min = 0.0,
-        .max = 100.0,
-        .flags = VMAF_OPT_FLAG_FEATURE_PARAM | VMAF_OPT_FLAG_DEFAULT_ONLY,
+        .max = 24.0,
+        .flags = VMAF_OPT_FLAG_DEFAULT_ONLY,
     },
     {
         .name = "adm_ref_display_height",
+        .alias = "rdh",
         .help = "reference display height in pixels",
         .offset = offsetof(AdmVulkanState, adm_ref_display_height),
         .type = VMAF_OPT_TYPE_INT,
         .default_val.i = DEFAULT_ADM_REF_DISPLAY_HEIGHT,
-        .min = 0,
+        .min = 1,
         .max = 4320,
         .flags = VMAF_OPT_FLAG_FEATURE_PARAM | VMAF_OPT_FLAG_DEFAULT_ONLY,
     },
@@ -1211,6 +1213,18 @@ static const char *provided_features[] = {
     NULL,
 };
 
+/* ADR-1324: model dispatch probes this before it selects the twin. The
+ * draft reads 8-bit 4:2:0 only, so any other picture falls back to the CPU
+ * ADM instead of failing the whole model. */
+static int check_context_vulkan(VmafFeatureExtractor *fex, enum VmafPixelFormat pix_fmt,
+                                unsigned bpc, unsigned w, unsigned h)
+{
+    (void)fex;
+    if (bpc != 8 || pix_fmt != VMAF_PIX_FMT_YUV420P)
+        return -ENOTSUP;
+    return adm_frame_size_check("integer_adm_vulkan", w, h) ? -ENOTSUP : 0;
+}
+
 // Registration struct consumed by core/src/feature/feature_extractor.cpp
 // (via the fex-registry table); must retain external linkage.
 // NOLINTNEXTLINE(misc-use-internal-linkage): cross-TU registry pattern — external linkage required (ADR-0278).
@@ -1223,6 +1237,8 @@ VmafFeatureExtractor vmaf_fex_integer_adm_vulkan = {
     .priv_size = sizeof(AdmVulkanState),
     .provided_features = provided_features,
     .flags = VMAF_FEATURE_EXTRACTOR_VULKAN,
+    .context_check = check_context_vulkan,
+    .context_fallback_name = "adm",
     .chars =
         {
             .n_dispatches_per_frame = 16,

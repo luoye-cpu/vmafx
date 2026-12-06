@@ -3031,8 +3031,9 @@ pub fn model_default_version() -> String {
     c_str_ptr_to_string(ptr)
 }
 
-/// Lower-case name of a VmafxBackend (`cpu`, `cuda`, `sycl`, `metal`, `hip`), `unknown` for another
-/// value; a static string. Added in ABI 0.1.6.
+/// Lower-case name of a VmafxBackend (`cpu`, `cuda`, `sycl`, `metal`, `hip`, `vulkan`), `unknown`
+/// for another value; a static string. Vulkan is a libvmaf feature backend, not a VMAFx device
+/// backend. Added in ABI 0.1.6.
 #[must_use]
 pub fn backend_name(backend: u32) -> String {
     // SAFETY: All scalar arguments and C string pointers are valid for this call.

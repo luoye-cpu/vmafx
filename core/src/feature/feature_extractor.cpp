@@ -1070,7 +1070,8 @@ int refuse_unscaled_bpc(const VmafFeatureExtractor *fex, unsigned bpc)
         {.name = "integer_psnr_hvs_metal", .max_bpc = 11U},
     };
     constexpr uint64_t kDeviceFlags = VMAF_FEATURE_EXTRACTOR_CUDA | VMAF_FEATURE_EXTRACTOR_SYCL |
-                                      VMAF_FEATURE_EXTRACTOR_HIP | VMAF_FEATURE_EXTRACTOR_METAL;
+                                      VMAF_FEATURE_EXTRACTOR_HIP | VMAF_FEATURE_EXTRACTOR_METAL |
+                                      VMAF_FEATURE_EXTRACTOR_VULKAN;
     if (bpc == 8U || bpc == 10U || bpc == 12U || bpc == 16U || (fex->flags & kDeviceFlags) == 0U)
         return 0;
     const char *name = fex->name ? fex->name : "(unnamed)";

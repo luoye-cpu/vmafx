@@ -5270,7 +5270,7 @@ class Library:
         return _text(self._lib.vmafx_model_default_version())
 
     def backend_name(self, backend: int) -> str | None:
-        """Lower-case name of a VmafxBackend (`cpu`, `cuda`, `sycl`, `metal`, `hip`), `unknown` for another value; a static string. Added in ABI 0.1.6."""
+        """Lower-case name of a VmafxBackend (`cpu`, `cuda`, `sycl`, `metal`, `hip`, `vulkan`), `unknown` for another value; a static string. Vulkan is a libvmaf feature backend, not a VMAFx device backend. Added in ABI 0.1.6."""
         return _text(self._lib.vmafx_backend_name(backend))
 
 

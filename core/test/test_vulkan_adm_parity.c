@@ -333,6 +333,63 @@ static char *check_exact(const char *what, const Fixture *fx,
     return msg ? msg : compare_runs(what, fx, keys, count, cpu, vk);
 }
 
+static bool same_text(const char *a, const char *b)
+{
+    if (!a || !b)
+        return a == b;
+    return !strcmp(a, b);
+}
+
+/* mu_assert() returns its message pointer, so a failure message must outlive
+ * the loop iteration that formatted it. */
+static char option_mismatch[256];
+
+/* The twin retains every CPU option's name, alias, range and FEATURE_PARAM
+ * bit; it may only add VMAF_OPT_FLAG_DEFAULT_ONLY. A drift here silently
+ * changes the model's collector keys or accepts a value the draft ignores. */
+static char *test_adm_vulkan_option_table_matches_cpu(void)
+{
+    const VmafFeatureExtractor *cpu = vmaf_get_feature_extractor_by_name("adm");
+    const VmafFeatureExtractor *vk = vmaf_get_feature_extractor_by_name("adm_vulkan");
+    mu_assert("adm and adm_vulkan must be registered", cpu && vk && cpu->options && vk->options);
+
+    for (unsigned i = 0;; i++) {
+        const VmafOption *c = &cpu->options[i];
+        const VmafOption *v = &vk->options[i];
+        char *msg = option_mismatch;
+        if (!c->name || !v->name) {
+            mu_assert("adm_vulkan option table has a different length", !c->name && !v->name);
+            break;
+        }
+        snprintf(msg, sizeof(option_mismatch), "adm_vulkan option %u: name", i);
+        mu_assert(msg, !strcmp(c->name, v->name));
+        snprintf(msg, sizeof(option_mismatch), "adm_vulkan option %s: alias", c->name);
+        mu_assert(msg, same_text(c->alias, v->alias));
+        snprintf(msg, sizeof(option_mismatch), "adm_vulkan option %s: type", c->name);
+        mu_assert(msg, c->type == v->type);
+        snprintf(msg, sizeof(option_mismatch), "adm_vulkan option %s: default", c->name);
+        switch (c->type) {
+        case VMAF_OPT_TYPE_BOOL:
+            mu_assert(msg, c->default_val.b == v->default_val.b);
+            break;
+        case VMAF_OPT_TYPE_INT:
+            mu_assert(msg, c->default_val.i == v->default_val.i);
+            break;
+        case VMAF_OPT_TYPE_DOUBLE:
+            mu_assert(msg, c->default_val.d == v->default_val.d);
+            break;
+        case VMAF_OPT_TYPE_STRING:
+            mu_assert(msg, same_text(c->default_val.s, v->default_val.s));
+            break;
+        }
+        snprintf(msg, sizeof(option_mismatch), "adm_vulkan option %s: range", c->name);
+        mu_assert(msg, c->min == v->min && c->max == v->max);
+        snprintf(msg, sizeof(option_mismatch), "adm_vulkan option %s: flags", c->name);
+        mu_assert(msg, (v->flags & ~VMAF_OPT_FLAG_DEFAULT_ONLY) == c->flags);
+    }
+    return NULL;
+}
+
 /* The exact cases, one per fixture; the debug case carries the per-scale
  * sums (the strongest bit-exactness witness). The non-default-option and
  * 10-bit drafts are refusal cases: the twin honours the default
@@ -540,6 +597,21 @@ static char *test_adm_vulkan_10bit_refused(void)
  * option set must be refused cleanly (the CPU twin scores it — the
  * options plumbed through check_default_configuration are a #3319 known
  * follow-up). Assert the refusal instead of comparing scores. */
+static char *test_adm_vulkan_10bit_falls_back(void)
+{
+    VmafFeatureExtractor *vk = vmaf_get_feature_extractor_by_name("adm_vulkan");
+    mu_assert("adm_vulkan must be registered with a context check",
+              vk && vk->context_check && vk->context_fallback_name);
+    mu_assert("adm_vulkan must fall back to the CPU adm",
+              !strcmp(vk->context_fallback_name, "adm"));
+
+    const int ten_bit = vk->context_check(vk, VMAF_PIX_FMT_YUV420P, 10u, FIXTURE_W, FIXTURE_H);
+    mu_assert("10-bit adm_vulkan must probe as ENOTSUP", ten_bit == -ENOTSUP);
+    const int eight_bit = vk->context_check(vk, VMAF_PIX_FMT_YUV420P, 8u, FIXTURE_W, FIXTURE_H);
+    mu_assert("8-bit 4:2:0 adm_vulkan must probe as supported", eight_bit == 0);
+    return NULL;
+}
+
 static char *test_adm_vulkan_model_options_refused(void)
 {
     AdmRun run = {.use_vulkan = true};
@@ -563,12 +635,14 @@ static char *test_adm_vulkan_model_options_refused(void)
 
 char *run_tests(void)
 {
+    mu_run_test(test_adm_vulkan_option_table_matches_cpu);
     mu_run_test(test_adm_vulkan_textured_debug_exact);
     mu_run_test(test_adm_vulkan_row_overflow_debug_exact);
     mu_run_test(test_adm_vulkan_sparse_debug_exact);
     mu_run_test(test_adm_vulkan_fixture576_debug_exact);
     mu_run_test(test_adm_vulkan_fixture640_debug_exact);
     mu_run_test(test_adm_vulkan_10bit_refused);
+    mu_run_test(test_adm_vulkan_10bit_falls_back);
     mu_run_test(test_adm_vulkan_model_options_refused);
     return NULL;
 }
