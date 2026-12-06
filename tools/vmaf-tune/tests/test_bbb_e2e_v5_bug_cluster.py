@@ -52,7 +52,7 @@ import pytest
 _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE.parent / "src"))
 
-from _vmaf_cli import fork_vmaf_under_test
+from _vmaf_cli import fork_vmaf_under_test, run_absolute_tool
 
 from vmaftune.corpus import (
     _VMAF_RAW_SUFFIXES,
@@ -110,7 +110,7 @@ def test_vmaf_backend_vulkan_matches_build() -> None:
     dist = yuv_root / "checkerboard_1920_1080_10_3_1_0.yuv"
     if not ref.exists() or not dist.exists():
         pytest.skip(f"checkerboard YUVs missing under {yuv_root}")
-    probe = subprocess.run(
+    probe = run_absolute_tool(
         [str(binary), "--list-backends"], capture_output=True, text=True, timeout=120
     )
     assert (
