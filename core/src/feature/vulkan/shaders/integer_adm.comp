@@ -152,7 +152,7 @@ layout(set = 0, binding = 3, std430)           buffer RefB   { int  v[];     } r
 layout(set = 0, binding = 4, std430)           buffer DisB   { int  v[];     } dis_band;
 layout(set = 0, binding = 5, std430)           buffer CsfF   { int  v[];     } csf_f;
 layout(set = 0, binding = 6, std430) readonly  buffer DivL   { int  lut[];   } div_lookup;
-layout(set = 0, binding = 7, std430)           buffer Acc    { int64_t v[];  } accum_out;
+layout(set = 0, binding = 7, std430)           buffer Acc    { uint64_t v[];  } accum_out;
 layout(set = 0, binding = 8, std430) readonly  buffer DisSrc { uint pix[];   } dis_src;
 
 layout(push_constant) uniform Params {
@@ -740,6 +740,7 @@ void run_stage_decouple_csf() {
  * uncovered by the lavapipe CI gate). */
 shared int64_t s_csf[256];  /* per-subgroup scratch */
 shared int64_t s_cm[256];
+shared uint64_t s_cm_u[256];  /* scale-0 unsigned CM partials */
 
 void run_stage_csf_cm() {
     uint wg_id = gl_WorkGroupID.x;
@@ -759,6 +760,7 @@ void run_stage_csf_cm() {
 
     int64_t local_csf_sum = int64_t(0);
     int64_t local_cm_sum  = int64_t(0);
+    uint64_t local_cm_sum_u = uint64_t(0);
 
     for (int col = pc.active_left + int(lid); col < pc.active_right; col += int(WG_SIZE)) {
         /* CSF denominator: |ref|^3 for this band. */
@@ -852,7 +854,7 @@ void run_stage_csf_cm() {
             int x_sq = wrap32((cm * cm + rnd_sq2) >> cm_shift_xsq);
             int64_t rnd_cub2 = cm_shift_xcub > 0u ? (int64_t(1) << (cm_shift_xcub - 1u)) : int64_t(0);
             int64_t x_cub = ((int64_t(x_sq) * cm) + rnd_cub2) >> cm_shift_xcub;
-            local_cm_sum += x_cub;
+            local_cm_sum_u += uint64_t(x_cub);
         } else {
             /* CPU i4_adm_cm_scale (:1186-1189) casts the CSF-weighted
              * product to int32_t — at scale>=1 the int64 product can
@@ -879,13 +881,16 @@ void run_stage_csf_cm() {
      * bug (~1e14-scale sign flips) — do not restore it on rebase. */
     s_csf[lid] = local_csf_sum;
     s_cm[lid]  = local_cm_sum;
+    s_cm_u[lid] = local_cm_sum_u;
     barrier();
     if (lid == 0u) {
         int64_t total_csf = int64_t(0);
         int64_t total_cm  = int64_t(0);
+        uint64_t total_cm_u = uint64_t(0);
         for (uint t = 0u; t < WG_SIZE; t++) {
             total_csf += s_csf[t];
             total_cm  += s_cm[t];
+            total_cm_u += s_cm_u[t];
         }
         /* Apply outer-shift per SYCL: csf_shift_accum and
          * cm_shift_inner are applied here pre-write. */
@@ -893,16 +898,20 @@ void run_stage_csf_cm() {
             (int64_t(1) << (pc.csf_shift_accum - 1u)) : int64_t(0);
         int64_t rnd_cm = pc.cm_shift_inner > 0u ?
             (int64_t(1) << (pc.cm_shift_inner - 1u)) : int64_t(0);
+        uint64_t rnd_cm_u = pc.cm_shift_inner > 0u ?
+            (uint64_t(1) << (pc.cm_shift_inner - 1u)) : uint64_t(0);
         int64_t shifted_csf = (total_csf + rnd_csf) >> pc.csf_shift_accum;
         int64_t shifted_cm  = (total_cm  + rnd_cm)  >> pc.cm_shift_inner;
+        uint64_t shifted_cm_u = (total_cm_u + rnd_cm_u) >> pc.cm_shift_inner;
 
         /* Per-WG accumulator slot layout: 6 int64 per WG.
          *   slot 0..2 = csf_h / csf_v / csf_d
          *   slot 3..5 = cm_h  / cm_v  / cm_d
          * Index by linear WG id. */
         uint slot_base = wg_id * 6u;
-        accum_out.v[slot_base + band_idx]      = shifted_csf;
-        accum_out.v[slot_base + 3u + band_idx] = shifted_cm;
+        accum_out.v[slot_base + band_idx]      = uint64_t(shifted_csf);
+        accum_out.v[slot_base + 3u + band_idx] =
+            (SCALE == 0) ? shifted_cm_u : uint64_t(shifted_cm);
     }
 }
 

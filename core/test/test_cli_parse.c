@@ -346,6 +346,38 @@ static char *test_metal_device_explicit(void)
     return NULL;
 }
 
+static char *test_backend_vulkan(void)
+{
+    char *argv[] = {"vmaf", "-r", "ref.y4m", "-d", "dis.y4m", "--backend", "vulkan"};
+    const int argc = sizeof(argv) / sizeof(argv[0]);
+    CLISettings settings;
+    optind = 1;
+    cli_parse(argc, argv, &settings);
+    mu_assert("cli_parse: --backend vulkan must set no_cuda = true", settings.no_cuda);
+    mu_assert("cli_parse: --backend vulkan must set no_sycl = true", settings.no_sycl);
+    mu_assert("cli_parse: --backend vulkan must set no_hip = true", settings.no_hip);
+    mu_assert("cli_parse: --backend vulkan must set no_metal = true", settings.no_metal);
+    mu_assert("cli_parse: --backend vulkan must NOT set no_vulkan", !settings.no_vulkan);
+    mu_assert("cli_parse: --backend vulkan must default vulkan_device to 0",
+              settings.vulkan_device == 0);
+    mu_assert("cli_free must release every option dictionary", release_parsed(&settings) == 0);
+    return NULL;
+}
+
+static char *test_vulkan_device_explicit(void)
+{
+    char *argv[] = {"vmaf", "-r", "ref.y4m", "-d", "dis.y4m", "--vulkan_device", "1"};
+    const int argc = sizeof(argv) / sizeof(argv[0]);
+    CLISettings settings;
+    optind = 1;
+    cli_parse(argc, argv, &settings);
+    mu_assert("cli_parse: --vulkan_device 1 must set vulkan_device = 1",
+              settings.vulkan_device == 1);
+    mu_assert("cli_parse: --vulkan_device must not engage no_vulkan", !settings.no_vulkan);
+    mu_assert("cli_free must release every option dictionary", release_parsed(&settings) == 0);
+    return NULL;
+}
+
 static char *test_sycl_device_explicit(void)
 {
     char *argv[] = {"vmaf", "-r", "ref.y4m", "-d", "dis.y4m", "--sycl_device", "3"};
@@ -361,16 +393,20 @@ static char *test_sycl_device_explicit(void)
 
 static char *test_no_hip_no_metal_flags(void)
 {
-    char *argv[8] = {"vmaf", "-r", "ref.y4m", "-d", "dis.y4m", "--no_hip", "--no_metal"};
-    int argc = 7;
+    char *argv[9] = {"vmaf", "-r", "ref.y4m", "-d", "dis.y4m", "--no_hip", "--no_metal",
+                     "--no_vulkan"};
+    int argc = 8;
     CLISettings settings;
     optind = 1;
     cli_parse(argc, argv, &settings);
     mu_assert("cli_parse: --no_hip must set no_hip = true", settings.no_hip);
     mu_assert("cli_parse: --no_metal must set no_metal = true", settings.no_metal);
+    mu_assert("cli_parse: --no_vulkan must set no_vulkan = true", settings.no_vulkan);
     mu_assert("cli_parse: --no_hip must leave hip_device at default -1", settings.hip_device == -1);
     mu_assert("cli_parse: --no_metal must leave metal_device at default -1",
               settings.metal_device == -1);
+    mu_assert("cli_parse: --no_vulkan must leave vulkan_device at default -1",
+              settings.vulkan_device == -1);
     mu_assert("cli_free must release every option dictionary", release_parsed(&settings) == 0);
     return NULL;
 }
@@ -498,6 +534,7 @@ static char *run_backend_selection_tests(void)
     mu_run_test(test_backend_sycl);
     mu_run_test(test_backend_hip);
     mu_run_test(test_backend_metal);
+    mu_run_test(test_backend_vulkan);
     mu_run_test(test_list_backends_needs_no_inputs);
     return NULL;
 }
@@ -507,6 +544,7 @@ static char *run_backend_device_tests(void)
     mu_run_test(test_sycl_device_explicit);
     mu_run_test(test_hip_device_explicit);
     mu_run_test(test_metal_device_explicit);
+    mu_run_test(test_vulkan_device_explicit);
     mu_run_test(test_no_hip_no_metal_flags);
     mu_run_test(test_cpumask_short_opt);
     mu_run_test(test_check_sample_range_flag);

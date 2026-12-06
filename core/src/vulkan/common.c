@@ -23,7 +23,13 @@
  * rationale (no SDK / volk / VMA, loader-only, shaderInt64 only).
  */
 
+/* Loader-wide bootstrap only: vkGetInstanceProcAddr and vkCreateInstance.
+ * Every state resolves its own instance/device table into VmafVulkanState.fn;
+ * sharing resolved entry points across instances is not contractually safe. */
 VmafxVulkanFn vmafx_vk;
+
+static pthread_mutex_t g_loader_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_loader_state; /* 0 uninitialised, 1 ready, negative errno */
 
 #define VMAFX_VK_ENTRY_LIST(X)                                                                     \
     X(GetInstanceProcAddr)                                                                         \
@@ -81,8 +87,13 @@ static void *g_loader;
 
 int vmafx_vulkan_load(void)
 {
-    if (g_loader)
-        return 0;
+    int err = 0;
+    pthread_mutex_lock(&g_loader_lock);
+    if (g_loader_state) {
+        err = g_loader_state == 1 ? 0 : g_loader_state;
+        pthread_mutex_unlock(&g_loader_lock);
+        return err;
+    }
 
 #ifdef _WIN32
     g_loader = (void *)LoadLibraryA("vulkan-1.dll");
@@ -91,8 +102,10 @@ int vmafx_vulkan_load(void)
     if (!g_loader)
         g_loader = dlopen("libvulkan.so.2", RTLD_LAZY | RTLD_LOCAL);
 #endif
-    if (!g_loader)
-        return -ENOENT;
+    if (!g_loader) {
+        err = -ENOENT;
+        goto fail;
+    }
 
 #ifdef _WIN32
     vmafx_vk.GetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)(uintptr_t)GetProcAddress(
@@ -101,54 +114,79 @@ int vmafx_vulkan_load(void)
     vmafx_vk.GetInstanceProcAddr =
         (PFN_vkGetInstanceProcAddr)(uintptr_t)dlsym(g_loader, "vkGetInstanceProcAddr");
 #endif
-    if (!vmafx_vk.GetInstanceProcAddr)
-        return -ENOENT;
+    if (!vmafx_vk.GetInstanceProcAddr) {
+        err = -ENOENT;
+        goto fail;
+    }
 
     /* First pass: vkCreateInstance only. Some installed loaders (observed
      * in the wild: a host with a miner-installed loader shim) resolve no
      * other entry point for a NULL instance, although the spec requires
      * instance-level trampolies to resolve there — so the rest of the
-     * table is filled in vmafx_vulkan_resolve() against the real instance
+     * table is resolved by vmafx_vulkan_resolve() against the real instance
      * handle. */
     vmafx_vk.CreateInstance =
         (PFN_vkCreateInstance)(uintptr_t)vmafx_vk.GetInstanceProcAddr(NULL, "vkCreateInstance");
-    if (!vmafx_vk.CreateInstance)
-        return -ENOSYS;
+    if (!vmafx_vk.CreateInstance) {
+        err = -ENOSYS;
+        goto fail;
+    }
+    g_loader_state = 1;
+    pthread_mutex_unlock(&g_loader_lock);
     return 0;
+
+fail:
+#ifdef _WIN32
+    if (g_loader)
+        FreeLibrary((HMODULE)g_loader);
+#else
+    if (g_loader)
+        dlclose(g_loader);
+#endif
+    g_loader = NULL;
+    memset(&vmafx_vk, 0, sizeof(vmafx_vk));
+    g_loader_state = err;
+    pthread_mutex_unlock(&g_loader_lock);
+    return err;
 }
 
 int vmafx_vulkan_resolve(VmafVulkanState *s)
 {
-    /* Second pass: everything else resolves against the instance and
-     * merges into the table — an entry that resolved in the first pass
-     * stays (vkCreateInstance may legitimately be NULL for a valid
-     * instance handle). */
+    if (!s || !s->instance)
+        return -EINVAL;
+
+    /* Start from the loader bootstrap. Resolve every entry against this
+     * state's instance; another state may use a different instance. */
+    s->fn = vmafx_vk;
 #define X(name)                                                                                    \
     if (strcmp(#name, "GetInstanceProcAddr") != 0) {                                               \
         void *p = (void *)(uintptr_t)vmafx_vk.GetInstanceProcAddr(s->instance, "vk" #name);        \
         if (p)                                                                                     \
-            vmafx_vk.name = (PFN_vk##name)(uintptr_t)p;                                            \
+            s->fn.name = (PFN_vk##name)(uintptr_t)p;                                               \
     }
     VMAFX_VK_ENTRY_LIST(X)
 #undef X
 
-    if (!vmafx_vk.CreateInstance || !vmafx_vk.EnumeratePhysicalDevices || !vmafx_vk.CreateDevice ||
-        !vmafx_vk.DestroyInstance)
+    if (!s->fn.CreateInstance || !s->fn.EnumeratePhysicalDevices || !s->fn.CreateDevice ||
+        !s->fn.DestroyInstance)
         return -ENOSYS;
     return 0;
 }
 
 void vmafx_vulkan_unload(void)
 {
-    if (!g_loader)
-        return;
+    pthread_mutex_lock(&g_loader_lock);
+    if (g_loader) {
 #ifdef _WIN32
-    FreeLibrary((HMODULE)g_loader);
+        FreeLibrary((HMODULE)g_loader);
 #else
-    dlclose(g_loader);
+        dlclose(g_loader);
 #endif
+    }
     g_loader = NULL;
+    g_loader_state = 0;
     memset(&vmafx_vk, 0, sizeof(vmafx_vk));
+    pthread_mutex_unlock(&g_loader_lock);
 }
 
 const char *vmafx_vulkan_result_str(VkResult r)
@@ -178,11 +216,11 @@ const char *vmafx_vulkan_result_str(VkResult r)
 static int find_compute_queue(VmafVulkanState *s)
 {
     uint32_t nq = 0;
-    vmafx_vk.GetPhysicalDeviceQueueFamilyProperties(s->physical_device, &nq, NULL);
+    s->fn.GetPhysicalDeviceQueueFamilyProperties(s->physical_device, &nq, NULL);
     VkQueueFamilyProperties *qp = calloc(nq ? nq : 1, sizeof(*qp));
     if (!qp)
         return -ENOMEM;
-    vmafx_vk.GetPhysicalDeviceQueueFamilyProperties(s->physical_device, &nq, qp);
+    s->fn.GetPhysicalDeviceQueueFamilyProperties(s->physical_device, &nq, qp);
     int found = -1;
     for (uint32_t i = 0; i < nq; i++) {
         if (qp[i].queueFlags & VK_QUEUE_COMPUTE_BIT) {
@@ -240,7 +278,7 @@ static int bring_up_instance(VmafVulkanState *s)
     }
     vmaf_log(VMAF_LOG_LEVEL_ERROR, "libvmaf[vulkan]: vkCreateInstance: %s\n",
              vmafx_vulkan_result_str(r));
-    return -ENODEV;
+    return -EIO;
 }
 
 static int resolve_entry_table(VmafVulkanState *s)
@@ -250,7 +288,7 @@ static int resolve_entry_table(VmafVulkanState *s)
         return 0;
 #define X(name)                                                                                    \
     do {                                                                                           \
-        if (!vmafx_vk.name && strcmp(#name, "GetInstanceProcAddr") != 0)                           \
+        if (!s->fn.name && strcmp(#name, "GetInstanceProcAddr") != 0)                              \
             vmaf_log(VMAF_LOG_LEVEL_ERROR, "libvmaf[vulkan]: missing vk%s\n", #name);              \
     } while (0);
     VMAFX_VK_ENTRY_LIST(X)
@@ -263,11 +301,11 @@ static int resolve_entry_table(VmafVulkanState *s)
 static int select_physical_device(VmafVulkanState *s, int device_index)
 {
     uint32_t np = 0;
-    VkResult r = vmafx_vk.EnumeratePhysicalDevices(s->instance, &np, NULL);
+    VkResult r = s->fn.EnumeratePhysicalDevices(s->instance, &np, NULL);
     if (r != VK_SUCCESS) {
         vmaf_log(VMAF_LOG_LEVEL_ERROR, "libvmaf[vulkan]: vkEnumeratePhysicalDevices: %s\n",
                  vmafx_vulkan_result_str(r));
-        return -ENODEV;
+        return -EIO;
     }
     if (!np) {
         vmaf_log(VMAF_LOG_LEVEL_ERROR, "libvmaf[vulkan]: no Vulkan physical devices\n");
@@ -276,12 +314,12 @@ static int select_physical_device(VmafVulkanState *s, int device_index)
     VkPhysicalDevice *devs = calloc(np, sizeof(*devs));
     if (!devs)
         return -ENOMEM;
-    r = vmafx_vk.EnumeratePhysicalDevices(s->instance, &np, devs);
+    r = s->fn.EnumeratePhysicalDevices(s->instance, &np, devs);
     if (r != VK_SUCCESS) {
         vmaf_log(VMAF_LOG_LEVEL_ERROR, "libvmaf[vulkan]: vkEnumeratePhysicalDevices: %s\n",
                  vmafx_vulkan_result_str(r));
         free(devs);
-        return -ENODEV;
+        return -EIO;
     }
 
     /* Selection: explicit index, else discrete > integrated > anything. */
@@ -299,7 +337,7 @@ static int select_physical_device(VmafVulkanState *s, int device_index)
         int best = -1, best_rank = -1;
         for (uint32_t i = 0; i < np; i++) {
             VkPhysicalDeviceProperties p;
-            vmafx_vk.GetPhysicalDeviceProperties(devs[i], &p);
+            s->fn.GetPhysicalDeviceProperties(devs[i], &p);
             int rank = 0;
             if (p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
                 rank = 2;
@@ -324,7 +362,7 @@ static int select_physical_device(VmafVulkanState *s, int device_index)
 static int require_shader_int64(VmafVulkanState *s)
 {
     VkPhysicalDeviceFeatures feats;
-    vmafx_vk.GetPhysicalDeviceFeatures(s->physical_device, &feats);
+    s->fn.GetPhysicalDeviceFeatures(s->physical_device, &feats);
     if (feats.shaderInt64)
         return 0;
     vmaf_log(VMAF_LOG_LEVEL_ERROR, "libvmaf[vulkan]: %s lacks shaderInt64\n", s->props.deviceName);
@@ -337,7 +375,7 @@ static int bring_up_device(VmafVulkanState *s)
     if (err)
         return err;
 
-    vmafx_vk.GetPhysicalDeviceMemoryProperties(s->physical_device, &s->memprops);
+    s->fn.GetPhysicalDeviceMemoryProperties(s->physical_device, &s->memprops);
     err = pick_memory_types(s);
     if (err)
         return err;
@@ -360,23 +398,24 @@ static int bring_up_device(VmafVulkanState *s)
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
     dci.pEnabledFeatures = &enabled;
-    const VkResult r = vmafx_vk.CreateDevice(s->physical_device, &dci, NULL, &s->device);
+    const VkResult r = s->fn.CreateDevice(s->physical_device, &dci, NULL, &s->device);
     if (r != VK_SUCCESS) {
         vmaf_log(VMAF_LOG_LEVEL_ERROR, "libvmaf[vulkan]: vkCreateDevice on %s: %s\n",
                  s->props.deviceName, vmafx_vulkan_result_str(r));
-        return -ENODEV;
+        return -EIO;
     }
-    vmafx_vk.GetDeviceQueue(s->device, s->compute_queue_family, 0, &s->queue);
+    s->fn.GetDeviceQueue(s->device, s->compute_queue_family, 0, &s->queue);
     return 0;
 }
 
 static int release_partial_state(VmafVulkanState *s, int err)
 {
     if (s) {
-        if (s->device && vmafx_vk.DestroyDevice)
-            vmafx_vk.DestroyDevice(s->device, NULL);
-        if (s->instance && vmafx_vk.DestroyInstance)
-            vmafx_vk.DestroyInstance(s->instance, NULL);
+        if (s->device && s->fn.DestroyDevice)
+            s->fn.DestroyDevice(s->device, NULL);
+        if (s->instance && s->fn.DestroyInstance)
+            s->fn.DestroyInstance(s->instance, NULL);
+        pthread_mutex_destroy(&s->queue_lock);
         free(s);
     }
     return err;
@@ -393,6 +432,11 @@ int vmafx_vulkan_state_create(VmafVulkanState **state, int device_index)
     VmafVulkanState *s = calloc(1, sizeof(*s));
     if (!s)
         return -ENOMEM;
+    const int mtx_err = pthread_mutex_init(&s->queue_lock, NULL);
+    if (mtx_err) {
+        free(s);
+        return -mtx_err;
+    }
     s->device_index = device_index;
 
     err = bring_up_instance(s);
@@ -404,7 +448,7 @@ int vmafx_vulkan_state_create(VmafVulkanState **state, int device_index)
     err = select_physical_device(s, device_index);
     if (err)
         return release_partial_state(s, err);
-    vmafx_vk.GetPhysicalDeviceProperties(s->physical_device, &s->props);
+    s->fn.GetPhysicalDeviceProperties(s->physical_device, &s->props);
     s->vendor_id = s->props.vendorID;
     s->device_id = s->props.deviceID;
     s->api_version = s->props.apiVersion;
@@ -424,15 +468,18 @@ int vmafx_vulkan_state_destroy(VmafVulkanState *s)
     if (!s)
         return -EINVAL;
     if (s->device) {
-        const VkResult r = vmafx_vk.DeviceWaitIdle(s->device);
+        pthread_mutex_lock(&s->queue_lock);
+        const VkResult r = s->fn.DeviceWaitIdle(s->device);
+        pthread_mutex_unlock(&s->queue_lock);
         if (r != VK_SUCCESS)
             vmaf_log(VMAF_LOG_LEVEL_ERROR, "libvmaf[vulkan]: vkDeviceWaitIdle: %s\n",
                      vmafx_vulkan_result_str(r));
     }
     if (s->device)
-        vmafx_vk.DestroyDevice(s->device, NULL);
+        s->fn.DestroyDevice(s->device, NULL);
     if (s->instance)
-        vmafx_vk.DestroyInstance(s->instance, NULL);
+        s->fn.DestroyInstance(s->instance, NULL);
+    pthread_mutex_destroy(&s->queue_lock);
     free(s);
     return 0;
 }
@@ -475,15 +522,15 @@ int vmafx_vulkan_create_buffer(VmafVulkanState *s, VkDeviceSize size, int host_v
     bci.size = size;
     bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    VkResult r = vmafx_vk.CreateBuffer(s->device, &bci, NULL, &out->buf);
+    VkResult r = s->fn.CreateBuffer(s->device, &bci, NULL, &out->buf);
     if (r != VK_SUCCESS)
         return -ENOMEM;
 
     VkMemoryRequirements mr;
-    vmafx_vk.GetBufferMemoryRequirements(s->device, out->buf, &mr);
+    s->fn.GetBufferMemoryRequirements(s->device, out->buf, &mr);
     const uint32_t mtype = choose_buffer_memory_type(s, host_visible, mr);
     if (mtype == 0xffffffff) {
-        vmafx_vk.DestroyBuffer(s->device, out->buf, NULL);
+        s->fn.DestroyBuffer(s->device, out->buf, NULL);
         out->buf = NULL;
         return -ENODEV;
     }
@@ -493,20 +540,20 @@ int vmafx_vulkan_create_buffer(VmafVulkanState *s, VkDeviceSize size, int host_v
     mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
     mai.allocationSize = mr.size;
     mai.memoryTypeIndex = mtype;
-    r = vmafx_vk.AllocateMemory(s->device, &mai, NULL, &out->mem);
+    r = s->fn.AllocateMemory(s->device, &mai, NULL, &out->mem);
     if (r != VK_SUCCESS) {
-        vmafx_vk.DestroyBuffer(s->device, out->buf, NULL);
+        s->fn.DestroyBuffer(s->device, out->buf, NULL);
         out->buf = NULL;
         return -ENOMEM;
     }
-    r = vmafx_vk.BindBufferMemory(s->device, out->buf, out->mem, 0);
+    r = s->fn.BindBufferMemory(s->device, out->buf, out->mem, 0);
     if (r == VK_SUCCESS && host_visible)
-        r = vmafx_vk.MapMemory(s->device, out->mem, 0, mr.size, 0, &out->mapped);
+        r = s->fn.MapMemory(s->device, out->mem, 0, mr.size, 0, &out->mapped);
     if (r != VK_SUCCESS) {
         if (out->mapped)
-            vmafx_vk.UnmapMemory(s->device, out->mem);
-        vmafx_vk.FreeMemory(s->device, out->mem, NULL);
-        vmafx_vk.DestroyBuffer(s->device, out->buf, NULL);
+            s->fn.UnmapMemory(s->device, out->mem);
+        s->fn.FreeMemory(s->device, out->mem, NULL);
+        s->fn.DestroyBuffer(s->device, out->buf, NULL);
         out->mem = NULL;
         out->buf = NULL;
         out->mapped = NULL;
@@ -523,11 +570,11 @@ void vmafx_vulkan_destroy_buffer(VmafVulkanState *s, VmafxVulkanBuffer *b)
     if (!s || !b)
         return;
     if (b->mapped)
-        vmafx_vk.UnmapMemory(s->device, b->mem);
+        s->fn.UnmapMemory(s->device, b->mem);
     if (b->mem)
-        vmafx_vk.FreeMemory(s->device, b->mem, NULL);
+        s->fn.FreeMemory(s->device, b->mem, NULL);
     if (b->buf)
-        vmafx_vk.DestroyBuffer(s->device, b->buf, NULL);
+        s->fn.DestroyBuffer(s->device, b->buf, NULL);
     memset(b, 0, sizeof(*b));
 }
 

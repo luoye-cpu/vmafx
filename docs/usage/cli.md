@@ -134,7 +134,7 @@ list from the same source.
 | `--no_sycl` | | bool | `false` | Disable the SYCL (oneAPI) backend. |
 | `--no_hip` | | bool | `false` | Disable the HIP (ROCm) backend. |
 | `--no_metal` | | bool | `false` | Disable the Metal (Apple silicon) backend. |
-| `--no_vulkan` | | bool | `false` | Disable the Vulkan backend. |
+| `--no_vulkan` | | bool | `false` | Disable the Vulkan backend; combining it with --backend vulkan is refused rather than falling back to CPU. |
 | `--feature` | | string | | Additional feature extractor, name[=key=value:...] (for example psnr or cambi=full_ref=true); several may be given (the filter separates them with \|). Mutually exclusive with the CTC presets. |
 | `--aom_ctc` | | `v1.0` \| `v2.0` \| `v3.0` \| `v4.0` \| `v5.0` \| `v6.0` \| `v7.0` | | AOM common test conditions preset: a fixed model and feature set. |
 | `--nflx_ctc` | | `v1.0` | | Netflix common test conditions preset: a fixed model and feature set. |

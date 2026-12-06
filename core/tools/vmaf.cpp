@@ -947,13 +947,24 @@ namespace
 [[nodiscard]] int init_vulkan_backend(VmafContext *vmaf, const CLISettings *c, GpuStates *states)
 {
     const VmafVulkanConfiguration cfg = {.device_index = c->vulkan_device, .flags = 0};
-    if (c->vulkan_device < 0 || c->no_vulkan)
+    if (c->vulkan_device < 0 || c->no_vulkan) {
+        /* ADR-0498: an explicit backend either runs or fails. --no_vulkan
+         * must not silently turn --backend vulkan into a CPU run. */
+        if (c->no_vulkan && explicit_backend_requested(c) && strcmp(c->backend, "vulkan") == 0) {
+            (void)fprintf(stderr, "vmaf: --backend vulkan cannot be combined with --no_vulkan; "
+                                  "refusing to silently fall back to CPU (ADR-0498)\n");
+            write_backend_error_json(c->output_path, c->output_fmt, "vulkan",
+                                     "vulkan disabled by --no_vulkan", -EINVAL);
+            return VMAF_INIT_GPU_EXPLICIT_FAIL;
+        }
         return 0;
+    }
     int err = vmaf_vulkan_state_init(&states->vulkan_state, cfg);
     if (err) {
-        (void)fprintf(stderr, "problem during vmaf_vulkan_state_init (%d), using CPU\n", err);
-        if (!explicit_backend_requested(c) || strcmp(c->backend, "vulkan") != 0)
+        if (!explicit_backend_requested(c) || strcmp(c->backend, "vulkan") != 0) {
+            (void)fprintf(stderr, "problem during vmaf_vulkan_state_init (%d), using CPU\n", err);
             return 0;
+        }
         (void)fprintf(stderr, "vmaf: --backend vulkan requested but init failed; refusing to "
                               "silently fall back to CPU (ADR-0498)\n");
         write_backend_error_json(c->output_path, c->output_fmt, "vulkan",

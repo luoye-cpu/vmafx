@@ -60,6 +60,11 @@ Land a **draft Vulkan backend** with the following scope, behind
 - **One CI shape**: the backend compiles on every host (headers +
   glslang only); device-gated tests skip without a device, like the CUDA
   lane's.
+- **Scoped loader flags**: `VK_NO_PROTOTYPES` is applied only to the
+  dynamic-loader static library (`libvmaf_vulkan_static_lib`), which also
+  contains the integer ADM twin. It is not added to
+  `vmaf_cflags_common`, so existing Vulkan import tests that call
+  `vkCreateInstance` / `vkCreateDevice` directly keep their prototypes.
 
 ### The k8s coverage argument, answered
 

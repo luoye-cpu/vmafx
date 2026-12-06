@@ -2607,7 +2607,8 @@ static VmafFeatureExtractor *fex_honouring_model_options(VmafFeatureExtractor *f
                                                          const VmafModelFeature *feature)
 {
     const unsigned gpu_mask = VMAF_FEATURE_EXTRACTOR_CUDA | VMAF_FEATURE_EXTRACTOR_SYCL |
-                              VMAF_FEATURE_EXTRACTOR_HIP | VMAF_FEATURE_EXTRACTOR_METAL;
+                              VMAF_FEATURE_EXTRACTOR_HIP | VMAF_FEATURE_EXTRACTOR_METAL |
+                              VMAF_FEATURE_EXTRACTOR_VULKAN;
 
     if (!(fex->flags & gpu_mask) || !feature->opts_dict)
         return fex;
@@ -2772,7 +2773,8 @@ int vmaf_engine_feature_backend_twin(VmafContext *vmaf, const char *feature_name
     *twin_name = NULL;
 
     const unsigned gpu_mask = VMAF_FEATURE_EXTRACTOR_CUDA | VMAF_FEATURE_EXTRACTOR_SYCL |
-                              VMAF_FEATURE_EXTRACTOR_HIP | VMAF_FEATURE_EXTRACTOR_METAL;
+                              VMAF_FEATURE_EXTRACTOR_HIP | VMAF_FEATURE_EXTRACTOR_METAL |
+                              VMAF_FEATURE_EXTRACTOR_VULKAN;
     const VmafFeatureExtractor *cpu_fex = vmaf_get_feature_extractor_by_name(feature_name);
     if (!cpu_fex || (cpu_fex->flags & gpu_mask))
         return -EINVAL;

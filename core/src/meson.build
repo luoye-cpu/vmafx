@@ -2668,14 +2668,9 @@ if float_enabled
     ]
 endif
 
-if is_vulkan_enabled
-    # ADR-3402: the Vulkan integer path's first consumer — the fp64-free
-    # integer ADM twin. The embedded SPIR-V header it includes is generated
-    # by vulkan/meson.build's shader custom_targets into the build folder.
-    libvmaf_feature_sources += [
-        feature_src_dir + 'vulkan/integer_adm_vulkan.c',
-    ]
-endif
+# ADR-3402: the Vulkan integer ADM twin is compiled inside
+# `libvmaf_vulkan_static_lib` (core/src/vulkan/meson.build) so
+# VK_NO_PROTOTYPES stays scoped to the dynamic-loader sources.
 
 if is_cuda_enabled
     libvmaf_feature_sources += [
@@ -2901,6 +2896,11 @@ gpu_dispatch_env_cpp23_lib = static_library(
     install : false,
 )
 
+vulkan_static_objects = []
+if is_vulkan_enabled
+    vulkan_static_objects = libvmaf_vulkan_static_lib.extract_all_objects(recursive: true)
+endif
+
 libvmaf_feature_static_lib = static_library(
     'libvmaf_feature',
     # The BRISQUE allmodel embed (ADR-1115) lives here so that every consumer
@@ -2913,6 +2913,7 @@ libvmaf_feature_static_lib = static_library(
     cpp_args : vmaf_cppflags_common,
     dependencies: [stdatomic_dependency, pthread_dependency, cuda_dependency, sycl_dependency, hip_deps, metal_deps, vulkan_target_deps],
     objects: [common_cuda_objects, common_sycl_objects, sycl_feature_objects,
+              vulkan_static_objects,
               libvmaf_psnr_hvs_scalar_static_lib.extract_all_objects(recursive: false),
               libvmaf_ssimulacra2_static_lib.extract_all_objects(recursive: false),
               libvmaf_y_funque_plus_static_lib.extract_all_objects(recursive: false),

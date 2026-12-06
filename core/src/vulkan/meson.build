@@ -32,12 +32,12 @@ if not cc.has_header('vulkan/vulkan.h', dependencies : vulkan_header_dep)
 endif
 vulkan_target_deps += vulkan_header_dep
 
-# Every TU that includes <vulkan/vulkan.h> compiles with VK_NO_PROTOTYPES:
-# the function table (vulkan_loader.h) is resolved through the dynamic loader
-# at run time, never linked.
-vmaf_cflags_common += '-DVK_NO_PROTOTYPES'
-
 vulkan_sources += files('common.c')
+
+# Keep VK_NO_PROTOTYPES scoped to the dynamic-loader sources. Applying it to
+# vmaf_cflags_common would also hide the Vulkan prototypes from the import
+# tests (vmafx_vulkan_producer.c calls vkCreateInstance/vkCreateDevice
+# directly) and break Linux + CUDA + tests + Vulkan-loader-dev builds.
 
 # ADR-3402: compile the GLSL compute shaders to SPIR-V at build time and embed
 # them as C sources (spv_embed.py) — the same shape the HIP backend uses for
@@ -90,3 +90,17 @@ foreach shader : ['../feature/vulkan/shaders/integer_adm.comp']
     )
     vulkan_sources += embed
 endforeach
+
+# Compile the loader and its first consumer with VK_NO_PROTOTYPES only.
+# The resulting objects are folded into the feature library in
+# core/src/meson.build, so the rest of libvmaf keeps the Vulkan prototypes.
+libvmaf_vulkan_static_lib = static_library(
+    'libvmaf_vulkan',
+    vulkan_sources + files('../feature/vulkan/integer_adm_vulkan.c'),
+    include_directories : [libvmaf_inc, vmaf_base_include, vulkan_gen_include],
+    c_args : vmaf_cflags_common + ['-DVK_NO_PROTOTYPES'],
+    dependencies : [pthread_dependency, vulkan_target_deps],
+    pic : true,
+    install : false,
+)
+vulkan_sources = []

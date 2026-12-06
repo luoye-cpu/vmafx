@@ -20,14 +20,12 @@
  * shaderFloat64 = 0); the PoC validated the same module bit-exact on an
  * RTX 5080, an RTX 4060 Laptop and a Raptor Lake iGPU (issue #3319).
  *
- * Skip behaviour: if vmaf_vulkan_state_init() fails (no Vulkan loader /
- * no device / no shaderInt64) the test emits "[skip: no Vulkan device]"
- * and passes. Besides the synthetic fixtures the gate also runs both twins
- * across the 48 natural-content frames of the shared testdata pairs
- * (576x324 and 640x480), the geometries the SYCL and no-reference oracles
- * already use.
+ * Skip behaviour: only a missing Vulkan loader / device / shaderInt64
+ * capability (-ENOENT or -ENODEV) skips the Vulkan leg. Setup failures such
+ * as -ENOMEM, -EIO or -ENOSYS are real test failures.
  */
 
+#include <errno.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -37,6 +35,7 @@
 
 #include "test.h"
 #include "test_fopen.h"
+#include "adm_cm_row_overflow_frame.h"
 
 #include "feature/feature_extractor.h"
 #include "libvmaf/libvmaf.h"
@@ -64,6 +63,7 @@ typedef struct Fixture {
     unsigned h;
     unsigned bpc;
     bool sparse; /* a flat frame with isolated one-level dots instead of texture */
+    bool row_overflow; /* adm_cm_row_overflow_frame.h instead of synthetic texture */
 } Fixture;
 
 /* Deterministic position hash for the sparse fixture. */
@@ -101,6 +101,8 @@ static unsigned sparse_luma(unsigned row, unsigned col, bool distorted)
 
 static unsigned fixture_luma(const Fixture *fx, unsigned row, unsigned col, bool distorted)
 {
+    if (fx->row_overflow)
+        return adm_row_overflow_sample(row, col, 255u);
     return fx->sparse ? sparse_luma(row, col, distorted) : textured_luma(row, col, distorted);
 }
 
@@ -159,11 +161,16 @@ static char *adm_run_init(AdmRun *run, int *skipped)
 {
     if (run->use_vulkan) {
         VmafVulkanConfiguration vk_cfg = {.device_index = -1, .flags = 0};
-        if (vmaf_vulkan_state_init(&run->vk_state, vk_cfg) != 0 || run->vk_state == NULL) {
+        const int vk_err = vmaf_vulkan_state_init(&run->vk_state, vk_cfg);
+        if (vk_err == -ENOENT || vk_err == -ENODEV) {
             (void)fprintf(stderr, "[skip: no Vulkan device] ");
             mu_skipped = 1;
             *skipped = 1;
             return NULL;
+        }
+        if (vk_err || !run->vk_state) {
+            (void)fprintf(stderr, "[fail: vmaf_vulkan_state_init returned %d] ", vk_err);
+            return "vmaf_vulkan_state_init failed";
         }
     }
     VmafConfiguration cfg = {.log_level = VMAF_LOG_LEVEL_NONE};
@@ -332,8 +339,18 @@ static char *check_exact(const char *what, const Fixture *fx,
  * configuration only (see #3319 Known follow-ups). */
 static char *test_adm_vulkan_textured_debug_exact(void)
 {
-    const Fixture fx = {FIXTURE_W, FIXTURE_H, 8u, false};
+    const Fixture fx = {FIXTURE_W, FIXTURE_H, 8u, false, false};
     return check_exact("adm vulkan textured debug", &fx, debug_opts, DEBUG_KEYS, NUM_DEBUG_KEYS);
+}
+
+/* The CPU row-total fixture produces a scale-0 CM row total above INT64_MAX;
+ * the Vulkan shader must keep that accumulation unsigned like
+ * adm_cm_round_row_total_s0() does. */
+static char *test_adm_vulkan_row_overflow_debug_exact(void)
+{
+    const Fixture fx = {64u, 64u, 8u, false, true};
+    return check_exact("adm vulkan row overflow debug", &fx, debug_opts, DEBUG_KEYS,
+                       NUM_DEBUG_KEYS);
 }
 
 /* The file fixtures: the natural-content yuv420p8 pairs the SYCL and
@@ -491,7 +508,7 @@ static char *test_adm_vulkan_fixture640_debug_exact(void)
 
 static char *test_adm_vulkan_sparse_debug_exact(void)
 {
-    const Fixture fx = {FIXTURE_W, FIXTURE_H, 8u, true};
+    const Fixture fx = {FIXTURE_W, FIXTURE_H, 8u, true, false};
     return check_exact("adm vulkan sparse debug", &fx, debug_opts, DEBUG_KEYS, NUM_DEBUG_KEYS);
 }
 
@@ -507,7 +524,7 @@ static char *test_adm_vulkan_10bit_refused(void)
         return msg;
     mu_assert("10-bit adm_vulkan registration must succeed",
               !vmaf_use_feature(run.vmaf, "adm_vulkan", debug_opts()));
-    const Fixture fx = {FIXTURE_W, FIXTURE_H, 10u, false};
+    const Fixture fx = {FIXTURE_W, FIXTURE_H, 10u, false, false};
     VmafPicture ref;
     VmafPicture dist;
     mu_assert("fill 10-bit reference failed", !fill_picture(&ref, &fx, false));
@@ -532,7 +549,7 @@ static char *test_adm_vulkan_model_options_refused(void)
         return msg;
     mu_assert("model-option adm_vulkan registration must succeed",
               !vmaf_use_feature(run.vmaf, "adm_vulkan", model_opts()));
-    const Fixture fx = {FIXTURE_W, FIXTURE_H, 8u, false};
+    const Fixture fx = {FIXTURE_W, FIXTURE_H, 8u, false, false};
     VmafPicture ref;
     VmafPicture dist;
     mu_assert("fill model-option reference failed", !fill_picture(&ref, &fx, false));
@@ -547,6 +564,7 @@ static char *test_adm_vulkan_model_options_refused(void)
 char *run_tests(void)
 {
     mu_run_test(test_adm_vulkan_textured_debug_exact);
+    mu_run_test(test_adm_vulkan_row_overflow_debug_exact);
     mu_run_test(test_adm_vulkan_sparse_debug_exact);
     mu_run_test(test_adm_vulkan_fixture576_debug_exact);
     mu_run_test(test_adm_vulkan_fixture640_debug_exact);

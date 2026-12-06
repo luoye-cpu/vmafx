@@ -1594,6 +1594,8 @@ void process_single_cli_opt(const int o, const char *const optarg, const char *c
     case ARG_HIP_DEVICE:
     case ARG_NO_METAL:
     case ARG_METAL_DEVICE:
+    case ARG_NO_VULKAN:
+    case ARG_VULKAN_DEVICE:
     case ARG_BACKEND:
         handle_backend_device_flag(o, optarg, app, settings);
         break;

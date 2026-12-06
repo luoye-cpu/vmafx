@@ -4,6 +4,7 @@
 #ifndef LIBVMAF_SRC_VULKAN_COMMON_H_
 #define LIBVMAF_SRC_VULKAN_COMMON_H_
 
+#include <pthread.h>
 #include <stdint.h>
 
 #include <vulkan/vulkan.h>
@@ -38,6 +39,12 @@ struct VmafVulkanState {
     VkDevice device;
     uint32_t compute_queue_family;
     VkQueue queue;
+
+    /* Resolved against this state's instance, not shared with other states. */
+    VmafxVulkanFn fn;
+    /* Host access to `queue` is externally synchronized by the Vulkan spec;
+     * every extractor importing this state shares the same queue. */
+    pthread_mutex_t queue_lock;
 
     int device_index; /* index into the enumeration at bring-up */
     uint32_t vendor_id;
