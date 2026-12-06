@@ -680,6 +680,21 @@ class FailureDetailTests(unittest.TestCase):
         self.assertEqual([part[1] for part in parts], ["body message", "teardown message"])
         self.assertEqual([part[2] for part in parts], ["body traceback", "teardown traceback"])
 
+    def test_payloads_beyond_the_listed_failures_are_not_kept(self) -> None:
+        cases = "".join(
+            f"<testcase classname='pkg' name='test_{index}'>"
+            f"<failure message='m{index}'>t{index}</failure></testcase>"
+            for index in range(runner.LISTED_FAILURES + 1)
+        )
+        xml = f"<testsuites><testsuite>{cases}</testsuite></testsuites>"
+        with tempfile.TemporaryDirectory(prefix="junit-limit-") as tmp:
+            path = Path(tmp) / "results.xml"
+            path.write_text(xml, encoding="utf-8")
+            summary = runner.parse_junit(path)
+        self.assertEqual(len(summary.failures), runner.LISTED_FAILURES + 1)
+        self.assertEqual(len(summary.failure_details), runner.LISTED_FAILURES)
+        self.assertNotIn(f"pkg::test_{runner.LISTED_FAILURES}", summary.failure_details)
+
 
 class SkipPolicyTests(unittest.TestCase):
     def suite(self, fail_on_skip: str | None) -> registry_lib.Suite:
