@@ -648,21 +648,37 @@ class MissingResultsTests(unittest.TestCase):
 class FailureDetailTests(unittest.TestCase):
     def test_message_and_traceback_tail_are_bounded(self) -> None:
         detail = runner.JunitFailure(
-            "x" * 500,
-            "\n".join(f"line {number}" for number in range(40)),
+            (("failure", "x" * 500, "\n".join(f"line {number}" for number in range(40))),)
         )
-        text = "\n".join(runner._format_failure_detail(detail))
-        self.assertIn("message: " + "x" * runner.MAX_FAILURE_MESSAGE_CHARS + "...", text)
-        self.assertNotIn("x" * (runner.MAX_FAILURE_MESSAGE_CHARS + 1), text)
-        self.assertIn("line 39", text)
-        self.assertNotIn("    line 19", text)
-        self.assertIn("traceback (last 20 lines):", text)
+        lines = runner._format_failure_detail(detail)
+        message = next(line for line in lines if "failure message:" in line)
+        self.assertEqual("x" * runner.MAX_FAILURE_MESSAGE_CHARS + "...", message.split(": ", 1)[1])
+        self.assertEqual(
+            [f"    line {number}" for number in range(20, 40)],
+            [line for line in lines if line.startswith("    line ")],
+        )
+        self.assertTrue(any("failure traceback (last 20 lines):" in line for line in lines))
 
     def test_a_long_traceback_line_is_char_bounded(self) -> None:
-        detail = runner.JunitFailure("", "z" * 10000)
-        text = "\n".join(runner._format_failure_detail(detail))
-        self.assertLessEqual(len(text), runner.MAX_FAILURE_TRACEBACK_CHARS + 100)
-        self.assertIn("..." + "z" * 100, text)
+        detail = runner.JunitFailure((("error", "", "z" * 10000),))
+        lines = runner._format_failure_detail(detail)
+        payload = "".join(line[4:] for line in lines if line.startswith("    ")).lstrip(".")
+        self.assertEqual("z" * runner.MAX_FAILURE_TRACEBACK_CHARS, payload)
+
+    def test_failure_and_error_payloads_are_both_kept(self) -> None:
+        xml = (
+            "<testsuites><testsuite><testcase classname='pkg' name='test_both'>"
+            "<failure message='body message'>body traceback</failure>"
+            "<error message='teardown message'>teardown traceback</error>"
+            "</testcase></testsuite></testsuites>"
+        )
+        with tempfile.TemporaryDirectory(prefix="junit-both-") as tmp:
+            path = Path(tmp) / "results.xml"
+            path.write_text(xml, encoding="utf-8")
+            parts = runner.parse_junit(path).failure_details["pkg::test_both"].parts
+        self.assertEqual([part[0] for part in parts], ["failure", "error"])
+        self.assertEqual([part[1] for part in parts], ["body message", "teardown message"])
+        self.assertEqual([part[2] for part in parts], ["body traceback", "teardown traceback"])
 
 
 class SkipPolicyTests(unittest.TestCase):
@@ -831,8 +847,9 @@ class RunTests(unittest.TestCase):
         result = self.run_script("--files", "pkg/tests/test_bad.py")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("distinct-3755-assertion", result.stderr)
-        self.assertIn("message:", result.stderr)
-        self.assertIn("traceback (last 20 lines):", result.stderr)
+        self.assertIn("failure message:", result.stderr)
+        self.assertIn("failure traceback (last 20 lines):", result.stderr)
+        self.assertIn("assert False, 'distinct-3755-assertion'", result.stderr)
 
     def test_setup_error_message_reaches_the_log(self) -> None:
         body = (
@@ -849,6 +866,7 @@ class RunTests(unittest.TestCase):
         result = self.run_script("--files", "pkg/tests/test_error.py")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("distinct-3755-setup", result.stderr)
+        self.assertIn("error message:", result.stderr)
         self.assertIn("RuntimeError", result.stderr)
 
     def test_missing_dependency_skip_fails_the_run(self) -> None:

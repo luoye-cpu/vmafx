@@ -1,4 +1,5 @@
-- **Tooling:** the pre-push affected-tests runner now reports each failed
+- **Tooling:** the pre-push affected-tests
+  [runner](../../scripts/ci/run_affected_suites.py) now reports each failed
   test's assertion or setup-error message and a bounded tail of its traceback,
   instead of only the test name, so a failure that does not reproduce still
-  leaves evidence in the log (issue 3755).
+  leaves evidence in the log (issue 3755; [tests](../../scripts/ci/tests/test_run_affected_suites.py)).

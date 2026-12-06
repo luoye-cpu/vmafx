@@ -429,10 +429,9 @@ def find_vmaf_bin(root: Path, explicit: str | None) -> str | None:
 
 @dataclass(frozen=True)
 class JunitFailure:
-    """The message and traceback pytest recorded for one failed test."""
+    """Failure and error payloads pytest recorded for one failed test."""
 
-    message: str
-    traceback: str
+    parts: tuple[tuple[str, str, str], ...]
 
 
 @dataclass
@@ -460,11 +459,13 @@ def parse_junit(path: Path) -> JunitSummary:
         if failure is not None or error is not None:
             summary.failed += 1
             summary.failures.append(name)
-            node = failure if failure is not None else error
-            if node is not None:
-                summary.failure_details[name] = JunitFailure(
-                    node.get("message") or "", node.text or ""
-                )
+            parts = tuple(
+                (kind, node.get("message") or "", node.text or "")
+                for kind, node in (("failure", failure), ("error", error))
+                if node is not None
+            )
+            if len(summary.failures) <= LISTED_FAILURES:
+                summary.failure_details[name] = JunitFailure(parts)
         elif skip is not None and skip.get("type") != "pytest.xfail":
             summary.skipped += 1
             summary.skips.append((name, (skip.get("message") or "") + " " + (skip.text or "")))
@@ -588,19 +589,23 @@ def _suite_cap(suite_name: str, cap: float, timeout: float | None) -> tuple[floa
 
 
 def _format_failure_detail(detail: JunitFailure) -> list[str]:
-    """A bounded assertion message and traceback tail for one failed test."""
-    message = " ".join(detail.message.split())
-    if len(message) > MAX_FAILURE_MESSAGE_CHARS:
-        message = message[:MAX_FAILURE_MESSAGE_CHARS] + "..."
-    lines = [f"  message: {message}"] if message else []
-    traceback = detail.traceback.rstrip()
-    if traceback:
-        tail = traceback.splitlines()[-MAX_FAILURE_TRACEBACK_LINES:]
-        text = "\n".join(tail)
-        if len(text) > MAX_FAILURE_TRACEBACK_CHARS:
-            text = "..." + text[-MAX_FAILURE_TRACEBACK_CHARS:]
-        lines.append(f"  traceback (last {MAX_FAILURE_TRACEBACK_LINES} lines):")
-        lines.extend(f"    {line}" for line in text.splitlines())
+    """A bounded message and traceback tail for every payload of one failed test."""
+    lines: list[str] = []
+    cap = max(1, MAX_FAILURE_TRACEBACK_CHARS // max(1, len(detail.parts)))
+    for kind, raw_message, raw_traceback in detail.parts:
+        message = " ".join(raw_message.split())
+        if len(message) > MAX_FAILURE_MESSAGE_CHARS:
+            message = message[:MAX_FAILURE_MESSAGE_CHARS] + "..."
+        if message:
+            lines.append(f"  {kind} message: {message}")
+        traceback = raw_traceback.rstrip()
+        if traceback:
+            tail = traceback.splitlines()[-MAX_FAILURE_TRACEBACK_LINES:]
+            text = "\n".join(tail)
+            if len(text) > cap:
+                text = "..." + text[-cap:]
+            lines.append(f"  {kind} traceback (last {MAX_FAILURE_TRACEBACK_LINES} lines):")
+            lines.extend(f"    {line}" for line in text.splitlines())
     return lines
 
 
