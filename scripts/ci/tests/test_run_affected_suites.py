@@ -645,6 +645,26 @@ class MissingResultsTests(unittest.TestCase):
                 )
 
 
+class FailureDetailTests(unittest.TestCase):
+    def test_message_and_traceback_tail_are_bounded(self) -> None:
+        detail = runner.JunitFailure(
+            "x" * 500,
+            "\n".join(f"line {number}" for number in range(40)),
+        )
+        text = "\n".join(runner._format_failure_detail(detail))
+        self.assertIn("message: " + "x" * runner.MAX_FAILURE_MESSAGE_CHARS + "...", text)
+        self.assertNotIn("x" * (runner.MAX_FAILURE_MESSAGE_CHARS + 1), text)
+        self.assertIn("line 39", text)
+        self.assertNotIn("    line 19", text)
+        self.assertIn("traceback (last 20 lines):", text)
+
+    def test_a_long_traceback_line_is_char_bounded(self) -> None:
+        detail = runner.JunitFailure("", "z" * 10000)
+        text = "\n".join(runner._format_failure_detail(detail))
+        self.assertLessEqual(len(text), runner.MAX_FAILURE_TRACEBACK_CHARS + 100)
+        self.assertIn("..." + "z" * 100, text)
+
+
 class SkipPolicyTests(unittest.TestCase):
     def suite(self, fail_on_skip: str | None) -> registry_lib.Suite:
         return registry_lib.Suite("s", ("t/",), ("c",), fail_on_skip=fail_on_skip)
@@ -687,6 +707,7 @@ class ParseArgsTests(unittest.TestCase):
             runner.parse_args,
             runner._suite_cap,
             runner._failure_details,
+            runner._format_failure_detail,
             runner._missing_results_details,
             runner._positive_finite,
         )
@@ -803,6 +824,32 @@ class RunTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("pkg: FAILED: 0 passed, 1 failed", result.stdout)
         self.assertIn("test_bad", result.stderr)
+
+    def test_failure_message_and_traceback_reach_the_log(self) -> None:
+        body = "def test_bad():\n    assert False, 'distinct-3755-assertion'\n"
+        self.build({"pkg/tests/test_bad.py": body})
+        result = self.run_script("--files", "pkg/tests/test_bad.py")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("distinct-3755-assertion", result.stderr)
+        self.assertIn("message:", result.stderr)
+        self.assertIn("traceback (last 20 lines):", result.stderr)
+
+    def test_setup_error_message_reaches_the_log(self) -> None:
+        body = (
+            "import pytest\n"
+            "\n"
+            "@pytest.fixture\n"
+            "def broken():\n"
+            "    raise RuntimeError('distinct-3755-setup')\n"
+            "\n"
+            "def test_error(broken):\n"
+            "    pass\n"
+        )
+        self.build({"pkg/tests/test_error.py": body})
+        result = self.run_script("--files", "pkg/tests/test_error.py")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("distinct-3755-setup", result.stderr)
+        self.assertIn("RuntimeError", result.stderr)
 
     def test_missing_dependency_skip_fails_the_run(self) -> None:
         body = "import pytest\n\ndef test_dep():\n    pytest.importorskip('no_such_pkg_vmafx')\n"
