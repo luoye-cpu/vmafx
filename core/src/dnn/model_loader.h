@@ -30,6 +30,9 @@ extern "C" {
 /** Maximum byte length of PATH searched for cosign. */
 #define VMAF_DNN_COSIGN_PATH_MAX ((size_t)64u * 1024u)
 
+/** Maximum byte size of the tiny-model registry and Sigstore bundle files (1 MiB). */
+#define VMAF_DNN_SIGNATURE_JSON_MAX ((size_t)1024u * 1024u)
+
 /** Compile-time cap for the companion JSON sidecar file (1 MiB = 2^20 bytes).
  *  The sidecar carries only metadata (kind, opset, feature_order, etc.);
  *  a 1 MiB limit is already very generous.  All three guard points in

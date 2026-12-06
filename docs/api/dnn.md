@@ -507,11 +507,15 @@ The function:
 | --- | --- |
 | `0` | Verification passed. |
 | `-ENOENT` | Registry, model entry, bundle field or bundle file missing. |
+| `-EBADMSG` | Malformed registry JSON: the registry does not parse, `models` is not an array, or an entry field is repeated or has the wrong type. |
 | `-EACCES` | Cosign is unavailable on `PATH`, or temporary-directory permissions prevent access or creation. The resolved `TMPDIR` (default `/tmp`) and each ancestor must belong to root or the effective user. Group- or other-writable directories require the sticky bit. |
 | `-EPROTO` | Preflight rejected the bundle format, certificate owner ID or workflow identity before cosign ran, or cosign failed to verify the signature. |
+| `-EFBIG` | Registry or bundle file exceeds the 1 MiB size limit. |
+| `-EIO` | Short read of the registry or bundle file, or short write of the temporary bundle copy. |
+| `-ENOMEM` | Allocation failed while reading the registry or bundle or preparing the temporary copy. |
 | `-ENAMETOOLONG` | The derived bundle name, registry-directory join or temporary copy path exceeds the path buffer, or `PATH` exceeds the 64 KiB cosign search limit. |
 | `-ENOSYS` | Windows build: the supply-chain path needs POSIX process spawning. |
-| `-EINVAL` | `onnx_path` is `NULL` (checked on every platform), the bundle name differs, the bundle is a symlink or other non-regular file, or `TMPDIR` is relative, missing or not a directory. |
+| `-EINVAL` | `onnx_path` is `NULL` (checked on every platform), the bundle name differs, the bundle is a symlink, the registry or bundle is not a regular file, or `TMPDIR` is relative, missing or not a directory. |
 
 There is no error-text out parameter; the CLI prints the negated errno. Any
 cosign diagnostics go to the process's own stderr.

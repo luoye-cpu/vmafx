@@ -313,6 +313,8 @@ static int extract_string_array(const char *doc, const char *key, char **out, si
     size_t cnt = 0u;
     while (p < end) {
         p = skip_spaces(p, end);
+        if (p == end)
+            break;
         if (*p == ']') {
             *out_n = cnt;
             return 0;
@@ -323,6 +325,8 @@ static int extract_string_array(const char *doc, const char *key, char **out, si
             return rc;
         }
         p = skip_spaces(p, end);
+        if (p == end)
+            break;
         if (*p == ',') {
             ++p;
             continue;
@@ -369,6 +373,8 @@ static int extract_float_array(const char *doc, const char *key, float *out, siz
     size_t cnt = 0u;
     while (p < end) {
         p = skip_spaces(p, end);
+        if (p == end)
+            return -EINVAL;
         if (*p == ']') {
             *out_n = cnt;
             return 0;
@@ -381,6 +387,8 @@ static int extract_float_array(const char *doc, const char *key, float *out, siz
             return -ERANGE;
         out[cnt++] = v;
         p = skip_spaces(p, end);
+        if (p == end)
+            return -EINVAL;
         if (*p == ',') {
             ++p;
             continue;
@@ -1270,7 +1278,7 @@ static int regular_json_size(int fd, size_t *size)
         return -errno;
     if (!S_ISREG(st.st_mode))
         return -EINVAL;
-    if (st.st_size < 0 || st.st_size > 1048576L)
+    if (st.st_size < 0 || st.st_size > (off_t)VMAF_DNN_SIGNATURE_JSON_MAX)
         return -EFBIG;
     const int flags = fcntl(fd, F_GETFL);
     if (flags < 0 || fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) < 0)
@@ -1308,7 +1316,7 @@ static int slurp_json_file(int dir_fd, const char *name, int flags, char **out, 
         err = -errno;
     }
     if (close(fd) != 0)
-        vmaf_log(VMAF_LOG_LEVEL_WARNING, "cannot close %s after read error\n", name);
+        vmaf_log(VMAF_LOG_LEVEL_WARNING, "cannot close %s after rejecting it\n", name);
     return err;
 }
 #endif /* !_WIN32 */

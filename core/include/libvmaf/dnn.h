@@ -447,20 +447,22 @@ VMAF_EXPORT const char *vmaf_dnn_session_attached_ep(VmafDnnSession *sess);
  *                       `model/tiny/registry.json` for a bare file name.
  *
  * @return 0 on successful verification, -ENOENT on missing registry /
- *         missing bundle / no matching entry, -EACCES when `cosign` is
- *         unavailable on PATH or the temporary directory fails ownership,
- *         permission or sticky-bit checks, -EPROTO when the
+ *         missing bundle / no matching entry, -EBADMSG on malformed registry
+ *         JSON (the registry does not parse, `models` is not an array, or an
+ *         entry field is repeated or has the wrong type), -EACCES when
+ *         `cosign` is unavailable on PATH or the temporary directory fails
+ *         ownership, permission or sticky-bit checks, -EPROTO when the
  *         bundle is not a valid v0.3 bundle or its certificate names another
- *         identity or owner or cosign exits non-zero, -EFBIG / -EIO /
- *         -ENOMEM when the bundle cannot be read, -ENAMETOOLONG when a
+ *         identity or owner or cosign exits non-zero, -EFBIG when the
+ *         registry or bundle exceeds 1 MiB, -EIO / -ENOMEM when the registry
+ *         or bundle cannot be read or allocated, -ENAMETOOLONG when a
  *         derived path including its terminator exceeds `PATH_MAX` or PATH
  *         exceeds the cosign search limit, another negative errno
  *         when its private copy cannot be written, -ENOSYS on
  *         Windows (the supply-chain workflow runs on Linux/macOS only),
  *         -EINVAL on a NULL @p onnx_path, a mismatched bundle name, a bundle
- *         that is a symlink or other non-regular file, or a `TMPDIR` that is
- *         relative, missing or
- *         not a directory.
+ *         that is a symlink, a registry or bundle that is not a regular file,
+ *         or a `TMPDIR` that is relative, missing or not a directory.
  *
  * @note Thread safety: Safe to call from any thread; uses no shared mutable state.
  */
