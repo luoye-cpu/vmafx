@@ -36,6 +36,7 @@
 #include <string.h>
 
 #include "test.h"
+#include "test_fopen.h"
 
 #include "feature/feature_extractor.h"
 #include "libvmaf/libvmaf.h"
@@ -351,8 +352,8 @@ static char *test_adm_vulkan_textured_debug_exact(void)
 typedef struct FileFixture {
     unsigned w;
     unsigned h;
-    char ref[512];
-    char dis[512];
+    const char *ref;
+    const char *dis;
 } FileFixture;
 
 /* Read one plane of an 8-bit yuv420p frame straight into a picture,
@@ -380,20 +381,31 @@ static char *read_file_frame(FILE *f, const FileFixture *fx, VmafPicture *pic)
  * key of every frame into `out` ([frame][key], indexed scores). One context
  * and one feature open for the whole run, exactly how the CLI consumes the
  * same files. */
+typedef struct AdmFileResults {
+    double values[FILE_FRAMES][MAX_KEYS];
+} AdmFileResults;
+
 static char *run_adm_file(bool use_vulkan, const FileFixture *fx, VmafFeatureDictionary *opts,
-                          const char *const *keys, size_t count, double out[FILE_FRAMES][MAX_KEYS])
+                          const char *const *keys, size_t count, AdmFileResults *out)
 {
     for (unsigned i = 0; i < FILE_FRAMES; i++)
         for (size_t k = 0; k < count; k++)
-            out[i][k] = NAN;
+            out->values[i][k] = NAN;
     AdmRun run = {.use_vulkan = use_vulkan};
     int skipped = 0;
     char *msg = adm_run_open(&run, opts, &skipped);
     if (msg || skipped)
         return msg;
-    FILE *fref = fopen(fx->ref, "rb");
-    FILE *fdis = fopen(fx->dis, "rb");
-    mu_assert("fixture yuv missing", fref && fdis);
+    FILE *fref = vmaf_test_fopen(fx->ref, "rb");
+    FILE *fdis = fref ? vmaf_test_fopen(fx->dis, "rb") : NULL;
+    if (!fref || !fdis) {
+        if (fref)
+            fclose(fref);
+        if (fdis)
+            fclose(fdis);
+        adm_run_close(&run);
+        return "fixture yuv missing";
+    }
     for (unsigned i = 0; i < FILE_FRAMES && !msg; i++) {
         VmafPicture ref;
         VmafPicture dist;
@@ -423,7 +435,7 @@ static char *run_adm_file(bool use_vulkan, const FileFixture *fx, VmafFeatureDic
     }
     for (unsigned i = 0; i < FILE_FRAMES && !msg; i++) {
         for (size_t k = 0; k < count; k++) {
-            if (vmaf_feature_score_at_index(run.vmaf, keys[k], &out[i][k], i)) {
+            if (vmaf_feature_score_at_index(run.vmaf, keys[k], &out->values[i][k], i)) {
                 (void)fprintf(stderr, "\nmissing feature-name key: %s frame %u (%s twin)\n",
                               keys[k], i, use_vulkan ? "Vulkan" : "CPU");
                 msg = "ADM feature-name key not emitted";
@@ -437,24 +449,25 @@ static char *run_adm_file(bool use_vulkan, const FileFixture *fx, VmafFeatureDic
 
 static char *check_file_exact(const char *what, const FileFixture *fx)
 {
-    double cpu[FILE_FRAMES][MAX_KEYS];
-    double vk[FILE_FRAMES][MAX_KEYS];
-    char *msg = run_adm_file(false, fx, debug_opts(), DEBUG_KEYS, NUM_DEBUG_KEYS, cpu);
+    AdmFileResults cpu;
+    AdmFileResults vk;
+    char *msg = run_adm_file(false, fx, debug_opts(), DEBUG_KEYS, NUM_DEBUG_KEYS, &cpu);
     if (!msg)
-        msg = run_adm_file(true, fx, debug_opts(), DEBUG_KEYS, NUM_DEBUG_KEYS, vk);
+        msg = run_adm_file(true, fx, debug_opts(), DEBUG_KEYS, NUM_DEBUG_KEYS, &vk);
     if (msg)
         return msg;
-    if (isnan(vk[0][0]))
+    if (isnan(vk.values[0][0]))
         return NULL; /* skipped: no Vulkan device */
     for (unsigned i = 0; i < FILE_FRAMES; i++) {
         unsigned mismatches = 0u;
         for (size_t k = 0; k < NUM_DEBUG_KEYS; k++) {
-            mu_assert("CPU adm output is non-finite", isfinite(cpu[i][k]));
-            if (cpu[i][k] == vk[i][k])
+            mu_assert("CPU adm output is non-finite", isfinite(cpu.values[i][k]));
+            if (cpu.values[i][k] == vk.values[i][k])
                 continue;
             mismatches++;
             (void)fprintf(stderr, "\n%s frame %u %s: cpu=%.17g vulkan=%.17g delta=%.3e\n", what, i,
-                          DEBUG_KEYS[k], cpu[i][k], vk[i][k], fabs(cpu[i][k] - vk[i][k]));
+                          DEBUG_KEYS[k], cpu.values[i][k], vk.values[i][k],
+                          fabs(cpu.values[i][k] - vk.values[i][k]));
         }
         mu_assert("adm_vulkan differs from the CPU extractor on the file fixture",
                   mismatches == 0u);

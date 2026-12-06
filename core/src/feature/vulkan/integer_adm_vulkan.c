@@ -15,6 +15,7 @@
 #include "feature_extractor.h"
 #include "feature_name.h"
 #include "integer_adm.h"
+#include "integer_adm_kernels.h"
 #include "nonfinite_score.h"
 #include "vulkan/common.h"
 
@@ -51,40 +52,9 @@ extern const size_t integer_adm_spv_size;
 /* CPU contract constants (core/src/feature/integer_adm.h).            */
 /* ------------------------------------------------------------------ */
 
-#ifndef ADM_BORDER_FACTOR
-#define ADM_BORDER_FACTOR 0.1
-#endif // !ADM_BORDER_FACTOR
-#define ONE_BY_15 8738 /* integer_adm.h:210 */
 #define ADM_NUM_SCALES 4
 #define ADM_NUM_BANDS 3
 #define ADM_DIV_LOOKUP_SIZE 65537
-
-static const float dwt_basis_amp[6][4] = {
-    {0.62171f, 0.67234f, 0.72709f, 0.67234f},     {0.34537f, 0.41317f, 0.49428f, 0.41317f},
-    {0.18004f, 0.22727f, 0.28688f, 0.22727f},     {0.091401f, 0.11792f, 0.15214f, 0.11792f},
-    {0.045943f, 0.059758f, 0.077727f, 0.059758f}, {0.023013f, 0.030018f, 0.039156f, 0.030018f},
-};
-static const struct DwtModelParams {
-    float a, k, f0;
-    float g[4];
-} dwt_model_Y = {0.495f, 0.466f, 0.401f, {1.501f, 1.0f, 0.534f, 1.0f}};
-
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
-
-/* CPU dwt_quant_step (integer_adm_kernels.h:67-86): the log10/pow chain
- * runs in double; only the named locals are float. */
-static float dwt_quant_step_cpu(int lambda, int theta, double nvd, int rdh)
-{
-    float r = (float)(nvd * (double)rdh * M_PI / 180.0);
-    float temp = (float)log10(pow(2.0, (double)(lambda + 1)) * (double)dwt_model_Y.f0 *
-                              (double)dwt_model_Y.g[theta] / (double)r);
-    float kt = dwt_model_Y.k * temp * temp; /* float chain (k*temp)*temp */
-    double q =
-        2.0 * (double)dwt_model_Y.a * pow(10.0, (double)kt) / (double)dwt_basis_amp[lambda][theta];
-    return (float)q;
-}
 
 /* ------------------------------------------------------------------ */
 /* Push constants — must mirror `Params` in integer_adm.comp.          */
@@ -120,7 +90,7 @@ typedef struct {
     uint32_t cm_shift_xsq_d;
     uint32_t cm_shift_xcub_h;
     uint32_t cm_shift_xcub_d;
-} AdmPushConsts; /* 28 x 4 = 112 bytes */
+} AdmPushConsts; /* 29 x 4 = 116 bytes */
 
 typedef struct {
     int32_t gain_hi;
@@ -184,9 +154,9 @@ static void conclude_csf_den_host(const uint64_t accum[3], int hh, int hw, int s
     int right = hw - left;
     int bottom = hh - top;
 
-    float factor1 = 1.0f / dwt_quant_step_cpu(scale, 1, nvd, rdh);
-    float factor2 = 1.0f / dwt_quant_step_cpu(scale, 2, nvd, rdh);
-    const float rfactor[3] = {factor1, factor1, factor2};
+    AdmCsfFactors csf_factors = adm_csf_factors(scale, nvd, rdh, DEFAULT_ADM_CSF_MODE,
+                                                DEFAULT_ADM_CSF_SCALE, DEFAULT_ADM_CSF_DIAG_SCALE);
+    const float rfactor[3] = {csf_factors.factor1, csf_factors.factor1, csf_factors.factor2};
 
     float powf_add = powf((float)((double)((bottom - top) * (right - left)) * nw), 1.0f / 3.0f);
 
@@ -556,8 +526,10 @@ static void set_integer_rfactors(AdmVulkanState *s)
     const int hardcode =
         (fabs(nvd * rdh - DEFAULT_ADM_NORM_VIEW_DIST * DEFAULT_ADM_REF_DISPLAY_HEIGHT) < 1.0e-8);
     for (int sc = 0; sc < ADM_NUM_SCALES; sc++) {
-        float f1 = csf_scale / dwt_quant_step_cpu(sc, 1, nvd, rdh);
-        float f2 = diag_scale / dwt_quant_step_cpu(sc, 2, nvd, rdh);
+        const AdmCsfFactors factors =
+            adm_csf_factors(sc, nvd, rdh, DEFAULT_ADM_CSF_MODE, csf_scale, diag_scale);
+        const float f1 = factors.factor1;
+        const float f2 = factors.factor2;
         if (sc == 0 && hardcode) {
             /* CPU tabulates {36453,36453,49417} for default geometry +
              * WATSON97 (adm_csf_fixed_point.h:221-223). */
@@ -736,6 +708,7 @@ static int create_command_resources(AdmVulkanState *s)
     VkCommandPoolCreateInfo cpoi;
     memset(&cpoi, 0, sizeof(cpoi));
     cpoi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    cpoi.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     cpoi.queueFamilyIndex = s->vk->compute_queue_family;
     if (vmafx_vk.CreateCommandPool(s->vk->device, &cpoi, NULL, &s->cmd_pool) != VK_SUCCESS)
         return -ENOMEM;
@@ -749,6 +722,7 @@ static int create_command_resources(AdmVulkanState *s)
         return -ENOMEM;
     VkFenceCreateInfo fci;
     memset(&fci, 0, sizeof(fci));
+    fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     if (vmafx_vk.CreateFence(s->vk->device, &fci, NULL, &s->fence) != VK_SUCCESS)
         return -ENOMEM;
     return 0;
@@ -806,7 +780,11 @@ static int init(VmafFeatureExtractor *fex, enum VmafPixelFormat pix_fmt, unsigne
         return -ENOSYS;
     }
 
-    int err = check_default_configuration(s);
+    int err = adm_frame_size_check("integer_adm_vulkan", w, h);
+    if (err)
+        return err;
+
+    err = check_default_configuration(s);
     if (err)
         return err;
 
@@ -855,8 +833,12 @@ static int close_fex(VmafFeatureExtractor *fex)
     AdmVulkanState *s = fex->priv;
     if (!s)
         return 0;
-    if (s->vk && s->vk->device)
-        vmafx_vk.DeviceWaitIdle(s->vk->device);
+    if (s->vk && s->vk->device) {
+        const VkResult r = vmafx_vk.DeviceWaitIdle(s->vk->device);
+        if (r != VK_SUCCESS)
+            vmaf_log(VMAF_LOG_LEVEL_ERROR, "integer_adm_vulkan: vkDeviceWaitIdle: %s\n",
+                     vmafx_vulkan_result_str(r));
+    }
     release_extractor_resources(s, 0);
     return 0;
 }
@@ -960,10 +942,20 @@ static int record_frame(AdmVulkanState *s)
     VkCommandBufferBeginInfo bbi;
     memset(&bbi, 0, sizeof(bbi));
     bbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    vmafx_vk.BeginCommandBuffer(s->cmd, &bbi);
+    VkResult r = vmafx_vk.BeginCommandBuffer(s->cmd, &bbi);
+    if (r != VK_SUCCESS) {
+        vmaf_log(VMAF_LOG_LEVEL_ERROR, "integer_adm_vulkan: vkBeginCommandBuffer: %s\n",
+                 vmafx_vulkan_result_str(r));
+        return -EIO;
+    }
     for (int sc = 0; sc < ADM_NUM_SCALES; sc++)
         dispatch_scale(s, sc);
-    vmafx_vk.EndCommandBuffer(s->cmd);
+    r = vmafx_vk.EndCommandBuffer(s->cmd);
+    if (r != VK_SUCCESS) {
+        vmaf_log(VMAF_LOG_LEVEL_ERROR, "integer_adm_vulkan: vkEndCommandBuffer: %s\n",
+                 vmafx_vulkan_result_str(r));
+        return -EIO;
+    }
     return 0;
 }
 
@@ -1000,13 +992,18 @@ static int submit_frame(AdmVulkanState *s)
     if (err)
         return err;
 
-    vmafx_vk.ResetFences(s->vk->device, 1, &s->fence);
+    VkResult r = vmafx_vk.ResetFences(s->vk->device, 1, &s->fence);
+    if (r != VK_SUCCESS) {
+        vmaf_log(VMAF_LOG_LEVEL_ERROR, "integer_adm_vulkan: vkResetFences: %s\n",
+                 vmafx_vulkan_result_str(r));
+        return -EIO;
+    }
     VkSubmitInfo si;
     memset(&si, 0, sizeof(si));
     si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     si.commandBufferCount = 1;
     si.pCommandBuffers = &s->cmd;
-    VkResult r = vmafx_vk.QueueSubmit(s->vk->queue, 1, &si, s->fence);
+    r = vmafx_vk.QueueSubmit(s->vk->queue, 1, &si, s->fence);
     if (r != VK_SUCCESS) {
         vmaf_log(VMAF_LOG_LEVEL_ERROR, "integer_adm_vulkan: vkQueueSubmit: %s\n",
                  vmafx_vulkan_result_str(r));

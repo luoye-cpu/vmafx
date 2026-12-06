@@ -245,32 +245,30 @@ static int bring_up_instance(VmafVulkanState *s)
 
 static int resolve_entry_table(VmafVulkanState *s)
 {
-    char missing[512] = "";
-    size_t used = 0;
     const int err = vmafx_vulkan_resolve(s);
     if (!err)
         return 0;
 #define X(name)                                                                                    \
     do {                                                                                           \
-        if (!vmafx_vk.name && strcmp(#name, "GetInstanceProcAddr") != 0) {                         \
-            const int n = snprintf(missing + used, sizeof(missing) - used, " vk%s", #name);        \
-            if (n > 0 && (size_t)n < sizeof(missing) - used)                                       \
-                used += (size_t)n;                                                                 \
-        }                                                                                          \
+        if (!vmafx_vk.name && strcmp(#name, "GetInstanceProcAddr") != 0)                           \
+            vmaf_log(VMAF_LOG_LEVEL_ERROR, "libvmaf[vulkan]: missing vk%s\n", #name);              \
     } while (0);
     VMAFX_VK_ENTRY_LIST(X)
 #undef X
     vmaf_log(VMAF_LOG_LEVEL_ERROR,
-             "libvmaf[vulkan]: instance resolves an incomplete entry table; "
-             "missing:%s\n",
-             missing);
+             "libvmaf[vulkan]: instance resolves an incomplete entry table\n");
     return err;
 }
 
 static int select_physical_device(VmafVulkanState *s, int device_index)
 {
     uint32_t np = 0;
-    vmafx_vk.EnumeratePhysicalDevices(s->instance, &np, NULL);
+    VkResult r = vmafx_vk.EnumeratePhysicalDevices(s->instance, &np, NULL);
+    if (r != VK_SUCCESS) {
+        vmaf_log(VMAF_LOG_LEVEL_ERROR, "libvmaf[vulkan]: vkEnumeratePhysicalDevices: %s\n",
+                 vmafx_vulkan_result_str(r));
+        return -ENODEV;
+    }
     if (!np) {
         vmaf_log(VMAF_LOG_LEVEL_ERROR, "libvmaf[vulkan]: no Vulkan physical devices\n");
         return -ENODEV;
@@ -278,11 +276,25 @@ static int select_physical_device(VmafVulkanState *s, int device_index)
     VkPhysicalDevice *devs = calloc(np, sizeof(*devs));
     if (!devs)
         return -ENOMEM;
-    vmafx_vk.EnumeratePhysicalDevices(s->instance, &np, devs);
+    r = vmafx_vk.EnumeratePhysicalDevices(s->instance, &np, devs);
+    if (r != VK_SUCCESS) {
+        vmaf_log(VMAF_LOG_LEVEL_ERROR, "libvmaf[vulkan]: vkEnumeratePhysicalDevices: %s\n",
+                 vmafx_vulkan_result_str(r));
+        free(devs);
+        return -ENODEV;
+    }
 
     /* Selection: explicit index, else discrete > integrated > anything. */
-    if (device_index >= 0 && (uint32_t)device_index < np) {
+    if (device_index >= 0) {
+        if ((uint32_t)device_index >= np) {
+            vmaf_log(VMAF_LOG_LEVEL_ERROR,
+                     "libvmaf[vulkan]: --vulkan_device %d out of range (%u device(s))\n",
+                     device_index, np);
+            free(devs);
+            return -ENODEV;
+        }
         s->physical_device = devs[device_index];
+        s->device_index = device_index;
     } else {
         int best = -1, best_rank = -1;
         for (uint32_t i = 0; i < np; i++) {
@@ -315,7 +327,7 @@ static int require_shader_int64(VmafVulkanState *s)
     vmafx_vk.GetPhysicalDeviceFeatures(s->physical_device, &feats);
     if (feats.shaderInt64)
         return 0;
-    vmaf_log(VMAF_LOG_LEVEL_ERROR, "libvmaf[vulkan]: %s lacks shaderInt64\n", s->device_name);
+    vmaf_log(VMAF_LOG_LEVEL_ERROR, "libvmaf[vulkan]: %s lacks shaderInt64\n", s->props.deviceName);
     return -ENODEV;
 }
 
@@ -351,7 +363,7 @@ static int bring_up_device(VmafVulkanState *s)
     const VkResult r = vmafx_vk.CreateDevice(s->physical_device, &dci, NULL, &s->device);
     if (r != VK_SUCCESS) {
         vmaf_log(VMAF_LOG_LEVEL_ERROR, "libvmaf[vulkan]: vkCreateDevice on %s: %s\n",
-                 s->device_name, vmafx_vulkan_result_str(r));
+                 s->props.deviceName, vmafx_vulkan_result_str(r));
         return -ENODEV;
     }
     vmafx_vk.GetDeviceQueue(s->device, s->compute_queue_family, 0, &s->queue);
@@ -393,7 +405,6 @@ int vmafx_vulkan_state_create(VmafVulkanState **state, int device_index)
     if (err)
         return release_partial_state(s, err);
     vmafx_vk.GetPhysicalDeviceProperties(s->physical_device, &s->props);
-    snprintf(s->device_name, sizeof(s->device_name), "%s", s->props.deviceName);
     s->vendor_id = s->props.vendorID;
     s->device_id = s->props.deviceID;
     s->api_version = s->props.apiVersion;
@@ -412,8 +423,12 @@ int vmafx_vulkan_state_destroy(VmafVulkanState *s)
 {
     if (!s)
         return -EINVAL;
-    if (s->device)
-        vmafx_vk.DeviceWaitIdle(s->device);
+    if (s->device) {
+        const VkResult r = vmafx_vk.DeviceWaitIdle(s->device);
+        if (r != VK_SUCCESS)
+            vmaf_log(VMAF_LOG_LEVEL_ERROR, "libvmaf[vulkan]: vkDeviceWaitIdle: %s\n",
+                     vmafx_vulkan_result_str(r));
+    }
     if (s->device)
         vmafx_vk.DestroyDevice(s->device, NULL);
     if (s->instance)

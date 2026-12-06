@@ -40,7 +40,6 @@ struct VmafVulkanState {
     VkQueue queue;
 
     int device_index; /* index into the enumeration at bring-up */
-    char device_name[256];
     uint32_t vendor_id;
     uint32_t device_id;
     uint32_t api_version; /* packed VK_API_VERSION_… of the device */

@@ -88,8 +88,8 @@ option('enable_dnn',
     value: 'auto',
     description: 'Build DNN runtime (ONNX Runtime) for tiny-model inference')
 
-# enable_vulkan option removed per ADR-0726 — Vulkan backend dropped.
-# core/src/vulkan/ + core/src/feature/vulkan/ + libvmaf_vulkan.h are gone;
+# enable_vulkan is defined below: ADR-3402 brought back an integer-only
+# Vulkan path after ADR-0726 removed the old backend. The old
 # subprojects/packagefiles/volk/ + vk-mem-alloc/ remain for follow-up cleanup.
 
 option('enable_mcp',

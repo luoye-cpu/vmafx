@@ -1240,6 +1240,7 @@ void apply_backend_settings(const char *const app, CLISettings *const settings)
             settings->no_sycl = true;
             settings->no_hip = true;
             settings->no_metal = true;
+            settings->no_vulkan = true;
             if (!settings->use_gpumask) {
                 settings->gpumask = 0;
                 settings->use_gpumask = true;
@@ -1248,18 +1249,21 @@ void apply_backend_settings(const char *const app, CLISettings *const settings)
             settings->no_cuda = true;
             settings->no_hip = true;
             settings->no_metal = true;
+            settings->no_vulkan = true;
             if (settings->sycl_device < 0)
                 settings->sycl_device = 0;
         } else if (be == "hip") {
             settings->no_cuda = true;
             settings->no_sycl = true;
             settings->no_metal = true;
+            settings->no_vulkan = true;
             if (settings->hip_device < 0)
                 settings->hip_device = 0;
         } else if (be == "metal") {
             settings->no_cuda = true;
             settings->no_sycl = true;
             settings->no_hip = true;
+            settings->no_vulkan = true;
             if (settings->metal_device < 0)
                 settings->metal_device = 0;
         } else if (be == "vulkan") {

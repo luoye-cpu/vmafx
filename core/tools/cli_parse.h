@@ -69,8 +69,8 @@ typedef struct {
     char *output_path;
     /* --backend exclusive selector: "auto" (default, all enabled
      * backends compete by registry order), "cpu", "cuda", "sycl",
-     * "hip", "metal". Setting one disables the others via the
-     * existing --no_X flags before they're consumed. */
+     * "hip", "metal", "vulkan". Setting one disables the others via
+     * the existing --no_X flags before they're consumed. */
     const char *backend;
     const char *precision_fmt; // resolved printf format, e.g. "%.6f"
     /* Phase 3k — tiny-AI surface (all unset by default). */
