@@ -977,8 +977,14 @@ static void upload_planes(AdmVulkanState *s, VmafPicture *ref_pic, VmafPicture *
     memset(refm, 0, (size_t)row_bytes * s->h);
     memset(dism, 0, (size_t)row_bytes * s->h);
     for (unsigned y = 0; y < s->h; y++) {
-        memcpy(refm + (size_t)y * row_bytes, refy + (size_t)y * ref_pic->stride[0], s->w);
-        memcpy(dism + (size_t)y * row_bytes, disy + (size_t)y * dist_pic->stride[0], s->w);
+        const uint8_t *ref_row = refy + (size_t)y * ref_pic->stride[0];
+        const uint8_t *dis_row = disy + (size_t)y * dist_pic->stride[0];
+        uint8_t *ref_dst = refm + (size_t)y * row_bytes;
+        uint8_t *dis_dst = dism + (size_t)y * row_bytes;
+        for (unsigned x = 0; x < s->w; x++) {
+            ref_dst[x] = ref_row[x];
+            dis_dst[x] = dis_row[x];
+        }
     }
 }
 
