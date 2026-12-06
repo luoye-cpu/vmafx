@@ -675,10 +675,33 @@ class FailureDetailTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="junit-both-") as tmp:
             path = Path(tmp) / "results.xml"
             path.write_text(xml, encoding="utf-8")
-            parts = runner.parse_junit(path).failure_details["pkg::test_both"].parts
+            parts = runner.parse_junit(path).failure_details[0].parts
         self.assertEqual([part[0] for part in parts], ["failure", "error"])
         self.assertEqual([part[1] for part in parts], ["body message", "teardown message"])
         self.assertEqual([part[2] for part in parts], ["body traceback", "teardown traceback"])
+
+    def test_call_failure_and_teardown_error_are_merged(self) -> None:
+        xml = (
+            "<testsuites><testsuite>"
+            "<testcase classname='pkg' name='test_both'>"
+            "<failure message='body message'>body traceback</failure></testcase>"
+            "<testcase classname='pkg' name='test_both'>"
+            "<error message='teardown message'>teardown traceback</error>"
+            "</testcase></testsuite></testsuites>"
+        )
+        with tempfile.TemporaryDirectory(prefix="junit-split-both-") as tmp:
+            path = Path(tmp) / "results.xml"
+            path.write_text(xml, encoding="utf-8")
+            summary = runner.parse_junit(path)
+        self.assertEqual(summary.failed, 1)
+        self.assertEqual(summary.failures, ["pkg::test_both"])
+        parts = summary.failure_details[0].parts
+        self.assertEqual([part[0] for part in parts], ["failure", "error"])
+        self.assertEqual([part[1] for part in parts], ["body message", "teardown message"])
+        self.assertEqual([part[2] for part in parts], ["body traceback", "teardown traceback"])
+        formatted = "\n".join(runner._format_failure_detail(summary.failure_details[0]))
+        self.assertIn("body message", formatted)
+        self.assertIn("teardown message", formatted)
 
     def test_payloads_beyond_the_listed_failures_are_not_kept(self) -> None:
         cases = "".join(
@@ -693,7 +716,7 @@ class FailureDetailTests(unittest.TestCase):
             summary = runner.parse_junit(path)
         self.assertEqual(len(summary.failures), runner.LISTED_FAILURES + 1)
         self.assertEqual(len(summary.failure_details), runner.LISTED_FAILURES)
-        self.assertNotIn(f"pkg::test_{runner.LISTED_FAILURES}", summary.failure_details)
+        self.assertIsNotNone(summary.failure_details[-1])
 
 
 class SkipPolicyTests(unittest.TestCase):

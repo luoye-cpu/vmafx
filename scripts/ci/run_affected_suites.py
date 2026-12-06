@@ -440,7 +440,7 @@ class JunitSummary:
     failed: int = 0
     skipped: int = 0
     failures: list[str] = field(default_factory=list)
-    failure_details: dict[str, JunitFailure] = field(default_factory=dict)
+    failure_details: list[JunitFailure] = field(default_factory=list)
     skips: list[tuple[str, str]] = field(default_factory=list)
 
 
@@ -457,15 +457,23 @@ def parse_junit(path: Path) -> JunitSummary:
         failure = case.find("failure")
         error = case.find("error")
         if failure is not None or error is not None:
-            summary.failed += 1
-            summary.failures.append(name)
             parts = tuple(
                 (kind, node.get("message") or "", node.text or "")
                 for kind, node in (("failure", failure), ("error", error))
                 if node is not None
             )
-            if len(summary.failures) <= LISTED_FAILURES:
-                summary.failure_details[name] = JunitFailure(parts)
+            if summary.failures and summary.failures[-1] == name:
+                # pytest writes a second testcase for a teardown error after
+                # the call failure; keep both payloads under one failed test.
+                index = len(summary.failures) - 1
+                if index < len(summary.failure_details):
+                    previous = summary.failure_details[index]
+                    summary.failure_details[index] = JunitFailure(previous.parts + parts)
+            else:
+                summary.failed += 1
+                summary.failures.append(name)
+                if len(summary.failures) <= LISTED_FAILURES:
+                    summary.failure_details.append(JunitFailure(parts))
         elif skip is not None and skip.get("type") != "pytest.xfail":
             summary.skipped += 1
             summary.skips.append((name, (skip.get("message") or "") + " " + (skip.text or "")))
@@ -616,9 +624,9 @@ def _failure_details(
     timeout: float | None,
 ) -> list[str]:
     details: list[str] = []
-    for name in summary.failures[:LISTED_FAILURES]:
+    for index, name in enumerate(summary.failures[:LISTED_FAILURES]):
         details.append(f"FAILED {name}")
-        detail = summary.failure_details.get(name)
+        detail = summary.failure_details[index] if index < len(summary.failure_details) else None
         if detail is not None:
             details.extend(_format_failure_detail(detail))
     details += violations[:LISTED_FAILURES]
