@@ -54,6 +54,23 @@ constexpr char kPathSep = '\\';
 }
 
 static_assert(starts_unc_prefix("\\\\server\\share", 0));
+
+/* A drive-relative designator can name a root, where mkdir reports EACCES. */
+[[nodiscard]] constexpr bool is_drive_designator(std::string_view prefix) noexcept
+{
+    return prefix.size() == 2 && prefix[1] == ':' &&
+           ((prefix[0] >= 'A' && prefix[0] <= 'Z') || (prefix[0] >= 'a' && prefix[0] <= 'z'));
+}
+
+static_assert(is_drive_designator("C:"));
+static_assert(is_drive_designator("z:"));
+static_assert(!is_drive_designator("C:\\"));
+static_assert(!is_drive_designator("C"));
+static_assert(!is_drive_designator("1:"));
+static_assert(!is_drive_designator(":"));
+static_assert(!is_drive_designator("CC"));
+static_assert(!is_drive_designator("C:x"));
+static_assert(!is_drive_designator(""));
 #else
 constexpr char kPathSep = '/';
 
@@ -136,6 +153,14 @@ extern "C" int mkdirp(const char *path, mode_t mode)
          * desired state; skip mkdir so Windows cannot report EACCES for a
          * directory another process is scanning. */
         const std::string prefix = pathname.substr(0, pos);
+#ifdef _WIN32
+        /* A bare drive designator names that drive's current directory, which
+         * can be the root when the process runs on another drive. mkdir on the
+         * root reports EACCES, while the walk only tolerates EEXIST.
+         * Skip creation of the drive itself (issue 3724). */
+        if (is_drive_designator(prefix))
+            continue;
+#endif
         if (path_is_directory(prefix))
             continue;
         const int rc = vmaf_mkdir_utf8(prefix.c_str(), mode);
