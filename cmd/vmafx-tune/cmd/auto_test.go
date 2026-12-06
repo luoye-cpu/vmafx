@@ -7,12 +7,19 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/VMAFx/vmafx/pkg/tune/auto"
+	"github.com/VMAFx/vmafx/pkg/tune/executor"
 )
 
 func TestParseAllowCodecs(t *testing.T) {
@@ -311,6 +318,22 @@ func TestAutoRawYUVRequiresGeometry(t *testing.T) {
 			true,
 		},
 		{
+			"execute with a NaN framerate",
+			func(f *autoFlags) {
+				f.execute = true
+				f.width, f.height, f.framerate = 320, 240, math.NaN()
+			},
+			true,
+		},
+		{
+			"execute with an infinite framerate",
+			func(f *autoFlags) {
+				f.execute = true
+				f.width, f.height, f.framerate = 320, 240, math.Inf(1)
+			},
+			true,
+		},
+		{
 			"execute with an empty pix-fmt",
 			func(f *autoFlags) {
 				f.execute = true
@@ -343,26 +366,41 @@ func TestAutoRawYUVRequiresGeometry(t *testing.T) {
 }
 
 // TestAutoExecutorParamsCarryRawGeometry pins the encode knobs the executor
-// needs for a headerless source.
+// needs for a headerless source, through the same executePlan wiring the
+// command uses.
 func TestAutoExecutorParamsCarryRawGeometry(t *testing.T) {
 	t.Parallel()
 
-	params := autoExecutorParams(&autoFlags{
+	var captured executor.Params
+	var capturedSrc string
+	flags := &autoFlags{
 		src:       "clip.yuv",
 		runsDir:   "runs",
 		width:     320,
 		height:    240,
 		pixFmt:    "yuv420p",
 		framerate: 24,
-	})
-	if params.SourceIsContainer {
+	}
+	d := deps{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	runPlan := func(_ context.Context, _ auto.Plan, src string, params executor.Params) ([]executor.ExecuteResult, error) {
+		capturedSrc = src
+		captured = params
+		return nil, nil
+	}
+	if err := executePlan(context.Background(), d, flags, auto.Plan{}, runPlan); err != nil {
+		t.Fatalf("executePlan: %v", err)
+	}
+	if capturedSrc != flags.src {
+		t.Errorf("RunPlan source = %q, want %q", capturedSrc, flags.src)
+	}
+	if captured.SourceIsContainer {
 		t.Error("raw YUV source should disable container input")
 	}
-	if params.Width != 320 || params.Height != 240 {
-		t.Errorf("geometry = %dx%d, want 320x240", params.Width, params.Height)
+	if captured.Width != 320 || captured.Height != 240 {
+		t.Errorf("geometry = %dx%d, want 320x240", captured.Width, captured.Height)
 	}
-	if params.PixFmt != "yuv420p" || params.Framerate != 24 {
-		t.Errorf("pixel format/framerate = %q/%v, want yuv420p/24", params.PixFmt, params.Framerate)
+	if captured.PixFmt != "yuv420p" || captured.Framerate != 24 {
+		t.Errorf("pixel format/framerate = %q/%v, want yuv420p/24", captured.PixFmt, captured.Framerate)
 	}
 
 	container := autoExecutorParams(&autoFlags{src: "clip.mkv", runsDir: "runs"})

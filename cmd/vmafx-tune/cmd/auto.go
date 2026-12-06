@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -207,7 +208,7 @@ func runAuto(ctx context.Context, d deps, flags *autoFlags) error {
 	if !flags.execute {
 		return nil
 	}
-	return executePlan(ctx, d, flags, plan)
+	return executePlan(ctx, d, flags, plan, executor.RunPlan)
 }
 
 // validateAutoFlags checks the flag combination before anything runs and
@@ -223,7 +224,7 @@ func validateAutoFlags(flags *autoFlags) ([]string, error) {
 			return nil, asUsageError(errors.New(
 				"--width and --height are required for raw YUV sources (.yuv/.raw)"))
 		}
-		if flags.framerate <= 0 {
+		if flags.framerate <= 0 || math.IsNaN(flags.framerate) || math.IsInf(flags.framerate, 0) {
 			return nil, asUsageError(errors.New("--framerate must be positive for raw YUV sources"))
 		}
 		if strings.TrimSpace(flags.pixFmt) == "" {
@@ -277,13 +278,14 @@ func autoExecutorParams(flags *autoFlags) executor.Params {
 //
 // Exit semantics mirror the Python: a run where every executed cell failed to
 // score is an error; a run with no cells to execute is a success.
-func executePlan(ctx context.Context, d deps, flags *autoFlags, plan auto.Plan) error {
+func executePlan(ctx context.Context, d deps, flags *autoFlags, plan auto.Plan,
+	runPlan func(context.Context, auto.Plan, string, executor.Params) ([]executor.ExecuteResult, error)) error {
 	params := autoExecutorParams(flags)
 	params.Log = d.Log
 
 	d.Log.InfoContext(ctx, "auto execute mode", "runs_dir", flags.runsDir)
 
-	results, err := executor.RunPlan(ctx, plan, flags.src, params)
+	results, err := runPlan(ctx, plan, flags.src, params)
 	if err != nil {
 		return fmt.Errorf("execute plan: %w", err)
 	}
