@@ -190,6 +190,15 @@ static char *test_nflx_ctc_v1_0(void)
  * picks the CUDA extractors because gpumask is 0. Earlier revisions
  * set gpumask = 1 here, which silently routed every "CUDA" run
  * through the CPU path. */
+static char *expect_cuda_disables_other_backends(const CLISettings *settings)
+{
+    mu_assert("cli_parse: --backend cuda must set no_sycl = true", settings->no_sycl);
+    mu_assert("cli_parse: --backend cuda must set no_hip = true", settings->no_hip);
+    mu_assert("cli_parse: --backend cuda must set no_metal = true", settings->no_metal);
+    mu_assert("cli_parse: --backend cuda must set no_vulkan = true", settings->no_vulkan);
+    return NULL;
+}
+
 static char *test_backend_cuda_engages_cuda(void)
 {
     char *argv[8] = {"vmaf", "-r", "ref.y4m", "-d", "dis.y4m", "--backend", "cuda"};
@@ -201,10 +210,7 @@ static char *test_backend_cuda_engages_cuda(void)
               settings.use_gpumask);
     mu_assert("cli_parse: --backend cuda must set gpumask = 0 (any nonzero DISABLES CUDA)",
               settings.gpumask == 0);
-    mu_assert("cli_parse: --backend cuda must set no_sycl = true", settings.no_sycl);
-    mu_assert("cli_parse: --backend cuda must set no_hip = true", settings.no_hip);
-    mu_assert("cli_parse: --backend cuda must set no_metal = true", settings.no_metal);
-    mu_assert("cli_parse: --backend cuda must set no_vulkan = true", settings.no_vulkan);
+    mu_assert_msg(expect_cuda_disables_other_backends(&settings));
     mu_assert("cli_parse: --backend cuda must NOT set no_cuda", !settings.no_cuda);
     mu_assert("cli_free must release every option dictionary", release_parsed(&settings) == 0);
     return NULL;

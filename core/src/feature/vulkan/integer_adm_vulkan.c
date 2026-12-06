@@ -764,6 +764,24 @@ static int release_extractor_resources(AdmVulkanState *s, int err)
     return err;
 }
 
+static int create_gpu_resources(AdmVulkanState *s)
+{
+    int err = create_work_buffers(s);
+    if (err)
+        return err;
+    fill_div_lookup(s);
+    err = create_descriptors(s);
+    if (err)
+        return err;
+    err = create_pipeline_layout(s);
+    if (err)
+        return err;
+    err = create_pipelines(s);
+    if (err)
+        return err;
+    return create_command_resources(s);
+}
+
 static int init(VmafFeatureExtractor *fex, enum VmafPixelFormat pix_fmt, unsigned bpc, unsigned w,
                 unsigned h)
 {
@@ -804,20 +822,7 @@ static int init(VmafFeatureExtractor *fex, enum VmafPixelFormat pix_fmt, unsigne
     set_integer_rfactors(s);
     s->gq = gain_to_q31(DEFAULT_ADM_ENHN_GAIN_LIMIT);
 
-    err = create_work_buffers(s);
-    if (err)
-        return release_extractor_resources(s, err);
-    fill_div_lookup(s);
-    err = create_descriptors(s);
-    if (err)
-        return release_extractor_resources(s, err);
-    err = create_pipeline_layout(s);
-    if (err)
-        return release_extractor_resources(s, err);
-    err = create_pipelines(s);
-    if (err)
-        return release_extractor_resources(s, err);
-    err = create_command_resources(s);
+    err = create_gpu_resources(s);
     if (err)
         return release_extractor_resources(s, err);
 
