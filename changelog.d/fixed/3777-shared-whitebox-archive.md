@@ -1,0 +1,1 @@
+- **build:** `-Ddefault_library=shared` now links white-box tests and fuzz harnesses against uninstalled `vmafx_test`/`vmaf_test` static archives, so `fuzz_json_model` and the DNN session/ORT tests keep their engine-internal symbols instead of failing at link time; a nightly `shared-link` CI leg configures the shared-only build and links the affected targets (#3777).

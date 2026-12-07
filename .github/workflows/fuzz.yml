@@ -205,3 +205,74 @@ jobs:
           echo "Fuzzer exited with code ${{ steps.run.outputs.fuzz_exit }}." >&2
           echo "Crash / OOM / timeout artefacts were uploaded; download them from this run's Artifacts panel." >&2
           exit 1
+
+  # Issue #3777: the fuzz matrix runs with the project default (both), so a
+  # shared-only build could hide white-box link failures until a contributor
+  # tries it. Configure and link the affected harnesses with
+  # -Ddefault_library=shared; this job only links, it does not run a fuzzer.
+  shared-link:
+    name: shared-only white-box link
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1  # SHA-pinned via repo policy; see scorecard.yml
+        with:
+          persist-credentials: false
+
+      - name: Restore apt archives
+        id: apt-cache
+        timeout-minutes: 5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/apt-archives
+          key: apt-${{ runner.os }}-${{ runner.arch }}-shared-link-${{ hashFiles('.github/apt/fuzz.txt') }}
+
+      - name: Install build dependencies
+        id: apt-install
+        timeout-minutes: 10
+        run: |
+          sudo bash scripts/ci/install-llvm.sh 22
+          bash scripts/ci/apt-install-cached.sh refresh
+          mkdir -p "${RUNNER_TEMP}/apt-archives"
+          if compgen -G "${RUNNER_TEMP}/apt-archives/*.deb" >/dev/null; then
+            sudo cp -f "${RUNNER_TEMP}/apt-archives"/*.deb /var/cache/apt/archives/
+          fi
+          grep -v '^#' .github/apt/fuzz.txt | xargs sudo apt-get install -y --no-install-recommends
+          if compgen -G "/var/cache/apt/archives/*.deb" >/dev/null; then
+            sudo cp -f /var/cache/apt/archives/*.deb "${RUNNER_TEMP}/apt-archives/"
+            sudo chown -R "$(id -u):$(id -g)" "${RUNNER_TEMP}/apt-archives"
+          fi
+          sudo pip3 install --break-system-packages --ignore-installed --require-hashes \
+            -r requirements/locks/build.txt
+
+      - name: Save apt archives
+        if: ${{ !cancelled() && steps.apt-install.outcome == 'success' && steps.apt-cache.outputs.cache-hit != 'true' }}
+        timeout-minutes: 5
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/apt-archives
+          key: apt-${{ runner.os }}-${{ runner.arch }}-shared-link-${{ hashFiles('.github/apt/fuzz.txt') }}
+
+      - name: Configure (clang + libFuzzer, shared-only)
+        run: |
+          # shellcheck disable=SC2046  # the helper prints one option per line, split on purpose
+          meson setup build-shared core \
+              --buildtype=debug \
+              -Ddefault_library=shared \
+              -Db_sanitize=address \
+              -Db_lundef=false \
+              -Db_lto=false \
+              -Dfuzz=true \
+              -Denable_cuda=false \
+              -Denable_sycl=false \
+              -Dwerror=true \
+              $(scripts/ci/werror-args.sh true)
+
+      - name: Link white-box harnesses
+        run: |
+          ninja -C build-shared \
+            test/fuzz/fuzz_json_model \
+            test/fuzz/fuzz_dnn_sidecar \
+            test/dnn/test_dnn_session_api \
+            test/dnn/test_ep_fp16 \
+            test/dnn/test_ort_internals
