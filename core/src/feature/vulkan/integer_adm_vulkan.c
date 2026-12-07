@@ -564,6 +564,32 @@ static int check_storage_buffer_range(const AdmVulkanState *s, const char *name,
     return -ENODEV;
 }
 
+static int create_accum_buffers(AdmVulkanState *s)
+{
+    for (int sc = 0; sc < ADM_NUM_SCALES; sc++) {
+        int top = (int)((double)s->scale_hh[sc] * ADM_BORDER_FACTOR - 0.5);
+        if (top < 0)
+            top = 0;
+        int bottom = (int)s->scale_hh[sc] - top;
+        unsigned num_rows = (unsigned)(bottom - top);
+        if (num_rows == 0)
+            num_rows = 1;
+        s->wg_count[sc] = 3u * num_rows;
+        if (s->wg_count[sc] > s->vk->props.limits.maxComputeWorkGroupCount[0]) {
+            vmaf_log(VMAF_LOG_LEVEL_ERROR,
+                     "integer_adm_vulkan: stage-3 dispatch needs %u workgroups, above "
+                     "maxComputeWorkGroupCount[0] %u\n",
+                     s->wg_count[sc], s->vk->props.limits.maxComputeWorkGroupCount[0]);
+            return -ENODEV;
+        }
+        int err = vmafx_vulkan_create_buffer(s->vk, (VkDeviceSize)s->wg_count[sc] * 6 * 8, true,
+                                             &s->accum[sc]);
+        if (err)
+            return err;
+    }
+    return 0;
+}
+
 static int create_work_buffers(AdmVulkanState *s)
 {
     const unsigned w = s->w, h = s->h;
@@ -589,26 +615,8 @@ static int create_work_buffers(AdmVulkanState *s)
     if (!err)
         err = vmafx_vulkan_create_buffer(s->vk, (VkDeviceSize)ADM_DIV_LOOKUP_SIZE * 4, true,
                                          &s->div_lookup);
-    for (int sc = 0; sc < ADM_NUM_SCALES && !err; sc++) {
-        int top = (int)((double)s->scale_hh[sc] * ADM_BORDER_FACTOR - 0.5);
-        if (top < 0)
-            top = 0;
-        int bottom = (int)s->scale_hh[sc] - top;
-        unsigned num_rows = (unsigned)(bottom - top);
-        if (num_rows == 0)
-            num_rows = 1;
-        s->wg_count[sc] = 3u * num_rows;
-        if (s->wg_count[sc] > s->vk->props.limits.maxComputeWorkGroupCount[0]) {
-            vmaf_log(VMAF_LOG_LEVEL_ERROR,
-                     "integer_adm_vulkan: stage-3 dispatch needs %u workgroups, above "
-                     "maxComputeWorkGroupCount[0] %u\n",
-                     s->wg_count[sc], s->vk->props.limits.maxComputeWorkGroupCount[0]);
-            err = -ENODEV;
-            break;
-        }
-        err = vmafx_vulkan_create_buffer(s->vk, (VkDeviceSize)s->wg_count[sc] * 6 * 8, true,
-                                         &s->accum[sc]);
-    }
+    if (!err)
+        err = create_accum_buffers(s);
     if (!err)
         err = check_storage_buffer_range(s, "src_ref", s->src_ref.size);
     if (!err)

@@ -89,7 +89,7 @@ per-patch apply. Its receipt is mirrored here:
 > The 44 patches of the shared fix series `v0.7.0` and the 4
 > patches here replay cumulatively on upstream commit
 > `946fcce07b6dcd0331c8cc609192aeff5e1924f8`; the resulting tree is
-> `af5797bedf02145a271e3060092131c42652451a`
+> `092c0b9092befc81886d0b0e57327f0b53eb928a`
 > (`python3 scripts/ci/ffmpeg_patch_stack.py --check`). The refresh evidence and
 > earlier replay history live in
 > [`docs/rebase-notes.md`](../docs/rebase-notes.md).

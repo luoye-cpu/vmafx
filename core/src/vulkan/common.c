@@ -85,6 +85,25 @@ static int g_loader_state; /* 0 uninitialised, 1 ready, negative errno */
 
 static void *g_loader;
 
+/* Called with g_loader_lock held. Records the sticky failure, releases the
+ * loader, and returns err so each caller can `return loader_fail(err)` without
+ * a jump label. */
+static int loader_fail(int err)
+{
+#ifdef _WIN32
+    if (g_loader)
+        FreeLibrary((HMODULE)g_loader);
+#else
+    if (g_loader)
+        dlclose(g_loader);
+#endif
+    g_loader = NULL;
+    memset(&vmafx_vk, 0, sizeof(vmafx_vk));
+    g_loader_state = err;
+    pthread_mutex_unlock(&g_loader_lock);
+    return err;
+}
+
 int vmafx_vulkan_load(void)
 {
     int err = 0;
@@ -102,10 +121,8 @@ int vmafx_vulkan_load(void)
     if (!g_loader)
         g_loader = dlopen("libvulkan.so.2", RTLD_LAZY | RTLD_LOCAL);
 #endif
-    if (!g_loader) {
-        err = -ENOENT;
-        goto fail;
-    }
+    if (!g_loader)
+        return loader_fail(-ENOENT);
 
 #ifdef _WIN32
     vmafx_vk.GetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)(uintptr_t)GetProcAddress(
@@ -118,8 +135,7 @@ int vmafx_vulkan_load(void)
         /* The loader exists but cannot resolve its own bootstrap entry point:
          * this is a broken installation, not a missing device. Keep it
          * distinct from -ENOENT so device-free tests fail instead of skipping. */
-        err = -EIO;
-        goto fail;
+        return loader_fail(-EIO);
     }
 
     /* First pass: vkCreateInstance only. Some installed loaders (observed
@@ -130,27 +146,11 @@ int vmafx_vulkan_load(void)
      * handle. */
     vmafx_vk.CreateInstance =
         (PFN_vkCreateInstance)(uintptr_t)vmafx_vk.GetInstanceProcAddr(NULL, "vkCreateInstance");
-    if (!vmafx_vk.CreateInstance) {
-        err = -ENOSYS;
-        goto fail;
-    }
+    if (!vmafx_vk.CreateInstance)
+        return loader_fail(-ENOSYS);
     g_loader_state = 1;
     pthread_mutex_unlock(&g_loader_lock);
     return 0;
-
-fail:
-#ifdef _WIN32
-    if (g_loader)
-        FreeLibrary((HMODULE)g_loader);
-#else
-    if (g_loader)
-        dlclose(g_loader);
-#endif
-    g_loader = NULL;
-    memset(&vmafx_vk, 0, sizeof(vmafx_vk));
-    g_loader_state = err;
-    pthread_mutex_unlock(&g_loader_lock);
-    return err;
 }
 
 int vmafx_vulkan_resolve(VmafVulkanState *s)
