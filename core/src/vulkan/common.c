@@ -115,7 +115,10 @@ int vmafx_vulkan_load(void)
         (PFN_vkGetInstanceProcAddr)(uintptr_t)dlsym(g_loader, "vkGetInstanceProcAddr");
 #endif
     if (!vmafx_vk.GetInstanceProcAddr) {
-        err = -ENOENT;
+        /* The loader exists but cannot resolve its own bootstrap entry point:
+         * this is a broken installation, not a missing device. Keep it
+         * distinct from -ENOENT so device-free tests fail instead of skipping. */
+        err = -EIO;
         goto fail;
     }
 
