@@ -1,4 +1,4 @@
-# Shared-only white-box link (#3777)
+# Research-3777: Shared-only white-box link
 
 Date: 2026-12-07
 
@@ -18,8 +18,9 @@ without recompiling the engine. The public compat layer already has
 carry `libvmafx_test.a` as a link dependency.
 
 The archive must not be installed and must stay `build_by_default : false`.
-Only targets that link `vmaf_test_link` build it, so a normal shared build pays
-no compile or install cost.
+Only targets that link `vmaf_test_link` build it: a shared build with tests
+compiles one extra compat archive, while a build without tests does not build
+it at all. The engine objects are reused, so the engine is not compiled twice.
 
 ## Decision
 

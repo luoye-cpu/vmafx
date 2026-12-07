@@ -214,6 +214,10 @@ jobs:
     name: shared-only white-box link
     runs-on: ubuntu-26.04
     timeout-minutes: 35
+    env:
+      # -Dfuzz=true refuses a non-Clang compiler; clang-22 is installed below.
+      CC: clang-22
+      CXX: clang++-22
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1  # SHA-pinned via repo policy; see scorecard.yml
         with:
