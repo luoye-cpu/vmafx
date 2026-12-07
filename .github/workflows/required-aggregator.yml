@@ -227,6 +227,10 @@ jobs:
               'macOS clang',
               'macOS clang+DNN',
               'macOS Metal',
+              // Issue #3777: shared-only white-box link, run by the PR build
+              // matrix so a shared-library configuration cannot hide a link
+              // failure behind the nightly fuzz schedule.
+              'Shared-only white-box link',
               // Backend build legs — a backend that ships must not be able to
               // stop compiling without blocking a merge. All four are hosted
               // compile/link lanes; none needs a GPU.

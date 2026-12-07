@@ -5,5 +5,6 @@
 `libvmafx_test.a` and `libvmaf_test.a` as uninstalled, non-default static
 archives and `vmaf_test_link` must point at them. Reverting either line makes
 `fuzz_json_model` and the DNN white-box tests link only the shared libraries
-again. The `shared-link` job in `.github/workflows/fuzz.yml` guards the
-configure-and-link path.
+again. The `Shared-only white-box link` job in
+`.github/workflows/libvmaf-build-matrix.yml` guards the configure-and-link path
+on pull requests.

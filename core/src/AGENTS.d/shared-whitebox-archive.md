@@ -33,9 +33,9 @@ stay link-complete.
 
 ## Gates
 
-- `.github/workflows/fuzz.yml` `shared-link` configures
-  `-Ddefault_library=shared -Dfuzz=true` with Clang and links
-  `fuzz_json_model`, `fuzz_dnn_sidecar`, `test_dnn_session_api`,
+- `.github/workflows/libvmaf-build-matrix.yml` `Shared-only white-box link`
+  configures `-Ddefault_library=shared -Dfuzz=true` with Clang on pull requests
+  and links `fuzz_json_model`, `fuzz_dnn_sidecar`, `test_dnn_session_api`,
   `test_ep_fp16` and `test_ort_internals`.
 - Local shared-only check: `test_model_collection_score_repeat` and
   `test_model` link and pass.

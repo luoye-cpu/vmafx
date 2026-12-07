@@ -2,7 +2,7 @@
 
 Date: 2026-12-07
 
-Issue [#3777](https://github.com/VMAFx/vmafx/issues/3777) reports that
+Issue [#3777](https://github.com/vidiko/vmafx/issues/3777) reports that
 `fuzz_json_model` fails to link in a `-Ddefault_library=shared` build:
 `vmaf_test_link` points at `libvmaf.so` and `libvmafx.so`, which hide the
 engine-internal symbols the white-box harness calls. The maintainer approved
@@ -31,9 +31,11 @@ it at all. The engine objects are reused, so the engine is not compiled twice.
 - `vmaf_test_link` uses `[libvmaf_test_static]` when
   `default_library=shared`; static and both configurations keep the existing
   `[libvmaf_static_lib]`.
-- A nightly `shared-link` job configures with `-Ddefault_library=shared` and
-  links `fuzz_json_model`, `fuzz_dnn_sidecar`, `test_dnn_session_api`,
-  `test_ep_fp16` and `test_ort_internals`.
+- A `Shared-only white-box link` job in
+  `.github/workflows/libvmaf-build-matrix.yml` configures with
+  `-Ddefault_library=shared` on pull requests and links `fuzz_json_model`,
+  `fuzz_dnn_sidecar`, `test_dnn_session_api`, `test_ep_fp16` and
+  `test_ort_internals`.
 
 No ADR: this restores the existing test-link contract for a configuration the
 project already supports; it adds no new public surface.
