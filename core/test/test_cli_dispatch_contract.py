@@ -112,18 +112,81 @@ void process_single_cli_opt(const int o)
 }
 """
 
+SYNTHETIC_BLOCK_COMMENT_CPP = """
+void process_single_cli_opt(const int o)
+{
+    /* case ARG_COMMENTED: handle_commented(o); break; */
+    switch (o) {
+    default:
+        break;
+    }
+}
+"""
+
+
+def _read_cpp_string(text: str, index: int) -> tuple[str, int]:
+    """Copy a C/C++ string or character literal, including its quotes."""
+    quote = text[index]
+    out = [quote]
+    index += 1
+    while index < len(text):
+        out.append(text[index])
+        if text[index] == "\\" and index + 1 < len(text):
+            index += 1
+            out.append(text[index])
+        elif text[index] == quote:
+            index += 1
+            break
+        index += 1
+    return "".join(out), index
+
+
+def _skip_cpp_block_comment(text: str, index: int) -> tuple[str, int]:
+    """Return spaces/newlines for a block comment, preserving offsets."""
+    out = ["  "]
+    index += 2
+    while index < len(text) and not text.startswith("*/", index):
+        out.append("\n" if text[index] == "\n" else " ")
+        index += 1
+    if index < len(text):
+        out.extend("  ")
+        index += 2
+    return "".join(out), index
+
+
+def _strip_cpp_comments(text: str) -> str:
+    """Blank C/C++ comments while preserving strings, newlines and offsets."""
+    out: list[str] = []
+    index = 0
+    while index < len(text):
+        if text.startswith("//", index):
+            while index < len(text) and text[index] != "\n":
+                out.append(" ")
+                index += 1
+        elif text.startswith("/*", index):
+            chunk, index = _skip_cpp_block_comment(text, index)
+            out.append(chunk)
+        elif text[index] in "'\"":
+            chunk, index = _read_cpp_string(text, index)
+            out.append(chunk)
+        else:
+            out.append(text[index])
+            index += 1
+    return "".join(out)
+
 
 def function_body(text: str, name: str) -> str:
     """Return the body of the column-0 definition of name; indented call sites never match."""
     pattern = re.compile(rf"(?m)^[^\s#/][^\n]*?\b{re.escape(name)}\s*\([^;{{]*\)\s*\{{")
-    match = pattern.search(text)
+    masked = _strip_cpp_comments(text)
+    match = pattern.search(masked)
     if match is None:
         msg = f"function definition not found: {name}"
         raise ValueError(msg)
     start = match.end()
     depth = 1
-    for idx in range(start, len(text)):
-        ch = text[idx]
+    for idx in range(start, len(masked)):
+        ch = masked[idx]
         if ch == "{":
             depth += 1
         elif ch == "}":
@@ -143,7 +206,7 @@ def routed_labels(body: str) -> dict[str, set[str]]:
     """
     routed: dict[str, set[str]] = {}
     pending: list[str] = []
-    for raw_line in body.splitlines():
+    for raw_line in _strip_cpp_comments(body).splitlines():
         stripped = raw_line.split("//", 1)[0].strip()
         if "case" in stripped or "default" in stripped:
             if DISPATCH_TOKEN_RE.search(stripped) is None:
@@ -166,7 +229,7 @@ def unrouted_options(text: str) -> list[str]:
     findings: list[str] = []
     for helper, labels in sorted(routed.items()):
         helper_body = function_body(text, helper)
-        lines = [line.split("//", 1)[0] for line in helper_body.splitlines()]
+        lines = _strip_cpp_comments(helper_body).splitlines()
         handled = set(HANDLED_ARG_RE.findall("\n".join(lines)))
         for arg in sorted(handled - labels):
             findings.append(f"{helper}: {arg}")
@@ -231,6 +294,11 @@ class CliDispatchContract(unittest.TestCase):
         body = function_body(SYNTHETIC_MALFORMED_CPP, "process_single_cli_opt")
         with self.assertRaisesRegex(ValueError, "unparsed switch line"):
             routed_labels(body)
+
+    def test_block_comment_text_is_not_routed(self) -> None:
+        """Dispatch-like text inside a block comment is not a live case arm."""
+        body = function_body(SYNTHETIC_BLOCK_COMMENT_CPP, "process_single_cli_opt")
+        self.assertEqual(routed_labels(body), {})
 
     def test_function_body_rejects_missing_or_unbalanced_definition(self) -> None:
         """Missing or brace-unbalanced definitions raise ValueError with the name."""
