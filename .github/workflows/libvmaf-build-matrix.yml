@@ -710,12 +710,15 @@ jobs:
       # compares the integer ADM path tile-for-tile against the CPU extractor;
       # the API test covers VMAFX_MEMORY_VULKAN descriptors and fences without
       # a driver; the header test keeps libvmaf_vulkan.h installable.
+      # The three named tests are in the fast/gpu suites; the vulkan suite holds
+      # the per-lane import tests. Meson filters by suite before names, so do
+      # not combine --suite=vulkan with these names.
       - name: Run Vulkan tests (lavapipe)
         if: ${{ matrix.vulkan && steps.impact.outputs.c_core == 'true' }}
         run: >-
           sudo "$(command -v python3)" scripts/ci/run_meson_test.py
           --meson-executable "$(command -v meson)" -- -C core/build
-          --no-rebuild --print-errorlogs --suite=vulkan
+          --no-rebuild --print-errorlogs
           test_vulkan_adm_parity test_vmafx_import_vulkan_api test_vulkan_public_header_install
 
       # ADR-0212 (design notes)
