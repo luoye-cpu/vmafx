@@ -123,6 +123,59 @@ void process_single_cli_opt(const int o)
 }
 """
 
+SYNTHETIC_CASE_IN_IDENTIFIER_CPP = """
+void handle_word_boundary_flag(const int o)
+{
+    switch (o) {
+    case ARG_WORD_BOUNDARY:
+        break;
+    default:
+        break;
+    }
+}
+
+void process_single_cli_opt(const int o)
+{
+    switch (o) {
+    case ARG_WORD_BOUNDARY:
+        settings->use_case = 1;
+        settings->use_default_model = 1;
+        handle_word_boundary_flag(o);
+        break;
+    default:
+        break;
+    }
+}
+"""
+
+SYNTHETIC_STRING_DISPATCH_CPP = """
+void handle_string_flag(const int o)
+{
+    switch (o) {
+    case ARG_STRING_FIRST:
+    case ARG_STRING_SECOND:
+    case ARG_STRING_THIRD:
+        break;
+    default:
+        break;
+    }
+}
+
+void process_single_cli_opt(const int o)
+{
+    switch (o) {
+    case ARG_STRING_FIRST:
+        handle_string_flag(o);
+        break;
+    case ARG_STRING_SECOND:
+        log_msg("case ARG_STRING_THIRD: handle_string_flag(o);");
+        break;
+    default:
+        break;
+    }
+}
+"""
+
 
 def _read_cpp_string(text: str, index: int) -> tuple[str, int]:
     """Copy a C/C++ string or character literal, including its quotes."""
@@ -175,6 +228,19 @@ def _strip_cpp_comments(text: str) -> str:
     return "".join(out)
 
 
+_DOUBLE_QUOTED_RE = re.compile(r'"(?:\\.|[^"\\])*"', re.DOTALL)
+
+
+def _blank_cpp_double_quoted_strings(text: str) -> str:
+    """Blank the contents of C/C++ double-quoted strings, preserving offsets."""
+
+    def blank(match: re.Match[str]) -> str:
+        inner = match.group(0)[1:-1]
+        return '"' + "".join("\n" if ch == "\n" else " " for ch in inner) + '"'
+
+    return _DOUBLE_QUOTED_RE.sub(blank, text)
+
+
 def function_body(text: str, name: str) -> str:
     """Return the body of the column-0 definition of name; indented call sites never match."""
     pattern = re.compile(rf"(?m)^[^\s#/][^\n]*?\b{re.escape(name)}\s*\([^;{{]*\)\s*\{{")
@@ -206,11 +272,13 @@ def routed_labels(body: str) -> dict[str, set[str]]:
     """
     routed: dict[str, set[str]] = {}
     pending: list[str] = []
-    for raw_line in _strip_cpp_comments(body).splitlines():
-        stripped = raw_line.split("//", 1)[0].strip()
-        if "case" in stripped or "default" in stripped:
-            if DISPATCH_TOKEN_RE.search(stripped) is None:
-                raise ValueError(f"unparsed switch line: {stripped!r}")
+    scanned = _blank_cpp_double_quoted_strings(_strip_cpp_comments(body))
+    for raw_line in scanned.splitlines():
+        stripped = raw_line.strip()
+        if re.search(r"\b(?:case|default)\b", stripped) and (
+            DISPATCH_TOKEN_RE.search(stripped) is None
+        ):
+            raise ValueError(f"unparsed switch line: {stripped!r}")
         for match in DISPATCH_TOKEN_RE.finditer(stripped):
             if match.group("case") is not None:
                 pending.append(match.group("label"))
@@ -299,6 +367,24 @@ class CliDispatchContract(unittest.TestCase):
         """Dispatch-like text inside a block comment is not a live case arm."""
         body = function_body(SYNTHETIC_BLOCK_COMMENT_CPP, "process_single_cli_opt")
         self.assertEqual(routed_labels(body), {})
+
+    def test_case_and_default_substrings_in_identifiers_are_not_switch_lines(self) -> None:
+        """use_case and use_default_model do not trigger the unparsed-line guard."""
+        body = function_body(SYNTHETIC_CASE_IN_IDENTIFIER_CPP, "process_single_cli_opt")
+        self.assertEqual(routed_labels(body), {"handle_word_boundary_flag": {"ARG_WORD_BOUNDARY"}})
+        self.assertEqual(unrouted_options(SYNTHETIC_CASE_IN_IDENTIFIER_CPP), [])
+
+    def test_dispatch_text_in_double_quoted_string_is_not_routed(self) -> None:
+        """A string literal containing a case arm and helper call routes nothing."""
+        body = function_body(SYNTHETIC_STRING_DISPATCH_CPP, "process_single_cli_opt")
+        self.assertEqual(routed_labels(body), {"handle_string_flag": {"ARG_STRING_FIRST"}})
+        self.assertEqual(
+            unrouted_options(SYNTHETIC_STRING_DISPATCH_CPP),
+            [
+                "handle_string_flag: ARG_STRING_SECOND",
+                "handle_string_flag: ARG_STRING_THIRD",
+            ],
+        )
 
     def test_function_body_rejects_missing_or_unbalanced_definition(self) -> None:
         """Missing or brace-unbalanced definitions raise ValueError with the name."""
