@@ -561,7 +561,10 @@ int vmafx_vulkan_create_buffer(VmafVulkanState *s, VkDeviceSize size, int host_v
     }
     if (host_visible)
         memset(out->mapped, 0, (size_t)mr.size);
-    out->size = mr.size;
+    /* Descriptor ranges with VK_WHOLE_SIZE cover the requested buffer size,
+     * not the driver's padded allocation. Keep this as the value callers
+     * compare against maxStorageBufferRange; mr.size may be larger. */
+    out->size = size;
     return 0;
 }
 

@@ -38,9 +38,11 @@ if is_hip_enabled
   platform_specific_headers += 'libvmaf_hip.h'
 endif
 
-if get_option('enable_vulkan')
-  platform_specific_headers += 'libvmaf_vulkan.h'
-endif
+# ADR-3402: install the Vulkan public header in both configurations. A build
+# without `-Denable_vulkan=true` still ships the documented -ENOSYS stubs
+# (`core/src/vulkan/stubs.c` and the compat backend), so downstream consumers
+# must be able to include `libvmaf/libvmaf_vulkan.h` from the install tree.
+platform_specific_headers += 'libvmaf_vulkan.h'
 
 # `enable_metal` is a feature option (`disabled`/`enabled`/`auto`). Install the
 # public header whenever Metal is opted in (or auto-resolved on macOS) so that

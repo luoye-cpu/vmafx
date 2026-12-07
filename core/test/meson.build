@@ -999,6 +999,15 @@ test('test_gpu_public_header_docs',
     timeout : 120,
 )
 
+# ADR-3402: the Vulkan header is installed even when the backend is disabled,
+# because the -ENOSYS stubs remain part of the public link surface.
+test('test_vulkan_public_header_install',
+    import('python').find_installation(),
+    args : files('test_vulkan_public_header_install.py'),
+    suite : ['fast'],
+    timeout : 120,
+)
+
 # The C compiler as Meson runs it, one word per argument (`--cc=<word>`, read by
 # core/test/meson_cc.py): with a launcher (ccache, sccache) cmd_array() starts
 # with the launcher, so its first word alone is not a compiler.
