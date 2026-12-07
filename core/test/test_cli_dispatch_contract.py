@@ -177,6 +177,35 @@ void process_single_cli_opt(const int o)
 """
 
 
+SYNTHETIC_CHAR_LITERAL_CPP = """
+void handle_inline_flag(const int o)
+{
+    switch (o) {
+    case ARG_INLINE_ONLY:
+    case ARG_INLINE_EXTRA:
+        break;
+    default:
+        break;
+    }
+}
+
+void process_single_cli_opt(const int o)
+{
+    switch (o) {
+    case ARG_INLINE_ONLY:
+        sep = '"';
+        handle_inline_flag(o);
+        break;
+    case ARG_INLINE_EXTRA:
+        log_msg("z");
+        break;
+    default:
+        break;
+    }
+}
+"""
+
+
 def _read_cpp_string(text: str, index: int) -> tuple[str, int]:
     """Copy a C/C++ string or character literal, including its quotes."""
     quote = text[index]
@@ -207,7 +236,7 @@ def _skip_cpp_block_comment(text: str, index: int) -> tuple[str, int]:
     return "".join(out), index
 
 
-def _strip_cpp_comments(text: str) -> str:
+def _strip_cpp_comments(text: str, *, blank_strings: bool = False) -> str:
     """Blank C/C++ comments while preserving strings, newlines and offsets."""
     out: list[str] = []
     index = 0
@@ -221,24 +250,13 @@ def _strip_cpp_comments(text: str) -> str:
             out.append(chunk)
         elif text[index] in "'\"":
             chunk, index = _read_cpp_string(text, index)
+            if blank_strings and chunk.startswith('"'):
+                chunk = '"' + "".join("\n" if ch == "\n" else " " for ch in chunk[1:-1]) + '"'
             out.append(chunk)
         else:
             out.append(text[index])
             index += 1
     return "".join(out)
-
-
-_DOUBLE_QUOTED_RE = re.compile(r'"(?:\\.|[^"\\])*"', re.DOTALL)
-
-
-def _blank_cpp_double_quoted_strings(text: str) -> str:
-    """Blank the contents of C/C++ double-quoted strings, preserving offsets."""
-
-    def blank(match: re.Match[str]) -> str:
-        inner = match.group(0)[1:-1]
-        return '"' + "".join("\n" if ch == "\n" else " " for ch in inner) + '"'
-
-    return _DOUBLE_QUOTED_RE.sub(blank, text)
 
 
 def function_body(text: str, name: str) -> str:
@@ -272,7 +290,7 @@ def routed_labels(body: str) -> dict[str, set[str]]:
     """
     routed: dict[str, set[str]] = {}
     pending: list[str] = []
-    scanned = _blank_cpp_double_quoted_strings(_strip_cpp_comments(body))
+    scanned = _strip_cpp_comments(body, blank_strings=True)
     for raw_line in scanned.splitlines():
         stripped = raw_line.strip()
         if re.search(r"\b(?:case|default)\b", stripped) and (
@@ -384,6 +402,15 @@ class CliDispatchContract(unittest.TestCase):
                 "handle_string_flag: ARG_STRING_SECOND",
                 "handle_string_flag: ARG_STRING_THIRD",
             ],
+        )
+
+    def test_character_literal_with_quote_does_not_open_a_string(self) -> None:
+        """A '"' character literal before a routed call does not blank later arms."""
+        body = function_body(SYNTHETIC_CHAR_LITERAL_CPP, "process_single_cli_opt")
+        self.assertEqual(routed_labels(body), {"handle_inline_flag": {"ARG_INLINE_ONLY"}})
+        self.assertEqual(
+            unrouted_options(SYNTHETIC_CHAR_LITERAL_CPP),
+            ["handle_inline_flag: ARG_INLINE_EXTRA"],
         )
 
     def test_function_body_rejects_missing_or_unbalanced_definition(self) -> None:
