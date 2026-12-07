@@ -489,7 +489,7 @@ static int create_pipelines(AdmVulkanState *s)
             cpci.stage = stage;
             cpci.layout = s->pipe_layout;
             r = s->vk->fn.CreateComputePipelines(s->vk->device, NULL, 1, &cpci, NULL,
-                                                &s->pipelines[st][sc]);
+                                                 &s->pipelines[st][sc]);
             if (r != VK_SUCCESS) {
                 for (int st2 = 0; st2 < 4; st2++)
                     for (int sc2 = 0; sc2 < ADM_NUM_SCALES; sc2++)
@@ -972,26 +972,26 @@ static void dispatch_scale(AdmVulkanState *s, int sc)
 
     s->vk->fn.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s->pipelines[0][sc]);
     s->vk->fn.CmdBindDescriptorSets(s->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s->pipe_layout, 0, 1,
-                                   &s->sets[sc], 0, NULL);
+                                    &s->sets[sc], 0, NULL);
     s->vk->fn.CmdPushConstants(s->cmd, s->pipe_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc),
-                              &pc);
+                               &pc);
     s->vk->fn.CmdDispatch(s->cmd, (s->scale_w[sc] + 15u) / 16u, (s->scale_hh[sc] + 15u) / 16u, 2);
     s->vk->fn.CmdPipelineBarrier(s->cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
     s->vk->fn.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s->pipelines[1][sc]);
     s->vk->fn.CmdDispatch(s->cmd, (s->scale_hw[sc] + 15u) / 16u, (s->scale_hh[sc] + 15u) / 16u, 2);
     s->vk->fn.CmdPipelineBarrier(s->cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
     s->vk->fn.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s->pipelines[2][sc]);
     s->vk->fn.CmdDispatch(s->cmd, (s->scale_hw[sc] + 15u) / 16u, (s->scale_hh[sc] + 15u) / 16u, 1);
     s->vk->fn.CmdPipelineBarrier(s->cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
     const int active_h = pc.active_bottom - pc.active_top;
     const unsigned num_rows = active_h > 0 ? (unsigned)active_h : 1;
     s->vk->fn.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s->pipelines[3][sc]);
     s->vk->fn.CmdDispatch(s->cmd, 3u * num_rows, 1u, 1u);
     s->vk->fn.CmdPipelineBarrier(s->cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
 }
 
 static int record_frame(AdmVulkanState *s)
@@ -1069,7 +1069,7 @@ static int submit_frame(AdmVulkanState *s)
         return -EIO;
     }
     r = s->vk->fn.WaitForFences(s->vk->device, 1, &s->fence, VK_TRUE,
-                               120ull * 1000ull * 1000ull * 1000ull);
+                                120ull * 1000ull * 1000ull * 1000ull);
     if (r != VK_SUCCESS) {
         vmaf_log(VMAF_LOG_LEVEL_ERROR, "integer_adm_vulkan: fence wait: %s\n",
                  vmafx_vulkan_result_str(r));

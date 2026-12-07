@@ -393,9 +393,9 @@ static char *test_sycl_device_explicit(void)
 
 static char *test_no_hip_no_metal_flags(void)
 {
-    char *argv[9] = {"vmaf", "-r", "ref.y4m", "-d", "dis.y4m", "--no_hip", "--no_metal",
-                     "--no_vulkan"};
-    int argc = 8;
+    char *argv[] = {"vmaf",    "-r",       "ref.y4m",    "-d",
+                    "dis.y4m", "--no_hip", "--no_metal", "--no_vulkan"};
+    const int argc = sizeof(argv) / sizeof(argv[0]);
     CLISettings settings;
     optind = 1;
     cli_parse(argc, argv, &settings);
@@ -532,6 +532,11 @@ static char *run_backend_selection_tests(void)
     mu_run_test(test_backend_cuda_engages_cuda);
     mu_run_test(test_backend_cuda_preserves_explicit_gpumask);
     mu_run_test(test_backend_sycl);
+    return NULL;
+}
+
+static char *run_backend_selection_tests_continued(void)
+{
     mu_run_test(test_backend_hip);
     mu_run_test(test_backend_metal);
     mu_run_test(test_backend_vulkan);
@@ -562,6 +567,7 @@ static char *run_precision_tests(void)
 static char *run_backend_tests(void)
 {
     mu_run_test(run_backend_selection_tests);
+    mu_run_test(run_backend_selection_tests_continued);
     mu_run_test(run_backend_device_tests);
     return NULL;
 }

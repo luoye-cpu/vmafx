@@ -62,7 +62,7 @@ typedef struct Fixture {
     unsigned w;
     unsigned h;
     unsigned bpc;
-    bool sparse; /* a flat frame with isolated one-level dots instead of texture */
+    bool sparse;       /* a flat frame with isolated one-level dots instead of texture */
     bool row_overflow; /* adm_cm_row_overflow_frame.h instead of synthetic texture */
 } Fixture;
 
@@ -342,7 +342,8 @@ static bool same_text(const char *a, const char *b)
 
 /* mu_assert() returns its message pointer, so a failure message must outlive
  * the loop iteration that formatted it. */
-static char option_mismatch[256];
+#define OPTION_MISMATCH_SIZE 256
+static char *option_mismatch = (char[OPTION_MISMATCH_SIZE]){0};
 
 /* The twin retains every CPU option's name, alias, range and FEATURE_PARAM
  * bit; it may only add VMAF_OPT_FLAG_DEFAULT_ONLY. A drift here silently
@@ -361,13 +362,13 @@ static char *test_adm_vulkan_option_table_matches_cpu(void)
             mu_assert("adm_vulkan option table has a different length", !c->name && !v->name);
             break;
         }
-        snprintf(msg, sizeof(option_mismatch), "adm_vulkan option %u: name", i);
+        snprintf(msg, OPTION_MISMATCH_SIZE, "adm_vulkan option %u: name", i);
         mu_assert(msg, !strcmp(c->name, v->name));
-        snprintf(msg, sizeof(option_mismatch), "adm_vulkan option %s: alias", c->name);
+        snprintf(msg, OPTION_MISMATCH_SIZE, "adm_vulkan option %s: alias", c->name);
         mu_assert(msg, same_text(c->alias, v->alias));
-        snprintf(msg, sizeof(option_mismatch), "adm_vulkan option %s: type", c->name);
+        snprintf(msg, OPTION_MISMATCH_SIZE, "adm_vulkan option %s: type", c->name);
         mu_assert(msg, c->type == v->type);
-        snprintf(msg, sizeof(option_mismatch), "adm_vulkan option %s: default", c->name);
+        snprintf(msg, OPTION_MISMATCH_SIZE, "adm_vulkan option %s: default", c->name);
         switch (c->type) {
         case VMAF_OPT_TYPE_BOOL:
             mu_assert(msg, c->default_val.b == v->default_val.b);
@@ -382,9 +383,9 @@ static char *test_adm_vulkan_option_table_matches_cpu(void)
             mu_assert(msg, same_text(c->default_val.s, v->default_val.s));
             break;
         }
-        snprintf(msg, sizeof(option_mismatch), "adm_vulkan option %s: range", c->name);
+        snprintf(msg, OPTION_MISMATCH_SIZE, "adm_vulkan option %s: range", c->name);
         mu_assert(msg, c->min == v->min && c->max == v->max);
-        snprintf(msg, sizeof(option_mismatch), "adm_vulkan option %s: flags", c->name);
+        snprintf(msg, OPTION_MISMATCH_SIZE, "adm_vulkan option %s: flags", c->name);
         mu_assert(msg, (v->flags & ~VMAF_OPT_FLAG_DEFAULT_ONLY) == c->flags);
     }
     return NULL;

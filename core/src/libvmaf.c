@@ -2206,7 +2206,7 @@ static int vmaf_close_backends(VmafContext *vmaf)
 #ifdef HAVE_VULKAN
     vmaf->vulkan.state = NULL;
 #endif
-#if !defined(HAVE_CUDA) && !defined(HAVE_SYCL) && !defined(HAVE_METAL) && !defined(HAVE_HIP) && \
+#if !defined(HAVE_CUDA) && !defined(HAVE_SYCL) && !defined(HAVE_METAL) && !defined(HAVE_HIP) &&    \
     !defined(HAVE_VULKAN)
     (void)vmaf; /* CPU-only build: no backend state to release. */
 #endif
