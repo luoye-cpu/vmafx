@@ -2532,7 +2532,8 @@ class InstallStepContract(unittest.TestCase):
             "lint-and-format.yml": 3,
             "fuzz.yml": 1,
             "nightly.yml": 1,
-            "libvmaf-build-matrix.yml": 1,
+            # The tiered matrix and the shared-only link job.
+            "libvmaf-build-matrix.yml": 2,
             "tests-and-quality-gates.yml": 1,
         }
         for path in sorted(WORKFLOWS.glob("*.yml")):
