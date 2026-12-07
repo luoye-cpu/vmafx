@@ -18,9 +18,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 CLI_PARSE_CPP = ROOT / "core" / "tools" / "cli_parse.cpp"
 
-CASE_LABEL_RE = re.compile(r"case\s+(ARG_[A-Z0-9_]+|'.'):")
-HANDLE_CALL_RE = re.compile(r"(handle_[a-z0-9_]+)\s*\(")
 HANDLED_ARG_RE = re.compile(r"\bcase\s+(ARG_[A-Z0-9_]+)\s*:")
+DISPATCH_TOKEN_RE = re.compile(
+    r"(?P<case>\bcase\s+(?P<label>ARG_[A-Z0-9_]+|'.')\s*:)"
+    r"|(?P<default>\bdefault\s*:)"
+    r"|(?P<handle>\b(?P<helper>handle_[a-z0-9_]+)\s*\()"
+    r"|(?P<term>\b(?:break|return)\b)"
+)
 
 EXPECTED_ROUTED_HELPERS: frozenset[str] = frozenset(
     {
@@ -74,6 +78,41 @@ void process_single_cli_opt(const int o)
 """
 
 
+SYNTHETIC_INLINE_CPP = """
+void handle_inline_flag(const int o)
+{
+    switch (o) {
+    case ARG_INLINE_ONLY:
+    case ARG_INLINE_EXTRA:
+        break;
+    default:
+        break;
+    }
+}
+
+void process_single_cli_opt(const int o)
+{
+    switch (o) {
+    case ARG_INLINE_ONLY: handle_inline_flag(o); break;
+    default:
+        break;
+    }
+}
+"""
+
+SYNTHETIC_MALFORMED_CPP = """
+void process_single_cli_opt(const int o)
+{
+    switch (o) {
+    case ARG_MALFORMED
+        break;
+    default:
+        break;
+    }
+}
+"""
+
+
 def function_body(text: str, name: str) -> str:
     """Return the body of the column-0 definition of name; indented call sites never match."""
     pattern = re.compile(rf"(?m)^[^\s#/][^\n]*?\b{re.escape(name)}\s*\([^;{{]*\)\s*\{{")
@@ -96,20 +135,28 @@ def function_body(text: str, name: str) -> str:
 
 
 def routed_labels(body: str) -> dict[str, set[str]]:
-    """Map each switch-routed handle_* helper in body to its routed case labels."""
+    """Map each switch-routed handle_* helper in body to its routed case labels.
+
+    Handles both split groups and the inline ``case ARG_X: handle_x(o); break;``
+    form. A switch line the tokenizer cannot classify raises instead of silently
+    dropping the helper from the contract.
+    """
     routed: dict[str, set[str]] = {}
     pending: list[str] = []
     for raw_line in body.splitlines():
         stripped = raw_line.split("//", 1)[0].strip()
-        case_match = CASE_LABEL_RE.fullmatch(stripped)
-        if case_match is not None:
-            pending.append(case_match.group(1))
-            continue
-        call_match = HANDLE_CALL_RE.match(stripped)
-        if call_match is not None and pending:
-            routed.setdefault(call_match.group(1), set()).update(pending)
-        if stripped.startswith(("break", "return")):
-            pending = []
+        if "case" in stripped or "default" in stripped:
+            if DISPATCH_TOKEN_RE.search(stripped) is None:
+                raise ValueError(f"unparsed switch line: {stripped!r}")
+        for match in DISPATCH_TOKEN_RE.finditer(stripped):
+            if match.group("case") is not None:
+                pending.append(match.group("label"))
+            elif match.group("default") is not None:
+                pending = []
+            elif match.group("handle") is not None and pending:
+                routed.setdefault(match.group("helper"), set()).update(pending)
+            elif match.group("term") is not None:
+                pending = []
     return routed
 
 
@@ -168,6 +215,22 @@ class CliDispatchContract(unittest.TestCase):
         expected = {"handle_split_flag": {"ARG_SPLIT_FIRST", "ARG_SPLIT_SECOND"}}
         self.assertEqual(routed, expected)
         self.assertEqual(unrouted_options(SYNTHETIC_CPP), [])
+
+    def test_inline_case_and_handle_call_are_routed(self) -> None:
+        """The inline 'case ARG_X: handle_x(o); break;' form is routed."""
+        body = function_body(SYNTHETIC_INLINE_CPP, "process_single_cli_opt")
+        routed = routed_labels(body)
+        self.assertEqual(routed, {"handle_inline_flag": {"ARG_INLINE_ONLY"}})
+        self.assertEqual(
+            unrouted_options(SYNTHETIC_INLINE_CPP),
+            ["handle_inline_flag: ARG_INLINE_EXTRA"],
+        )
+
+    def test_unparsed_switch_line_is_rejected(self) -> None:
+        """A case line without a recognized label/colon fails instead of being ignored."""
+        body = function_body(SYNTHETIC_MALFORMED_CPP, "process_single_cli_opt")
+        with self.assertRaisesRegex(ValueError, "unparsed switch line"):
+            routed_labels(body)
 
     def test_function_body_rejects_missing_or_unbalanced_definition(self) -> None:
         """Missing or brace-unbalanced definitions raise ValueError with the name."""

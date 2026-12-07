@@ -28,10 +28,49 @@ NOT_INSTALLED: dict[str, str] = {
 }
 
 
+def _strip_comments(meson_text: str) -> str:
+    """Remove Meson '#' comments; header literals never contain '#'."""
+    return "\n".join(line.split("#", 1)[0] for line in meson_text.splitlines())
+
+
+def _parenthesized(text: str, open_index: int) -> str:
+    """Return the text inside the parenthesis at open_index."""
+    depth = 0
+    for index in range(open_index, len(text)):
+        char = text[index]
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return text[open_index + 1 : index]
+    raise ValueError("unbalanced install_headers parenthesis")
+
+
 def installed_header_names(meson_text: str) -> set[str]:
-    """Return single-quoted '<name>.h' literals in meson_text outside '#' comments."""
-    lines = [line.split("#", 1)[0] for line in meson_text.splitlines()]
-    return set(re.findall(r"'([A-Za-z0-9_.-]+\.h)'", "\n".join(lines)))
+    """Return only headers named by install_headers() and platform_specific_headers.
+
+    A header listed in some other Meson list (sources, tests) is not installed
+    and must not satisfy the contract.
+    """
+    text = _strip_comments(meson_text)
+    names: set[str] = set()
+    for match in re.finditer(r"\binstall_headers\s*\(", text):
+        block = _parenthesized(text, match.end() - 1)
+        names.update(re.findall(r"'([A-Za-z0-9_.-]+\.h)'", block))
+
+    platform = re.compile(r"(?m)^\s*platform_specific_headers\s*(\+?=)")
+    for match in platform.finditer(text):
+        start = match.end()
+        end = text.find("\n", start)
+        if end < 0:
+            end = len(text)
+        rhs = text[start:end]
+        if rhs.lstrip().startswith("["):
+            close = rhs.find("]")
+            rhs = rhs if close < 0 else rhs[: close + 1]
+        names.update(re.findall(r"'([A-Za-z0-9_.-]+\.h)'", rhs))
+    return names
 
 
 def uninstalled_headers(include_dir: Path) -> list[str]:
@@ -91,6 +130,19 @@ class PublicHeaderInstallContract(unittest.TestCase):
             subdir.mkdir()
             (subdir / "nested_unlisted.h").write_text("", encoding="utf-8")
             self.assertEqual(uninstalled_headers(inc), [])
+
+    def test_header_in_non_install_list_is_reported(self) -> None:
+        """A header in a source/test list does not count as installed."""
+        with tempfile.TemporaryDirectory() as tmp:
+            inc = _copy_include_surface(Path(tmp))
+            meson_file = inc / "meson.build"
+            meson_text = meson_file.read_text(encoding="utf-8")
+            meson_file.write_text(
+                meson_text + "\ninternal_headers = ['not_installed.h']\n",
+                encoding="utf-8",
+            )
+            (inc / "not_installed.h").write_text("", encoding="utf-8")
+            self.assertEqual(uninstalled_headers(inc), ["not_installed.h"])
 
     def test_not_installed_entries_exist_with_reasons(self) -> None:
         """Every NOT_INSTALLED key still exists on disk and carries a non-empty reason."""
