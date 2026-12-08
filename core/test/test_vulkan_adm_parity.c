@@ -343,12 +343,12 @@ static bool same_text(const char *a, const char *b)
 /* mu_assert() returns its message pointer, so a failure message must outlive
  * the loop iteration that formatted it. Keep the message constant and print
  * the offending option to stderr instead of formatting into a static buffer. */
-#define OPTION_ASSERT(what, ok)                                                \
-    do {                                                                       \
-        if (!(ok)) {                                                           \
-            (void)fprintf(stderr, "adm_vulkan option %s: %s\n", c->name, what); \
-            return "adm_vulkan option table differs from adm (see stderr)";    \
-        }                                                                      \
+#define OPTION_ASSERT(what, ok)                                                                    \
+    do {                                                                                           \
+        if (!(ok)) {                                                                               \
+            (void)fprintf(stderr, "adm_vulkan option %s: %s\n", c->name, what);                    \
+            return "adm_vulkan option table differs from adm (see stderr)";                        \
+        }                                                                                          \
     } while (0)
 
 /* The twin retains every CPU option's name, alias, range and FEATURE_PARAM
