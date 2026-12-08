@@ -3379,8 +3379,10 @@ libvmaf_public_libs = vmaf_default_library == 'static' ? [libvmaf_static_lib] \
     : [libvmaf_shared_lib, libvmafx_shared_lib]
 # Issue #3777: a shared-only build has no libvmafx.a, but white-box tests and
 # fuzz harnesses call engine-internal symbols the shared libraries hide. Build
-# uninstalled static archives from the same objects; they are only built when a
-# target links vmaf_test_link, so ordinary shared builds pay nothing for them.
+# uninstalled static archives from the same objects. They are only built when a
+# target links vmaf_test_link: a shared build that includes the default test
+# targets builds the compat archive once, while a build with tests disabled
+# does not build it.
 libvmafx_test_static = disabler()
 libvmaf_test_static = disabler()
 if vmaf_default_library == 'shared'
