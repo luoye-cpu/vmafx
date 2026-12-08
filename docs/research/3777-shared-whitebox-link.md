@@ -43,12 +43,12 @@ project already supports; it adds no new public surface.
 ## Verification
 
 ```bash
-meson setup build-shared core --buildtype=debug \
+CC=clang CXX=clang++ meson setup build-shared core --buildtype=debug \
   -Ddefault_library=shared -Dfuzz=true -Denable_float=true \
   -Denable_cuda=false -Denable_sycl=false -Denable_metal=disabled \
   -Denable_hip=false -Denable_dnn=disabled
 ninja -C build-shared test/test_model_collection_score_repeat
-meson test -C build-shared test_model_collection_score_repeat
+python3 scripts/ci/run_meson_test.py -- -C build-shared test_model_collection_score_repeat
 ```
 
 On Windows/MinGW the shared-only build produced `src/libvmafx_test.a`,
