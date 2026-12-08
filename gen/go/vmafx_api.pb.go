@@ -55,7 +55,7 @@ type ScoreOptions struct {
 	// it is not available. One of: auto, cpu, cuda, sycl, hip, metal. Unset: auto.
 	Backend *string `protobuf:"bytes,12,opt,name=backend,proto3,oneof" json:"backend,omitempty"`
 	// GPU of the selected backend: auto, or a device index. Needs a GPU backend that selects devices
-	// by index (vulkan, sycl, hip, metal). Unset: auto.
+	// by index (sycl, hip, metal). Unset: auto.
 	Device *string `protobuf:"bytes,13,opt,name=device,proto3,oneof" json:"device,omitempty"`
 	// Worker threads of the feature extractors, capped to the hardware threads (0: score in the
 	// calling thread).

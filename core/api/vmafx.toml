@@ -5233,7 +5233,7 @@ mcp_tools = ["vmaf_score", "vmaf_score_encoded"]
 name = "device"
 type = "string"
 default = "auto"
-doc = "GPU of the selected backend: auto, or a device index. Needs a GPU backend that selects devices by index (vulkan, sycl, hip, metal)."
+doc = "GPU of the selected backend: auto, or a device index. Needs a GPU backend that selects devices by index (sycl, hip, metal)."
 surfaces = ["ffmpeg", "proto"]
 ffmpeg = "device"
 proto = { field = 13 }

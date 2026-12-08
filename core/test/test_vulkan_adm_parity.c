@@ -341,9 +341,15 @@ static bool same_text(const char *a, const char *b)
 }
 
 /* mu_assert() returns its message pointer, so a failure message must outlive
- * the loop iteration that formatted it. */
-#define OPTION_MISMATCH_SIZE 256
-static char *option_mismatch = (char[OPTION_MISMATCH_SIZE]){0};
+ * the loop iteration that formatted it. Keep the message constant and print
+ * the offending option to stderr instead of formatting into a static buffer. */
+#define OPTION_ASSERT(what, ok)                                                \
+    do {                                                                       \
+        if (!(ok)) {                                                           \
+            (void)fprintf(stderr, "adm_vulkan option %s: %s\n", c->name, what); \
+            return "adm_vulkan option table differs from adm (see stderr)";    \
+        }                                                                      \
+    } while (0)
 
 /* The twin retains every CPU option's name, alias, range and FEATURE_PARAM
  * bit; it may only add VMAF_OPT_FLAG_DEFAULT_ONLY. A drift here silently
@@ -357,36 +363,29 @@ static char *test_adm_vulkan_option_table_matches_cpu(void)
     for (unsigned i = 0;; i++) {
         const VmafOption *c = &cpu->options[i];
         const VmafOption *v = &vk->options[i];
-        char *msg = option_mismatch;
         if (!c->name || !v->name) {
             mu_assert("adm_vulkan option table has a different length", !c->name && !v->name);
             break;
         }
-        snprintf(msg, OPTION_MISMATCH_SIZE, "adm_vulkan option %u: name", i);
-        mu_assert(msg, !strcmp(c->name, v->name));
-        snprintf(msg, OPTION_MISMATCH_SIZE, "adm_vulkan option %s: alias", c->name);
-        mu_assert(msg, same_text(c->alias, v->alias));
-        snprintf(msg, OPTION_MISMATCH_SIZE, "adm_vulkan option %s: type", c->name);
-        mu_assert(msg, c->type == v->type);
-        snprintf(msg, OPTION_MISMATCH_SIZE, "adm_vulkan option %s: default", c->name);
+        OPTION_ASSERT("name", !strcmp(c->name, v->name));
+        OPTION_ASSERT("alias", same_text(c->alias, v->alias));
+        OPTION_ASSERT("type", c->type == v->type);
         switch (c->type) {
         case VMAF_OPT_TYPE_BOOL:
-            mu_assert(msg, c->default_val.b == v->default_val.b);
+            OPTION_ASSERT("default", c->default_val.b == v->default_val.b);
             break;
         case VMAF_OPT_TYPE_INT:
-            mu_assert(msg, c->default_val.i == v->default_val.i);
+            OPTION_ASSERT("default", c->default_val.i == v->default_val.i);
             break;
         case VMAF_OPT_TYPE_DOUBLE:
-            mu_assert(msg, c->default_val.d == v->default_val.d);
+            OPTION_ASSERT("default", c->default_val.d == v->default_val.d);
             break;
         case VMAF_OPT_TYPE_STRING:
-            mu_assert(msg, same_text(c->default_val.s, v->default_val.s));
+            OPTION_ASSERT("default", same_text(c->default_val.s, v->default_val.s));
             break;
         }
-        snprintf(msg, OPTION_MISMATCH_SIZE, "adm_vulkan option %s: range", c->name);
-        mu_assert(msg, c->min == v->min && c->max == v->max);
-        snprintf(msg, OPTION_MISMATCH_SIZE, "adm_vulkan option %s: flags", c->name);
-        mu_assert(msg, (v->flags & ~VMAF_OPT_FLAG_DEFAULT_ONLY) == c->flags);
+        OPTION_ASSERT("range", c->min == v->min && c->max == v->max);
+        OPTION_ASSERT("flags", (v->flags & ~VMAF_OPT_FLAG_DEFAULT_ONLY) == c->flags);
     }
     return NULL;
 }
