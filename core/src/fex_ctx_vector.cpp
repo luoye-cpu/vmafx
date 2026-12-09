@@ -64,7 +64,9 @@ int fex_option_value_equal(const VmafOption *opt, const void *a, const void *b)
     case VMAF_OPT_TYPE_INT:
         return *(const int *)pa == *(const int *)pb;
     case VMAF_OPT_TYPE_DOUBLE:
-        return *(const double *)pa == *(const double *)pb;
+        /* Option identity is the parsed configuration, not a numeric
+         * tolerance: the same default or spelling must yield the same bits. */
+        return !memcmp(pa, pb, sizeof(double));
     case VMAF_OPT_TYPE_STRING: {
         const char *sa = *(const char *const *)pa;
         const char *sb = *(const char *const *)pb;
