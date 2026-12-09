@@ -61,6 +61,7 @@ def _frame_shape(source: FrameSource) -> tuple[int, ...]:
 
 
 def _cleanup_and_check_proc(proc: _PopenLike, source_path: Path) -> None:
+    timed_out = False
     try:
         proc.stdout.close()
     except OSError as exc:  # pragma: no cover — defensive
@@ -68,6 +69,7 @@ def _cleanup_and_check_proc(proc: _PopenLike, source_path: Path) -> None:
     try:
         rc = proc.wait(timeout=_FFMPEG_WAIT_TIMEOUT_S)
     except subprocess.TimeoutExpired:
+        timed_out = True
         # Don't leave a runaway ffmpeg dangling — kill it and recover.
         _LOG.warning(
             "ffmpeg failed to exit within %.1fs after stdout EOF for %s; killing",
@@ -82,15 +84,19 @@ def _cleanup_and_check_proc(proc: _PopenLike, source_path: Path) -> None:
             rc = -1
     stderr = b""
     if proc.stderr is not None:
-        try:
-            stderr = proc.stderr.read() or b""
-        except OSError as exc:  # pragma: no cover — defensive
-            _LOG.debug("stderr.read() during iter_frames cleanup raised %s", exc)
-        finally:
+        if timed_out:
+            # A descendant may hold the stderr pipe open even after ffmpeg is
+            # gone; reading it would defeat the timeout.
+            stderr = b"<stderr not read after timeout>"
+        else:
             try:
-                proc.stderr.close()
+                stderr = proc.stderr.read() or b""
             except OSError as exc:  # pragma: no cover — defensive
-                _LOG.debug("stderr.close() during iter_frames cleanup raised %s", exc)
+                _LOG.debug("stderr.read() during iter_frames cleanup raised %s", exc)
+        try:
+            proc.stderr.close()
+        except OSError as exc:  # pragma: no cover — defensive
+            _LOG.debug("stderr.close() during iter_frames cleanup raised %s", exc)
     if rc != 0:
         diag = stderr.decode("utf-8", errors="replace").strip()[:500]
         raise RuntimeError(

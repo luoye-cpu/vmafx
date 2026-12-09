@@ -77,7 +77,8 @@ async def execute(
     except TimeoutError:
         with contextlib.suppress(OSError):
             process.kill()
-        await process.communicate()
+        with contextlib.suppress(OSError, TimeoutError):
+            await asyncio.wait_for(process.communicate(), 5.0)
         raise
     return CommandResult(process.returncode or 0, stdout.decode(), stderr.decode())
 

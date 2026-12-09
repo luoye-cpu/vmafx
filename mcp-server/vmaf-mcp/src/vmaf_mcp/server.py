@@ -146,7 +146,7 @@ async def _communicate_with_timeout(
             proc.kill()
         # Best-effort drain so the OS releases the pipes; ignore further
         # timeouts here — the process is already going away.
-        with contextlib.suppress(asyncio.TimeoutError, ProcessLookupError):
+        with contextlib.suppress(asyncio.TimeoutError, OSError):
             await asyncio.wait_for(proc.communicate(), timeout=5.0)
         raise RuntimeError(
             f"subprocess timed out after {deadline:.1f}s (set "
@@ -158,7 +158,7 @@ async def _communicate_with_timeout(
         with contextlib.suppress(OSError):
             proc.kill()
         # Best-effort drain so the OS releases the pipes.
-        with contextlib.suppress(asyncio.TimeoutError, ProcessLookupError):
+        with contextlib.suppress(asyncio.TimeoutError, OSError):
             await asyncio.wait_for(proc.communicate(), timeout=5.0)
         # Re-raise so asyncio can properly propagate the cancellation.
         raise

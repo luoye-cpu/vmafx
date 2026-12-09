@@ -72,7 +72,13 @@ async def _checked_output_async(
         if not communication.done() and process.returncode is None:
             with contextlib.suppress(OSError):
                 process.kill()
-        stdout, stderr = await communication
+        try:
+            stdout, stderr = await asyncio.wait_for(communication, 5.0)
+        except TimeoutError:
+            communication.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await communication
+            stdout, stderr = b"", b""
         raise subprocess.TimeoutExpired(
             argv,
             timeout,

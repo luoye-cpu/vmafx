@@ -286,7 +286,8 @@ def _wait(proc: subprocess.Popen[bytes], timeout_s: float) -> tuple[int, float |
         except subprocess.TimeoutExpired:
             with contextlib.suppress(OSError):
                 proc.kill()
-            proc.wait()
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                proc.wait(timeout=5.0)
             return 124, None, None
     deadline = time.monotonic() + timeout_s
     # Bounded poll: the deadline is checked every pass, and the pass count is capped

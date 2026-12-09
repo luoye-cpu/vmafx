@@ -388,6 +388,9 @@ rules:
     # Scope: the whole Python tree. The original rule covered only
     # scripts/lib/safe_subprocess.py and its vendored rc1-tester copy; the
     # 15 sites fixed for issue 3781 showed the same cleanup hazard elsewhere.
+    # Known gap: the receiver regex below omits names such as `worker`; the
+    # known-gap test in scripts/ci/tests/test_semgrep_cleanup_process_control.py
+    # replays that blind spot instead of claiming complete coverage.
     patterns:
       - pattern-either:
           - patterns:

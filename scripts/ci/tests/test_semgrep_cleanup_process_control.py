@@ -22,6 +22,9 @@ Each test proves one axis of the rule:
   comes back, because the control proves the harness can still report.
 - `test_real_modules_zero_findings`: scans every real module changed for issue
   3781 and requires zero findings.
+- `test_known_gap_worker_receiver`: replays the documented receiver-name gap:
+  a process-like object named `worker` is not matched, so the test fails if the
+  gap is mistaken for full scanner coverage.
 """
 
 from __future__ import annotations
@@ -63,6 +66,7 @@ REAL_SITES = (
     "scripts/ci/tests/check_dco_fixture.py",
     "scripts/ci/tests/test_tidy_scoped_write.py",
     "scripts/git-hooks/test-pre-push-pr-body-lint.py",
+    "testdata/_command.py",
     "tools/vmaf-tune/src/vmaftune/fingerprint.py",
 )
 PLANTED_PY = """\
@@ -190,6 +194,16 @@ def good_plain(process):
 
 PLANTED_HITS = tuple(n for n, line in enumerate(PLANTED_PY.splitlines(), 1) if "# reported" in line)
 
+KNOWN_GAP_PATH = "testdata/_known_gap_worker.py"
+KNOWN_GAP_PY = """\
+def cleanup_worker_receiver(worker):
+    try:
+        worker.assign()
+    except BaseException:
+        worker.kill()  # documented receiver-name gap: `worker` is not matched
+        raise
+"""
+
 
 class SemgrepCleanupProcessControl(unittest.TestCase):
     """Verify recall, whole-tree scope, and real-module cleanliness for the cleanup rule."""
@@ -286,6 +300,19 @@ class SemgrepCleanupProcessControl(unittest.TestCase):
         )
         control = self.scan(project, [IN_SCOPE[0]])
         self.assertEqual(control.get(IN_SCOPE[0]), list(PLANTED_HITS))
+
+    def test_known_gap_worker_receiver(self) -> None:
+        """Assert the documented receiver-name gap stays visible, not silently covered."""
+        project = self.planted_project(())
+        target = project / KNOWN_GAP_PATH
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(KNOWN_GAP_PY, encoding="utf-8")
+        lines = self.scan(project, [KNOWN_GAP_PATH])
+        self.assertEqual(
+            lines,
+            {},
+            "the receiver regex is expected to miss `worker`; widen the rule or update this gap",
+        )
 
     def test_real_modules_zero_findings(self) -> None:
         """Assert zero findings when scanning every module changed for issue 3781."""
