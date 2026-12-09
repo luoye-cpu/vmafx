@@ -95,11 +95,17 @@ static void *g_loader;
 static int loader_fail(int err)
 {
 #ifdef _WIN32
-    if (g_loader)
-        (void)FreeLibrary((HMODULE)g_loader);
+    if (g_loader && !FreeLibrary((HMODULE)g_loader)) {
+        const DWORD load_err = GetLastError();
+        vmaf_log(VMAF_LOG_LEVEL_WARNING, "libvmaf[vulkan]: FreeLibrary: %lu\n",
+                 (unsigned long)load_err);
+    }
 #else
-    if (g_loader)
-        (void)dlclose(g_loader);
+    if (g_loader && dlclose(g_loader)) {
+        const char *load_err = dlerror();
+        vmaf_log(VMAF_LOG_LEVEL_WARNING, "libvmaf[vulkan]: dlclose: %s\n",
+                 load_err ? load_err : "unknown error");
+    }
 #endif
     g_loader = NULL;
     memset(&vmafx_vk, 0, sizeof(vmafx_vk));
