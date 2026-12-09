@@ -25,8 +25,7 @@ a deliberately minimal runtime. Three facts changed since the drop:
    The fork's integer reformulations (`adm_angle_flag_i64()`,
    docs/research/2030) remove fp64 from the picture entirely: the draft
    shader needs `shaderInt64` only, which every Vulkan 1.1+ compute
-   device reports — including Intel iGPUs whose drivers report
-   `shaderFloat64 = 0` and where the SYCL `float_adm` twin cannot run.
+   device reports.
 2. **The runtime surface shrank by two orders of magnitude.** The removed
    backend carried volk, VMA, 24 feature files, import surfaces and CI
    rows. The draft path is a dynamic-loader function table (~48 entries),
@@ -74,14 +73,13 @@ on shipped hardware**. The draft path does not compete with the native
 trio on CUDA/AMD/Intel-dGPU hardware — it covers the case the argument
 itself created and left open:
 
-- **Intel iGPU nodes** (`gpu.intel.com/i915` pools): the SYCL backend's
-  `float_adm` twin needs `shaderFloat64` for its adm path (Intel drivers
-  report it as absent on Raptor Lake iGPU — observed directly in the PoC
-  round, where `vkCreateDevice` with the feature requested SIGSEGVs the
-  driver twice instead of returning `VK_ERROR_FEATURE_NOT_PRESENT`). The
-  fp64-free Vulkan path runs on exactly those devices with the CPU-exact
+- **Intel iGPU nodes** (`gpu.intel.com/i915` pools): the SYCL backend is
+  limited by DPC++ runtime availability, not by shader arithmetic — its
+  `float_adm` device expressions do not require `shaderFloat64`, and its
+  doubles remain on the host (ADR-0220). The fp64-free Vulkan path instead
+  runs wherever a Vulkan loader and driver are present, using the CPU-exact
   integer arithmetic. The fork gains adm acceleration on the vendor whose
-  native backend is the furthest from the CPU twins.
+  native backend has the largest deployment gap.
 - **Mixed fleets / one-image portability**: a single libvmaf build that
   scores adm on any vendor's compute device removes the per-vendor image
   matrix for the integer path. ADR-0726 accepted that matrix as a cost of

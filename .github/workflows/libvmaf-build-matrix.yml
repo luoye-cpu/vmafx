@@ -716,7 +716,8 @@ jobs:
       - name: Run Vulkan tests (lavapipe)
         if: ${{ matrix.vulkan && steps.impact.outputs.c_core == 'true' }}
         run: >-
-          sudo "$(command -v python3)" scripts/ci/run_meson_test.py
+          sudo env VMAFX_VULKAN_TEST_REQUIRE_DEVICE=1
+          "$(command -v python3)" scripts/ci/run_meson_test.py
           --meson-executable "$(command -v meson)" -- -C core/build
           --no-rebuild --print-errorlogs
           test_vulkan_adm_parity test_vmafx_import_vulkan_api test_vulkan_public_header_install

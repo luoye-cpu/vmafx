@@ -1,4 +1,4 @@
-/* Copyright 2026 luoye-cpu
+/* Copyright 2026 Lusoris
  * SPDX-License-Identifier: EUPL-1.2
  */
 #include "common.h"
@@ -14,6 +14,9 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#ifndef LOAD_LIBRARY_SEARCH_SYSTEM32
+#define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800
+#endif
 #else
 #include <dlfcn.h>
 #endif
@@ -100,22 +103,24 @@ static int loader_fail(int err)
     g_loader = NULL;
     memset(&vmafx_vk, 0, sizeof(vmafx_vk));
     g_loader_state = err;
-    pthread_mutex_unlock(&g_loader_lock);
+    (void)pthread_mutex_unlock(&g_loader_lock);
     return err;
 }
 
 int vmafx_vulkan_load(void)
 {
     int err = 0;
-    pthread_mutex_lock(&g_loader_lock);
+    const int lock_err = pthread_mutex_lock(&g_loader_lock);
+    if (lock_err)
+        return -lock_err;
     if (g_loader_state) {
         err = g_loader_state == 1 ? 0 : g_loader_state;
-        pthread_mutex_unlock(&g_loader_lock);
+        (void)pthread_mutex_unlock(&g_loader_lock);
         return err;
     }
 
 #ifdef _WIN32
-    g_loader = (void *)LoadLibraryA("vulkan-1.dll");
+    g_loader = (void *)LoadLibraryExW(L"vulkan-1.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
 #else
     g_loader = dlopen("libvulkan.so.1", RTLD_LAZY | RTLD_LOCAL);
     if (!g_loader)
@@ -149,7 +154,7 @@ int vmafx_vulkan_load(void)
     if (!vmafx_vk.CreateInstance)
         return loader_fail(-ENOSYS);
     g_loader_state = 1;
-    pthread_mutex_unlock(&g_loader_lock);
+    (void)pthread_mutex_unlock(&g_loader_lock);
     return 0;
 }
 
@@ -170,26 +175,18 @@ int vmafx_vulkan_resolve(VmafVulkanState *s)
     VMAFX_VK_ENTRY_LIST(X)
 #undef X
 
-    if (!s->fn.CreateInstance || !s->fn.EnumeratePhysicalDevices || !s->fn.CreateDevice ||
-        !s->fn.DestroyInstance)
+    int missing = 0;
+#define X(name)                                                                                    \
+    if (strcmp(#name, "GetInstanceProcAddr") != 0 &&                                               \
+        strcmp(#name, "EnumerateDeviceExtensionProperties") != 0 &&                                \
+        strcmp(#name, "ResetCommandBuffer") != 0 && strcmp(#name, "FreeCommandBuffers") != 0 &&    \
+        !s->fn.name)                                                                               \
+        missing = 1;
+    VMAFX_VK_ENTRY_LIST(X)
+#undef X
+    if (missing)
         return -ENOSYS;
     return 0;
-}
-
-void vmafx_vulkan_unload(void)
-{
-    pthread_mutex_lock(&g_loader_lock);
-    if (g_loader) {
-#ifdef _WIN32
-        FreeLibrary((HMODULE)g_loader);
-#else
-        dlclose(g_loader);
-#endif
-    }
-    g_loader = NULL;
-    g_loader_state = 0;
-    memset(&vmafx_vk, 0, sizeof(vmafx_vk));
-    pthread_mutex_unlock(&g_loader_lock);
 }
 
 const char *vmafx_vulkan_result_str(VkResult r)
@@ -275,9 +272,12 @@ static int bring_up_instance(VmafVulkanState *s)
     VkResult r = VK_ERROR_INCOMPATIBLE_DRIVER;
     for (unsigned i = 0; i < 3; i++) {
         app.apiVersion = want_api[i];
-        r = vmafx_vk.CreateInstance(&ici, NULL, &s->instance);
-        if (r == VK_SUCCESS)
+        VkInstance instance = VK_NULL_HANDLE;
+        r = vmafx_vk.CreateInstance(&ici, NULL, &instance);
+        if (r == VK_SUCCESS) {
+            s->instance = instance;
             return 0;
+        }
     }
     vmaf_log(VMAF_LOG_LEVEL_ERROR, "libvmaf[vulkan]: vkCreateInstance: %s\n",
              vmafx_vulkan_result_str(r));
@@ -372,6 +372,27 @@ static int require_shader_int64(VmafVulkanState *s)
     return -ENODEV;
 }
 
+/* The integer ADM shader binds nine storage buffers and dispatches 16x16
+ * invocations. Refuse a device before vkCreateDevice when its limits cannot
+ * express that workgroup, instead of failing later in pipeline creation. */
+static int require_compute_limits(const VmafVulkanState *s)
+{
+    const VkPhysicalDeviceLimits *limits = &s->props.limits;
+    if (limits->maxPerStageDescriptorStorageBuffers < 9u) {
+        vmaf_log(VMAF_LOG_LEVEL_ERROR,
+                 "libvmaf[vulkan]: %s supports %u storage buffers per stage, need 9\n",
+                 s->props.deviceName, limits->maxPerStageDescriptorStorageBuffers);
+        return -ENODEV;
+    }
+    if (limits->maxComputeWorkGroupInvocations < 256u || limits->maxComputeWorkGroupSize[0] < 16u ||
+        limits->maxComputeWorkGroupSize[1] < 16u) {
+        vmaf_log(VMAF_LOG_LEVEL_ERROR, "libvmaf[vulkan]: %s cannot run a 16x16 compute workgroup\n",
+                 s->props.deviceName);
+        return -ENODEV;
+    }
+    return 0;
+}
+
 static int bring_up_device(VmafVulkanState *s)
 {
     int err = find_compute_queue(s);
@@ -401,12 +422,14 @@ static int bring_up_device(VmafVulkanState *s)
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
     dci.pEnabledFeatures = &enabled;
-    const VkResult r = s->fn.CreateDevice(s->physical_device, &dci, NULL, &s->device);
+    VkDevice device = VK_NULL_HANDLE;
+    const VkResult r = s->fn.CreateDevice(s->physical_device, &dci, NULL, &device);
     if (r != VK_SUCCESS) {
         vmaf_log(VMAF_LOG_LEVEL_ERROR, "libvmaf[vulkan]: vkCreateDevice on %s: %s\n",
                  s->props.deviceName, vmafx_vulkan_result_str(r));
         return -EIO;
     }
+    s->device = device;
     s->fn.GetDeviceQueue(s->device, s->compute_queue_family, 0, &s->queue);
     return 0;
 }
@@ -418,7 +441,7 @@ static int release_partial_state(VmafVulkanState *s, int err)
             s->fn.DestroyDevice(s->device, NULL);
         if (s->instance && s->fn.DestroyInstance)
             s->fn.DestroyInstance(s->instance, NULL);
-        pthread_mutex_destroy(&s->queue_lock);
+        (void)pthread_mutex_destroy(&s->queue_lock);
         free(s);
     }
     return err;
@@ -458,6 +481,9 @@ int vmafx_vulkan_state_create(VmafVulkanState **state, int device_index)
     err = require_shader_int64(s);
     if (err)
         return release_partial_state(s, err);
+    err = require_compute_limits(s);
+    if (err)
+        return release_partial_state(s, err);
     err = bring_up_device(s);
     if (err)
         return release_partial_state(s, err);
@@ -471,20 +497,36 @@ int vmafx_vulkan_state_destroy(VmafVulkanState *s)
     if (!s)
         return -EINVAL;
     if (s->device) {
-        pthread_mutex_lock(&s->queue_lock);
-        const VkResult r = s->fn.DeviceWaitIdle(s->device);
-        pthread_mutex_unlock(&s->queue_lock);
-        if (r != VK_SUCCESS)
-            vmaf_log(VMAF_LOG_LEVEL_ERROR, "libvmaf[vulkan]: vkDeviceWaitIdle: %s\n",
-                     vmafx_vulkan_result_str(r));
+        const int lock_err = pthread_mutex_lock(&s->queue_lock);
+        if (lock_err) {
+            vmaf_log(VMAF_LOG_LEVEL_ERROR, "libvmaf[vulkan]: queue lock: %s\n", strerror(lock_err));
+        } else {
+            const VkResult r = s->fn.DeviceWaitIdle(s->device);
+            if (r != VK_SUCCESS)
+                vmaf_log(VMAF_LOG_LEVEL_ERROR, "libvmaf[vulkan]: vkDeviceWaitIdle: %s\n",
+                         vmafx_vulkan_result_str(r));
+            const int unlock_err = pthread_mutex_unlock(&s->queue_lock);
+            if (unlock_err)
+                vmaf_log(VMAF_LOG_LEVEL_ERROR, "libvmaf[vulkan]: queue unlock: %s\n",
+                         strerror(unlock_err));
+        }
     }
     if (s->device)
         s->fn.DestroyDevice(s->device, NULL);
     if (s->instance)
         s->fn.DestroyInstance(s->instance, NULL);
-    pthread_mutex_destroy(&s->queue_lock);
+    const int mtx_err = pthread_mutex_destroy(&s->queue_lock);
+    if (mtx_err)
+        vmaf_log(VMAF_LOG_LEVEL_ERROR, "libvmaf[vulkan]: queue destroy: %s\n", strerror(mtx_err));
     free(s);
     return 0;
+}
+
+static int memory_type_can_hold(const VmafVulkanState *s, uint32_t m, VkDeviceSize size)
+{
+    const VkMemoryType *type = &s->memprops.memoryTypes[m];
+    return type->heapIndex < s->memprops.memoryHeapCount &&
+           size <= s->memprops.memoryHeaps[type->heapIndex].size;
 }
 
 static uint32_t choose_buffer_memory_type(const VmafVulkanState *s, int host_visible,
@@ -495,15 +537,17 @@ static uint32_t choose_buffer_memory_type(const VmafVulkanState *s, int host_vis
     for (uint32_t m = 0; m < s->memprops.memoryTypeCount; m++) {
         if (!(mr.memoryTypeBits & (1u << m)))
             continue;
-        if (want >= 0 && (uint32_t)want == m)
+        if (want >= 0 && (uint32_t)want == m && memory_type_can_hold(s, m, mr.size))
             return m;
         const VkMemoryPropertyFlags flags = s->memprops.memoryTypes[m].propertyFlags;
         if (want < 0 && host_visible &&
             (flags &
              (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) ==
-                (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
+                (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) &&
+            memory_type_can_hold(s, m, mr.size))
             return m;
-        if (want < 0 && !host_visible && (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT))
+        if (want < 0 && !host_visible && (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
+            memory_type_can_hold(s, m, mr.size))
             return m;
     }
     return mtype;
@@ -515,26 +559,25 @@ int vmafx_vulkan_create_buffer(VmafVulkanState *s, VkDeviceSize size, int host_v
     if (!s || !out || !size)
         return -EINVAL;
 
-    out->buf = NULL;
-    out->mem = NULL;
-    out->mapped = NULL;
-    out->size = 0;
+    memset(out, 0, sizeof(*out));
+    VkBuffer buf = VK_NULL_HANDLE;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    void *mapped = NULL;
     VkBufferCreateInfo bci;
     memset(&bci, 0, sizeof(bci));
     bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     bci.size = size;
     bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    VkResult r = s->fn.CreateBuffer(s->device, &bci, NULL, &out->buf);
+    VkResult r = s->fn.CreateBuffer(s->device, &bci, NULL, &buf);
     if (r != VK_SUCCESS)
         return -ENOMEM;
 
     VkMemoryRequirements mr;
-    s->fn.GetBufferMemoryRequirements(s->device, out->buf, &mr);
+    s->fn.GetBufferMemoryRequirements(s->device, buf, &mr);
     const uint32_t mtype = choose_buffer_memory_type(s, host_visible, mr);
     if (mtype == 0xffffffff) {
-        s->fn.DestroyBuffer(s->device, out->buf, NULL);
-        out->buf = NULL;
+        s->fn.DestroyBuffer(s->device, buf, NULL);
         return -ENODEV;
     }
 
@@ -543,30 +586,33 @@ int vmafx_vulkan_create_buffer(VmafVulkanState *s, VkDeviceSize size, int host_v
     mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
     mai.allocationSize = mr.size;
     mai.memoryTypeIndex = mtype;
-    r = s->fn.AllocateMemory(s->device, &mai, NULL, &out->mem);
+    r = s->fn.AllocateMemory(s->device, &mai, NULL, &mem);
     if (r != VK_SUCCESS) {
-        s->fn.DestroyBuffer(s->device, out->buf, NULL);
-        out->buf = NULL;
+        s->fn.DestroyBuffer(s->device, buf, NULL);
         return -ENOMEM;
     }
-    r = s->fn.BindBufferMemory(s->device, out->buf, out->mem, 0);
-    if (r == VK_SUCCESS && host_visible)
-        r = s->fn.MapMemory(s->device, out->mem, 0, mr.size, 0, &out->mapped);
+    r = s->fn.BindBufferMemory(s->device, buf, mem, 0);
+    if (r == VK_SUCCESS && host_visible) {
+        void *mapped_out = NULL;
+        r = s->fn.MapMemory(s->device, mem, 0, mr.size, 0, &mapped_out);
+        if (r == VK_SUCCESS)
+            mapped = mapped_out;
+    }
     if (r != VK_SUCCESS) {
-        if (out->mapped)
-            s->fn.UnmapMemory(s->device, out->mem);
-        s->fn.FreeMemory(s->device, out->mem, NULL);
-        s->fn.DestroyBuffer(s->device, out->buf, NULL);
-        out->mem = NULL;
-        out->buf = NULL;
-        out->mapped = NULL;
+        if (mapped)
+            s->fn.UnmapMemory(s->device, mem);
+        s->fn.FreeMemory(s->device, mem, NULL);
+        s->fn.DestroyBuffer(s->device, buf, NULL);
         return -ENOMEM;
     }
     if (host_visible)
-        memset(out->mapped, 0, (size_t)mr.size);
+        memset(mapped, 0, (size_t)mr.size);
     /* Descriptor ranges with VK_WHOLE_SIZE cover the requested buffer size,
      * not the driver's padded allocation. Keep this as the value callers
      * compare against maxStorageBufferRange; mr.size may be larger. */
+    out->buf = buf;
+    out->mem = mem;
+    out->mapped = mapped;
     out->size = size;
     return 0;
 }

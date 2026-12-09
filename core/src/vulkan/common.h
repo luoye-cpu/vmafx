@@ -71,7 +71,6 @@ typedef struct VmafxVulkanBuffer {
 /* All functions return 0 or a negative errno. */
 int vmafx_vulkan_load(void);                  /* resolve the loader, once */
 int vmafx_vulkan_resolve(VmafVulkanState *s); /* fill the table against an instance */
-void vmafx_vulkan_unload(void);
 
 int vmafx_vulkan_state_create(VmafVulkanState **state, int device_index);
 int vmafx_vulkan_state_destroy(VmafVulkanState *state);

@@ -15,10 +15,10 @@
  * bits, the per-scale numerators and denominators of `debug=true`
  * included.
  *
- * The shader requires shaderInt64 only, so the twin runs on devices the
- * SYCL float_adm twin cannot serve (Intel iGPUs reporting
- * shaderFloat64 = 0); the PoC validated the same module bit-exact on an
- * RTX 5080, an RTX 4060 Laptop and a Raptor Lake iGPU (issue #3319).
+ * The shader requires shaderInt64 only, so the twin runs on Vulkan devices
+ * without depending on the DPC++ runtime; the PoC validated the same module
+ * bit-exact on an RTX 5080, an RTX 4060 Laptop and a Raptor Lake iGPU
+ * (issue #3319).
  *
  * Skip behaviour: only a missing Vulkan loader / device / shaderInt64
  * capability (-ENOENT or -ENODEV) skips the Vulkan leg. Setup failures such
@@ -31,6 +31,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "test.h"
@@ -41,6 +42,10 @@
 #include "libvmaf/libvmaf.h"
 #include "libvmaf/libvmaf_vulkan.h"
 #include "libvmaf/picture.h"
+
+#ifndef VMAFX_TEST_PRIVATE_REGISTRY
+#define VMAFX_TEST_PRIVATE_REGISTRY 1
+#endif
 
 /* NOLINTBEGIN(modernize-use-nullptr): C translation unit. The fork builds C as
  * C23, where clang-tidy also proposes the `nullptr` keyword, but MSVC's
@@ -142,9 +147,17 @@ static char *feed_one_frame(VmafContext *vmaf, const Fixture *fx)
 {
     VmafPicture ref;
     VmafPicture dist;
-    mu_assert("fill reference failed", !fill_picture(&ref, fx, false));
-    mu_assert("fill distorted failed", !fill_picture(&dist, fx, true));
-    mu_assert("vmaf_read_pictures failed", !vmaf_read_pictures(vmaf, &ref, &dist, 0u));
+    int err = fill_picture(&ref, fx, false);
+    if (err)
+        return "fill reference failed";
+    err = fill_picture(&dist, fx, true);
+    if (err) {
+        (void)vmaf_picture_unref(&ref);
+        return "fill distorted failed";
+    }
+    err = vmaf_read_pictures(vmaf, &ref, &dist, 0u);
+    if (err)
+        return "vmaf_read_pictures failed";
     return NULL;
 }
 
@@ -155,6 +168,15 @@ typedef struct {
     VmafVulkanState *vk_state;
 } AdmRun;
 
+/* Ordinary device-free runs keep the skip. The dedicated Vulkan lane sets
+ * this flag so a missing lavapipe fails the acceptance gate instead of
+ * silently skipping the only parity comparison. */
+static int require_vulkan_device(void)
+{
+    const char *value = getenv("VMAFX_VULKAN_TEST_REQUIRE_DEVICE");
+    return value && *value && strcmp(value, "0") != 0;
+}
+
 /* Create the context (and the Vulkan state for the Vulkan twin). `*skipped`
  * is set when the Vulkan leg finds no device. */
 static char *adm_run_init(AdmRun *run, int *skipped)
@@ -163,6 +185,10 @@ static char *adm_run_init(AdmRun *run, int *skipped)
         VmafVulkanConfiguration vk_cfg = {.device_index = -1, .flags = 0};
         const int vk_err = vmaf_vulkan_state_init(&run->vk_state, vk_cfg);
         if (vk_err == -ENOENT || vk_err == -ENODEV) {
+            if (require_vulkan_device()) {
+                (void)fprintf(stderr, "[fail: Vulkan device required, init returned %d] ", vk_err);
+                return "Vulkan device required by VMAFX_VULKAN_TEST_REQUIRE_DEVICE";
+            }
             (void)fprintf(stderr, "[skip: no Vulkan device] ");
             mu_skipped = 1;
             *skipped = 1;
@@ -183,7 +209,8 @@ static char *adm_run_init(AdmRun *run, int *skipped)
 }
 
 /* Open the run with `opts` (NULL for defaults). vmaf_use_feature() consumes
- * the dictionary; it is freed here when the run never gets that far. */
+ * the dictionary even when registration fails for a known extractor, so only
+ * the pre-registration path frees it here. */
 static char *adm_run_open(AdmRun *run, VmafFeatureDictionary *opts, int *skipped)
 {
     *skipped = 0;
@@ -194,9 +221,6 @@ static char *adm_run_open(AdmRun *run, VmafFeatureDictionary *opts, int *skipped
     }
     const char *name = run->use_vulkan ? "adm_vulkan" : "adm";
     const int err = vmaf_use_feature(run->vmaf, name, opts);
-    if (err) {
-        (void)vmaf_feature_dictionary_free(&opts);
-    }
     mu_assert("vmaf_use_feature failed", !err);
     return NULL;
 }
@@ -333,6 +357,7 @@ static char *check_exact(const char *what, const Fixture *fx,
     return msg ? msg : compare_runs(what, fx, keys, count, cpu, vk);
 }
 
+#if VMAFX_TEST_PRIVATE_REGISTRY
 static bool same_text(const char *a, const char *b)
 {
     if (!a || !b)
@@ -389,6 +414,7 @@ static char *test_adm_vulkan_option_table_matches_cpu(void)
     }
     return NULL;
 }
+#endif /* VMAFX_TEST_PRIVATE_REGISTRY */
 
 /* The exact cases, one per fixture; the debug case carries the per-scale
  * sums (the strongest bit-exactness witness). The non-default-option and
@@ -444,10 +470,14 @@ static int read_plane(FILE *f, VmafPicture *pic, unsigned plane)
 
 static char *read_file_frame(FILE *f, const FileFixture *fx, VmafPicture *pic)
 {
-    mu_assert("picture alloc failed",
-              !vmaf_picture_alloc(pic, VMAF_PIX_FMT_YUV420P, 8u, fx->w, fx->h));
-    for (unsigned p = 0; p < 3u; p++)
-        mu_assert("fixture truncated", !read_plane(f, pic, p));
+    if (vmaf_picture_alloc(pic, VMAF_PIX_FMT_YUV420P, 8u, fx->w, fx->h))
+        return "picture alloc failed";
+    for (unsigned p = 0; p < 3u; p++) {
+        if (read_plane(f, pic, p)) {
+            (void)vmaf_picture_unref(pic);
+            return "fixture truncated";
+        }
+    }
     return NULL;
 }
 
@@ -484,8 +514,11 @@ static char *run_adm_file(bool use_vulkan, const FileFixture *fx, VmafFeatureDic
         VmafPicture ref;
         VmafPicture dist;
         msg = read_file_frame(fref, fx, &ref);
-        if (!msg)
+        if (!msg) {
             msg = read_file_frame(fdis, fx, &dist);
+            if (msg)
+                (void)vmaf_picture_unref(&ref);
+        }
         if (!msg) {
             const int err = vmaf_read_pictures(run.vmaf, &ref, &dist, i);
             if (err) {
@@ -597,6 +630,7 @@ static char *test_adm_vulkan_10bit_refused(void)
  * option set must be refused cleanly (the CPU twin scores it — the
  * options plumbed through check_default_configuration are a #3319 known
  * follow-up). Assert the refusal instead of comparing scores. */
+#if VMAFX_TEST_PRIVATE_REGISTRY
 static char *test_adm_vulkan_10bit_falls_back(void)
 {
     VmafFeatureExtractor *vk = vmaf_get_feature_extractor_by_name("adm_vulkan");
@@ -611,6 +645,7 @@ static char *test_adm_vulkan_10bit_falls_back(void)
     mu_assert("8-bit 4:2:0 adm_vulkan must probe as supported", eight_bit == 0);
     return NULL;
 }
+#endif /* VMAFX_TEST_PRIVATE_REGISTRY */
 
 static char *test_adm_vulkan_model_options_refused(void)
 {
@@ -635,14 +670,18 @@ static char *test_adm_vulkan_model_options_refused(void)
 
 char *run_tests(void)
 {
+#if VMAFX_TEST_PRIVATE_REGISTRY
     mu_run_test(test_adm_vulkan_option_table_matches_cpu);
+#endif
     mu_run_test(test_adm_vulkan_textured_debug_exact);
     mu_run_test(test_adm_vulkan_row_overflow_debug_exact);
     mu_run_test(test_adm_vulkan_sparse_debug_exact);
     mu_run_test(test_adm_vulkan_fixture576_debug_exact);
     mu_run_test(test_adm_vulkan_fixture640_debug_exact);
     mu_run_test(test_adm_vulkan_10bit_refused);
+#if VMAFX_TEST_PRIVATE_REGISTRY
     mu_run_test(test_adm_vulkan_10bit_falls_back);
+#endif
     mu_run_test(test_adm_vulkan_model_options_refused);
     return NULL;
 }

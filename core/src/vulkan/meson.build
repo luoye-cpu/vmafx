@@ -99,7 +99,7 @@ libvmaf_vulkan_static_lib = static_library(
     vulkan_sources + files('../feature/vulkan/integer_adm_vulkan.c'),
     include_directories : [libvmaf_inc, vmaf_base_include, vulkan_gen_include],
     c_args : vmaf_cflags_common + ['-DVK_NO_PROTOTYPES'],
-    dependencies : [pthread_dependency, vulkan_target_deps],
+    dependencies : [pthread_dependency, stdatomic_dependency, vulkan_target_deps],
     pic : true,
     install : false,
 )

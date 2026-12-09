@@ -1,4 +1,4 @@
-/* Copyright 2026 luoye-cpu
+/* Copyright 2026 Lusoris
  * SPDX-License-Identifier: EUPL-1.2
  */
 #ifndef LIBVMAF_SRC_VULKAN_VULKAN_LOADER_H_
