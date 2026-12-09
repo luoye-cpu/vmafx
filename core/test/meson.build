@@ -5715,11 +5715,13 @@ test('test_gpu_picture_pool_alloc_failure', test_gpu_picture_pool_alloc_failure,
 # loader / device is visible. Compiled only with enable_vulkan=true; the
 # executable is inert without the backend, so the build surface stays honest.
 if is_vulkan_enabled
+vulkan_private_registry_args = vmaf_default_library == 'shared' ? [] : ['-DVMAFX_TEST_PRIVATE_REGISTRY=1']
 test_vulkan_adm_parity = executable('test_vulkan_adm_parity',
     ['test.c', 'test_vulkan_adm_parity.c'],
     include_directories : [libvmaf_inc, test_inc, include_directories('../src/')],
     c_args : vmaf_cflags_common +
-             ['-DVULKAN_ADM_TESTDATA_DIR="' + join_paths(meson.project_source_root(), '../testdata') + '"'],
+             ['-DVULKAN_ADM_TESTDATA_DIR="' + join_paths(meson.project_source_root(), '../testdata') + '"'] +
+             vulkan_private_registry_args,
     link_with : vmaf_test_link,
     dependencies: [pthread_dependency, math_lib, vulkan_target_deps],
     kwargs : test_link_kwargs,

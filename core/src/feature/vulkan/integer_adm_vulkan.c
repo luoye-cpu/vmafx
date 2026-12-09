@@ -564,7 +564,32 @@ static int check_storage_buffer_range(const AdmVulkanState *s, const char *name,
     return -ENODEV;
 }
 
-static int create_accum_buffers(AdmVulkanState *s)
+static int check_work_buffer_sizes(const AdmVulkanState *s)
+{
+    const VkDeviceSize src_row_bytes = (VkDeviceSize)(((s->w + 3u) >> 2) * 4u);
+    const VkDeviceSize src_size = src_row_bytes * s->h;
+    const VkDeviceSize dwt_size = (VkDeviceSize)s->w * 2 * s->half_h0 * 4;
+    const VkDeviceSize band_size = (VkDeviceSize)4 * s->buf_stride * s->half_h0 * 4;
+    const VkDeviceSize csf_size = (VkDeviceSize)3 * s->buf_stride * s->half_h0 * 4;
+    int err = check_storage_buffer_range(s, "src_ref", src_size);
+    if (!err)
+        err = check_storage_buffer_range(s, "src_dis", src_size);
+    if (!err)
+        err = check_storage_buffer_range(s, "dwt_tmp_ref", dwt_size);
+    if (!err)
+        err = check_storage_buffer_range(s, "dwt_tmp_dis", dwt_size);
+    if (!err)
+        err = check_storage_buffer_range(s, "ref_band", band_size);
+    if (!err)
+        err = check_storage_buffer_range(s, "dis_band", band_size);
+    if (!err)
+        err = check_storage_buffer_range(s, "csf_f", csf_size);
+    if (!err)
+        err = check_storage_buffer_range(s, "div_lookup", (VkDeviceSize)ADM_DIV_LOOKUP_SIZE * 4);
+    return err;
+}
+
+static int set_accum_geometry(AdmVulkanState *s)
 {
     for (int sc = 0; sc < ADM_NUM_SCALES; sc++) {
         int top = (int)((double)s->scale_hh[sc] * ADM_BORDER_FACTOR - 0.5);
@@ -582,8 +607,19 @@ static int create_accum_buffers(AdmVulkanState *s)
                      s->wg_count[sc], s->vk->props.limits.maxComputeWorkGroupCount[0]);
             return -ENODEV;
         }
-        int err = vmafx_vulkan_create_buffer(s->vk, (VkDeviceSize)s->wg_count[sc] * 6 * 8, true,
-                                             &s->accum[sc]);
+        const int err =
+            check_storage_buffer_range(s, "accum", (VkDeviceSize)s->wg_count[sc] * 6 * 8);
+        if (err)
+            return err;
+    }
+    return 0;
+}
+
+static int create_accum_buffers(AdmVulkanState *s)
+{
+    for (int sc = 0; sc < ADM_NUM_SCALES; sc++) {
+        const int err = vmafx_vulkan_create_buffer(s->vk, (VkDeviceSize)s->wg_count[sc] * 6 * 8,
+                                                   true, &s->accum[sc]);
         if (err)
             return err;
     }
@@ -594,7 +630,12 @@ static int create_work_buffers(AdmVulkanState *s)
 {
     const unsigned w = s->w, h = s->h;
     const VkDeviceSize src_row_bytes = (VkDeviceSize)(((w + 3u) >> 2) * 4u);
-    int err = vmafx_vulkan_create_buffer(s->vk, src_row_bytes * h, true, &s->src_ref);
+    int err = check_work_buffer_sizes(s);
+    if (!err)
+        err = set_accum_geometry(s);
+    if (err)
+        return err;
+    err = vmafx_vulkan_create_buffer(s->vk, src_row_bytes * h, true, &s->src_ref);
     if (!err)
         err = vmafx_vulkan_create_buffer(s->vk, src_row_bytes * h, true, &s->src_dis);
     if (!err)
@@ -617,24 +658,6 @@ static int create_work_buffers(AdmVulkanState *s)
                                          &s->div_lookup);
     if (!err)
         err = create_accum_buffers(s);
-    if (!err)
-        err = check_storage_buffer_range(s, "src_ref", s->src_ref.size);
-    if (!err)
-        err = check_storage_buffer_range(s, "src_dis", s->src_dis.size);
-    if (!err)
-        err = check_storage_buffer_range(s, "dwt_tmp_ref", s->dwt_tmp_ref.size);
-    if (!err)
-        err = check_storage_buffer_range(s, "dwt_tmp_dis", s->dwt_tmp_dis.size);
-    if (!err)
-        err = check_storage_buffer_range(s, "ref_band", s->ref_band.size);
-    if (!err)
-        err = check_storage_buffer_range(s, "dis_band", s->dis_band.size);
-    if (!err)
-        err = check_storage_buffer_range(s, "csf_f", s->csf_f.size);
-    if (!err)
-        err = check_storage_buffer_range(s, "div_lookup", s->div_lookup.size);
-    for (int sc = 0; sc < ADM_NUM_SCALES && !err; sc++)
-        err = check_storage_buffer_range(s, "accum", s->accum[sc].size);
     return err;
 }
 
@@ -1007,6 +1030,13 @@ static int record_frame(AdmVulkanState *s)
     }
     for (int sc = 0; sc < ADM_NUM_SCALES; sc++)
         dispatch_scale(s, sc);
+    VkMemoryBarrier host_barrier;
+    memset(&host_barrier, 0, sizeof(host_barrier));
+    host_barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    host_barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    host_barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    s->vk->fn.CmdPipelineBarrier(s->cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &host_barrier, 0, NULL, 0, NULL);
     r = s->vk->fn.EndCommandBuffer(s->cmd);
     if (r != VK_SUCCESS) {
         vmaf_log(VMAF_LOG_LEVEL_ERROR, "integer_adm_vulkan: vkEndCommandBuffer: %s\n",
@@ -1164,12 +1194,14 @@ static int emit_scores(AdmVulkanState *s, VmafFeatureCollector *feature_collecto
     values[value_count++] = (VmafNamedScore){value_names[0], score};
     for (int sc = 0; sc < ADM_NUM_SCALES; sc++)
         values[value_count++] = (VmafNamedScore){value_names[1 + sc], scale_scores[sc]};
-    values[value_count++] = (VmafNamedScore){value_names[5], score};
-    values[value_count++] = (VmafNamedScore){value_names[6], num};
-    values[value_count++] = (VmafNamedScore){value_names[7], den};
-    for (int sc = 0; sc < ADM_NUM_SCALES; sc++) {
-        values[value_count++] = (VmafNamedScore){value_names[8 + sc * 2], num_scale[sc]};
-        values[value_count++] = (VmafNamedScore){value_names[9 + sc * 2], den_scale[sc]};
+    if (s->debug) {
+        values[value_count++] = (VmafNamedScore){value_names[5], score};
+        values[value_count++] = (VmafNamedScore){value_names[6], num};
+        values[value_count++] = (VmafNamedScore){value_names[7], den};
+        for (int sc = 0; sc < ADM_NUM_SCALES; sc++) {
+            values[value_count++] = (VmafNamedScore){value_names[8 + sc * 2], num_scale[sc]};
+            values[value_count++] = (VmafNamedScore){value_names[9 + sc * 2], den_scale[sc]};
+        }
     }
 
     return vmaf_feature_emit_finite_scores(feature_collector, s->feature_name_dict, "integer_adm",
@@ -1221,14 +1253,28 @@ static const char *provided_features[] = {
     NULL,
 };
 
-/* ADR-1324: model dispatch probes this before it selects the twin. The
- * draft reads 8-bit 4:2:0 only, so any other picture falls back to the CPU
- * ADM instead of failing the whole model. */
+/* Model dispatch probes this before it selects the twin. A device that
+ * cannot bind nine storage buffers or launch a 16x16 workgroup is not a
+ * usable integer-ADM device; return -ENOTSUP so a model-selected context
+ * falls back to the CPU twin instead of failing the model. A direct
+ * vmaf_use_feature("adm_vulkan") never calls this hook and keeps the
+ * backend's explicit -ENODEV from init(). */
+static int vulkan_adm_limits_supported(const VmafVulkanState *vk)
+{
+    if (!vk)
+        return 1;
+    const VkPhysicalDeviceLimits *limits = &vk->props.limits;
+    return limits->maxPerStageDescriptorStorageBuffers >= 9u &&
+           limits->maxComputeWorkGroupInvocations >= 256u &&
+           limits->maxComputeWorkGroupSize[0] >= 16u && limits->maxComputeWorkGroupSize[1] >= 16u;
+}
+
 static int check_context_vulkan(VmafFeatureExtractor *fex, enum VmafPixelFormat pix_fmt,
                                 unsigned bpc, unsigned w, unsigned h)
 {
-    (void)fex;
     if (bpc != 8 || pix_fmt != VMAF_PIX_FMT_YUV420P)
+        return -ENOTSUP;
+    if (!vulkan_adm_limits_supported(fex->vulkan_state))
         return -ENOTSUP;
     return adm_frame_size_check("integer_adm_vulkan", w, h) ? -ENOTSUP : 0;
 }
