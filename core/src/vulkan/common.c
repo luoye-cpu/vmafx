@@ -89,6 +89,16 @@ static int g_loader_state; /* 0 uninitialised, 1 ready, negative errno */
 
 static void *g_loader;
 
+/* Diagnostic/test override for the loader name. Production callers leave it
+ * unset, so the platform loader below is used. The loader-error tests set it
+ * to drive the -ENOENT and -EIO branches without hiding the system loader
+ * from every other test in the same process. */
+static const char *loader_name_override(void)
+{
+    const char *name = getenv("VMAFX_VULKAN_LOADER");
+    return name && *name ? name : NULL;
+}
+
 /* Called with g_loader_lock held. Records the sticky failure, releases the
  * loader, and returns err so each caller can `return loader_fail(err)` without
  * a jump label. */
@@ -127,11 +137,20 @@ int vmafx_vulkan_load(void)
         return err;
     }
 
+    const char *const override = loader_name_override();
 #ifdef _WIN32
-    g_loader = (void *)LoadLibraryExW(L"vulkan-1.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (override) {
+        wchar_t wide[512];
+        if (!MultiByteToWideChar(CP_UTF8, 0, override, -1, wide,
+                                 (int)(sizeof(wide) / sizeof(wide[0]))))
+            return loader_fail(-ENOENT);
+        g_loader = (void *)LoadLibraryExW(wide, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    } else {
+        g_loader = (void *)LoadLibraryExW(L"vulkan-1.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
 #else
-    g_loader = dlopen("libvulkan.so.1", RTLD_LAZY | RTLD_LOCAL);
-    if (!g_loader)
+    g_loader = dlopen(override ? override : "libvulkan.so.1", RTLD_LAZY | RTLD_LOCAL);
+    if (!g_loader && !override)
         g_loader = dlopen("libvulkan.so.2", RTLD_LAZY | RTLD_LOCAL);
 #endif
     if (!g_loader)

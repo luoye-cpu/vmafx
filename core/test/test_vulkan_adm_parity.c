@@ -48,6 +48,10 @@
 #define VMAFX_TEST_PRIVATE_REGISTRY 1
 #endif
 
+#if VMAFX_TEST_PRIVATE_REGISTRY
+#include "vulkan/common.h"
+#endif
+
 /* NOLINTBEGIN(modernize-use-nullptr): C translation unit. The fork builds C as
  * C23, where clang-tidy also proposes the `nullptr` keyword, but MSVC's
  * documented /std:clatest C23 feature set does not include `nullptr` and the
@@ -179,19 +183,21 @@ static int require_vulkan_device(void)
 }
 
 /* Create the context (and the Vulkan state for the Vulkan twin). `*skipped`
- * is set when the Vulkan leg finds no device. */
-static char *adm_run_init(AdmRun *run, int *skipped)
+ * is set when the Vulkan leg finds no device. The initializer is a parameter
+ * so the loader-error cases can exercise this exact skip decision without a
+ * real loader. */
+typedef int (*VulkanStateInitFn)(VmafVulkanState **, VmafVulkanConfiguration);
+static char *adm_run_init_with(AdmRun *run, int *skipped, VulkanStateInitFn init_fn)
 {
     if (run->use_vulkan) {
         VmafVulkanConfiguration vk_cfg = {.device_index = -1, .flags = 0};
-        const int vk_err = vmaf_vulkan_state_init(&run->vk_state, vk_cfg);
+        const int vk_err = init_fn(&run->vk_state, vk_cfg);
         if (vk_err == -ENOENT || vk_err == -ENODEV) {
             if (require_vulkan_device()) {
                 (void)fprintf(stderr, "[fail: Vulkan device required, init returned %d] ", vk_err);
                 return "Vulkan device required by VMAFX_VULKAN_TEST_REQUIRE_DEVICE";
             }
             (void)fprintf(stderr, "[skip: no Vulkan device] ");
-            mu_skipped = 1;
             *skipped = 1;
             return NULL;
         }
@@ -207,6 +213,14 @@ static char *adm_run_init(AdmRun *run, int *skipped)
                   !vmaf_vulkan_import_state(run->vmaf, run->vk_state));
     }
     return NULL;
+}
+
+static char *adm_run_init(AdmRun *run, int *skipped)
+{
+    char *msg = adm_run_init_with(run, skipped, vmaf_vulkan_state_init);
+    if (*skipped)
+        mu_skipped = 1;
+    return msg;
 }
 
 /* Open the run with `opts` (NULL for defaults). vmaf_use_feature() consumes
@@ -685,6 +699,84 @@ static char *test_adm_vulkan_oversized_frame_falls_back(void)
 }
 #endif /* VMAFX_TEST_PRIVATE_REGISTRY */
 
+#if VMAFX_TEST_PRIVATE_REGISTRY
+/* The 256x144 fixture needs 180 workgroups in X (3 * 60 rows), so lowering
+ * the device limit to 1 guarantees the stage-3 check runs. The other limits
+ * stay real, so this can only be refused by set_accum_geometry(), not by the
+ * bring-up capability gate. */
+static char *test_adm_vulkan_stage3_limit_refused(void)
+{
+    VmafVulkanConfiguration vk_cfg = {.device_index = -1, .flags = 0};
+    VmafVulkanState *state = NULL;
+    int err = vmaf_vulkan_state_init(&state, vk_cfg);
+    if (err == -ENOENT || err == -ENODEV) {
+        if (require_vulkan_device()) {
+            (void)fprintf(stderr, "[fail: Vulkan device required, init returned %d] ", err);
+            return "Vulkan device required by VMAFX_VULKAN_TEST_REQUIRE_DEVICE";
+        }
+        (void)fprintf(stderr, "[skip: no Vulkan device] ");
+        mu_skipped = 1;
+        return NULL;
+    }
+    mu_assert("vmaf_vulkan_state_init failed", !err && state);
+
+    VmafContext *vmaf = NULL;
+    VmafConfiguration cfg = {.log_level = VMAF_LOG_LEVEL_NONE};
+    mu_assert("vmaf_init failed", !vmaf_init(&vmaf, cfg));
+    mu_assert("vmaf_vulkan_import_state failed", !vmaf_vulkan_import_state(vmaf, state));
+
+    /* Leave every limit but the stage-3 dispatch width at its real value. */
+    state->props.limits.maxComputeWorkGroupCount[0] = 1u;
+    mu_assert("vmaf_use_feature failed", !vmaf_use_feature(vmaf, "adm_vulkan", NULL));
+
+    Fixture fx = {.w = FIXTURE_W, .h = FIXTURE_H, .bpc = 8};
+    VmafPicture ref;
+    VmafPicture dist;
+    mu_assert("fill reference failed", !fill_picture(&ref, &fx, false));
+    mu_assert("fill distorted failed", !fill_picture(&dist, &fx, true));
+    err = vmaf_read_pictures(vmaf, &ref, &dist, 0u);
+    mu_assert("stage-3 dispatch limit must refuse with -ENODEV", err == -ENODEV);
+    mu_assert("vmaf_close failed", !vmaf_close(vmaf));
+    vmaf_vulkan_state_free(&state);
+    mu_assert("state must be released", state == NULL);
+    return NULL;
+}
+#endif /* VMAFX_TEST_PRIVATE_REGISTRY */
+
+static int init_broken_loader(VmafVulkanState **state, VmafVulkanConfiguration cfg)
+{
+    (void)state;
+    (void)cfg;
+    return -EIO;
+}
+
+static int init_missing_loader(VmafVulkanState **state, VmafVulkanConfiguration cfg)
+{
+    (void)state;
+    (void)cfg;
+    return -ENOENT;
+}
+
+/* The loader-error contract is expressed by this exact skip decision: -EIO
+ * must fail, only -ENOENT/-ENODEV may skip. A missing loader is optional in
+ * this process because the dedicated loader tests drive the real branches. */
+static char *test_adm_vulkan_loader_errors_not_skipped(void)
+{
+    AdmRun broken = {.use_vulkan = true};
+    int skipped = 0;
+    char *msg = adm_run_init_with(&broken, &skipped, init_broken_loader);
+    mu_assert("broken loader must fail", msg != NULL);
+    mu_assert("broken loader must not set skipped", skipped == 0);
+
+    if (!require_vulkan_device()) {
+        AdmRun missing = {.use_vulkan = true};
+        skipped = 0;
+        msg = adm_run_init_with(&missing, &skipped, init_missing_loader);
+        mu_assert("missing loader must skip", !msg && skipped);
+    }
+    return NULL;
+}
+
 static char *test_adm_vulkan_model_options_refused(void)
 {
     AdmRun run = {.use_vulkan = true};
@@ -710,6 +802,7 @@ static char *test_adm_vulkan_model_options_refused(void)
 
 char *run_tests(void)
 {
+    mu_run_test(test_adm_vulkan_loader_errors_not_skipped);
 #if VMAFX_TEST_PRIVATE_REGISTRY
     mu_run_test(test_adm_vulkan_option_table_matches_cpu);
 #endif
@@ -722,6 +815,7 @@ char *run_tests(void)
 #if VMAFX_TEST_PRIVATE_REGISTRY
     mu_run_test(test_adm_vulkan_10bit_falls_back);
     mu_run_test(test_adm_vulkan_oversized_frame_falls_back);
+    mu_run_test(test_adm_vulkan_stage3_limit_refused);
 #endif
     mu_run_test(test_adm_vulkan_model_options_refused);
     return NULL;

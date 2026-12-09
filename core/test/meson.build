@@ -5729,6 +5729,26 @@ test_vulkan_adm_parity = executable('test_vulkan_adm_parity',
 test('test_vulkan_adm_parity', test_vulkan_adm_parity,
     suite : ['fast', 'gpu'],
     is_parallel : false)
+
+# ADR-3402 / #3794: the loader failures must stay distinct. A missing loader
+# is a skip (-ENOENT); a loader without vkGetInstanceProcAddr is a hard
+# failure (-EIO), never a skip. Each case is a fresh process because the
+# loader state in common.c is sticky.
+test_vulkan_loader_failure = executable('test_vulkan_loader_failure',
+    ['test.c', 'test_vulkan_loader_failure.c'],
+    include_directories : [libvmaf_inc, test_inc, include_directories('../src/')],
+    link_with : vmaf_test_link,
+    dependencies : [stdatomic_dependency, pthread_dependency, math_lib, vulkan_target_deps],
+    kwargs : test_link_kwargs,
+)
+test('test_vulkan_loader_missing', test_vulkan_loader_failure,
+    env : ['VMAFX_VULKAN_LOADER_KIND=missing'],
+    suite : ['fast'],
+    timeout : 60)
+test('test_vulkan_loader_broken', test_vulkan_loader_failure,
+    env : ['VMAFX_VULKAN_LOADER_KIND=broken'],
+    suite : ['fast'],
+    timeout : 60)
 endif
 
 if get_option('enable_cuda')
