@@ -4,6 +4,7 @@
 #include "common.h"
 
 #include "libvmaf/libvmaf_vulkan.h"
+#include "libvmaf/vmaf_assert.h"
 
 #include "log.h"
 
@@ -113,6 +114,7 @@ int vmafx_vulkan_load(void)
     const int lock_err = pthread_mutex_lock(&g_loader_lock);
     if (lock_err)
         return -lock_err;
+    VMAF_ASSERT_DEBUG(g_loader_state != 1 || vmafx_vk.GetInstanceProcAddr != NULL);
     if (g_loader_state) {
         err = g_loader_state == 1 ? 0 : g_loader_state;
         (void)pthread_mutex_unlock(&g_loader_lock);
@@ -162,6 +164,7 @@ int vmafx_vulkan_resolve(VmafVulkanState *s)
 {
     if (!s || !s->instance)
         return -EINVAL;
+    VMAF_ASSERT_DEBUG(vmafx_vk.GetInstanceProcAddr != NULL);
 
     /* Start from the loader bootstrap. Resolve every entry against this
      * state's instance; another state may use a different instance. */
@@ -451,6 +454,7 @@ int vmafx_vulkan_state_create(VmafVulkanState **state, int device_index)
 {
     if (!state)
         return -EINVAL;
+    VMAF_ASSERT_DEBUG(*state == NULL);
     int err = vmafx_vulkan_load();
     if (err)
         return err;
@@ -496,6 +500,7 @@ int vmafx_vulkan_state_destroy(VmafVulkanState *s)
 {
     if (!s)
         return -EINVAL;
+    VMAF_ASSERT_DEBUG(s->device == VK_NULL_HANDLE || s->fn.DeviceWaitIdle != NULL);
     if (s->device) {
         const int lock_err = pthread_mutex_lock(&s->queue_lock);
         if (lock_err) {
@@ -553,6 +558,18 @@ static uint32_t choose_buffer_memory_type(const VmafVulkanState *s, int host_vis
     return mtype;
 }
 
+static VkResult map_buffer_memory(VmafVulkanState *s, VkDeviceMemory mem, VkDeviceSize size,
+                                  void **mapped)
+{
+    void *p = NULL;
+    const VkResult r = s->fn.MapMemory(s->device, mem, 0, size, 0, &p);
+    if (r != VK_SUCCESS)
+        return r;
+    *mapped = p;
+    memset(p, 0, (size_t)size);
+    return VK_SUCCESS;
+}
+
 int vmafx_vulkan_create_buffer(VmafVulkanState *s, VkDeviceSize size, int host_visible,
                                VmafxVulkanBuffer *out)
 {
@@ -592,12 +609,8 @@ int vmafx_vulkan_create_buffer(VmafVulkanState *s, VkDeviceSize size, int host_v
         return -ENOMEM;
     }
     r = s->fn.BindBufferMemory(s->device, buf, mem, 0);
-    if (r == VK_SUCCESS && host_visible) {
-        void *mapped_out = NULL;
-        r = s->fn.MapMemory(s->device, mem, 0, mr.size, 0, &mapped_out);
-        if (r == VK_SUCCESS)
-            mapped = mapped_out;
-    }
+    if (r == VK_SUCCESS && host_visible)
+        r = map_buffer_memory(s, mem, mr.size, &mapped);
     if (r != VK_SUCCESS) {
         if (mapped)
             s->fn.UnmapMemory(s->device, mem);
@@ -605,8 +618,6 @@ int vmafx_vulkan_create_buffer(VmafVulkanState *s, VkDeviceSize size, int host_v
         s->fn.DestroyBuffer(s->device, buf, NULL);
         return -ENOMEM;
     }
-    if (host_visible)
-        memset(mapped, 0, (size_t)mr.size);
     /* Descriptor ranges with VK_WHOLE_SIZE cover the requested buffer size,
      * not the driver's padded allocation. Keep this as the value callers
      * compare against maxStorageBufferRange; mr.size may be larger. */

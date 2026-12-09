@@ -489,6 +489,18 @@ typedef struct AdmFileResults {
     double values[FILE_FRAMES][MAX_KEYS];
 } AdmFileResults;
 
+static char *read_frame_pair(FILE *fref, FILE *fdis, const FileFixture *fx, VmafPicture *ref,
+                             VmafPicture *dist)
+{
+    char *msg = read_file_frame(fref, fx, ref);
+    if (msg)
+        return msg;
+    msg = read_file_frame(fdis, fx, dist);
+    if (msg)
+        (void)vmaf_picture_unref(ref);
+    return msg;
+}
+
 static char *run_adm_file(bool use_vulkan, const FileFixture *fx, VmafFeatureDictionary *opts,
                           const char *const *keys, size_t count, AdmFileResults *out)
 {
@@ -513,12 +525,7 @@ static char *run_adm_file(bool use_vulkan, const FileFixture *fx, VmafFeatureDic
     for (unsigned i = 0; i < FILE_FRAMES && !msg; i++) {
         VmafPicture ref;
         VmafPicture dist;
-        msg = read_file_frame(fref, fx, &ref);
-        if (!msg) {
-            msg = read_file_frame(fdis, fx, &dist);
-            if (msg)
-                (void)vmaf_picture_unref(&ref);
-        }
+        msg = read_frame_pair(fref, fdis, fx, &ref, &dist);
         if (!msg) {
             const int err = vmaf_read_pictures(run.vmaf, &ref, &dist, i);
             if (err) {
