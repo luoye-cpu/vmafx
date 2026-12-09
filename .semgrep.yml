@@ -374,10 +374,6 @@ rules:
     severity: ERROR
 
   - id: vmaf-py-cleanup-process-control-oserror
-    paths:
-      include:
-        - /scripts/lib/safe_subprocess.py
-        - /tools/rc1-tester/src/vmaf_rc1_tester/_safe_subprocess.py
     # Process-control call in an `except` handler or `finally` block without an `OSError`
     # guard: a raised `OSError` (such as `PermissionError` when Windows refuses
     # `TerminateProcess` on an exited child) replaces the exception being handled.
@@ -389,7 +385,9 @@ rules:
     # - pattern-either (site): focus-metavariable on except $T, except $T as $V, or finally body.
     # - pattern-not-inside (try): 4 patterns excluding inner except OSError and tuple forms.
     # - pattern-not-inside (with): excludes with contextlib.suppress(..., OSError, ...).
-    # Scope: scripts/lib/safe_subprocess.py and its vendored rc1-tester copy (paths.include).
+    # Scope: the whole Python tree. The original rule covered only
+    # scripts/lib/safe_subprocess.py and its vendored rc1-tester copy; the
+    # 15 sites fixed for issue 3781 showed the same cleanup hazard elsewhere.
     patterns:
       - pattern-either:
           - patterns:

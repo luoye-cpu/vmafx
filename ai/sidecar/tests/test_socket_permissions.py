@@ -144,7 +144,8 @@ def _finish_peer(peer: _PeerProcess) -> str:
     try:
         stdout, stderr = peer.process.communicate(timeout=5.0)
     except subprocess.TimeoutExpired:
-        peer.process.kill()
+        with contextlib.suppress(OSError):
+            peer.process.kill()
         peer.process.communicate()
         pytest.fail("different-UID peer did not terminate within five seconds")
     if peer.process.returncode and peer.uses_user_namespace:

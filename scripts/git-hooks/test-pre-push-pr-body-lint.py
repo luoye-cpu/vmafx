@@ -14,6 +14,7 @@ lockfiles and image pins, as judged by ``scripts/ci/classify-dependency-pr.sh``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import html
 import json
 import os
@@ -74,7 +75,8 @@ async def execute(
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(), timeout)
     except TimeoutError:
-        process.kill()
+        with contextlib.suppress(OSError):
+            process.kill()
         await process.communicate()
         raise
     return CommandResult(process.returncode or 0, stdout.decode(), stderr.decode())

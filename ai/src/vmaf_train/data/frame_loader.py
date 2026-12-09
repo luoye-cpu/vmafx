@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import subprocess
 from collections.abc import Iterator
@@ -73,7 +74,8 @@ def _cleanup_and_check_proc(proc: _PopenLike, source_path: Path) -> None:
             _FFMPEG_WAIT_TIMEOUT_S,
             source_path,
         )
-        proc.kill()
+        with contextlib.suppress(OSError):
+            proc.kill()
         try:
             rc = proc.wait(timeout=5.0)
         except subprocess.TimeoutExpired:
