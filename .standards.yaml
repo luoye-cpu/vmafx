@@ -263,6 +263,12 @@ exceptions:
     reason: "Category A, interval to the stated expiry. Built only with -Denable_vulkan=true (core/test/meson.build); the hosted Tidy Ratchet CPU lane deliberately configures Vulkan off and there is no Vulkan tidy lane yet. The lane lands with the Vulkan backend and re-measures this file; remove this entry then."
     expires: "2027-01-04"
   - rule: clang-tidy-coverage
+    path: "core/test/test_vulkan_loader_failure.c"
+    category: "A"
+    entered: "2026-12-10"
+    reason: "Category A, interval to the stated expiry. Built only with -Denable_vulkan=true (core/test/meson.build); the hosted Tidy Ratchet CPU lane deliberately configures Vulkan off and there is no Vulkan tidy lane yet. The lane lands with the Vulkan backend and re-measures this file; remove this entry then."
+    expires: "2027-01-04"
+  - rule: clang-tidy-coverage
     path: "core/test/test_xxd_extern_types.c"
     category: "A"
     entered: "2026-11-14"

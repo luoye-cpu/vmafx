@@ -1,4 +1,4 @@
-/* Copyright 2026 luoye-cpu
+/* Copyright 2026 Lusoris
  * SPDX-License-Identifier: EUPL-1.2
  */
 
@@ -11,8 +11,8 @@
  *     so a broken installation fails instead of silently skipping.
  *
  * Each case runs in its own process because common.c keeps the loader state
- * sticky. Meson sets VMAFX_VULKAN_LOADER_KIND and this test passes the
- * corresponding library name to the private loader override setter.
+ * sticky. Meson sets VMAFX_VULKAN_LOADER_KIND and, for the broken case, passes
+ * the path of a fixture shared library built without vkGetInstanceProcAddr.
  */
 
 #include "test.h"
@@ -36,11 +36,8 @@ static char *test_loader_failure(void)
         loader = "vmafx-no-such-vulkan-loader";
         expected = -ENOENT;
     } else if (!strcmp(kind, "broken")) {
-#ifdef _WIN32
-        loader = "kernel32.dll";
-#else
-        loader = "libc.so.6";
-#endif
+        loader = getenv("VMAFX_VULKAN_LOADER_PATH");
+        mu_assert("VMAFX_VULKAN_LOADER_PATH is not set", loader);
         expected = -EIO;
     } else {
         return "unknown VMAFX_VULKAN_LOADER_KIND";

@@ -5733,7 +5733,8 @@ test('test_vulkan_adm_parity', test_vulkan_adm_parity,
 # ADR-3402 / #3794: the loader failures must stay distinct. A missing loader
 # is a skip (-ENOENT); a loader without vkGetInstanceProcAddr is a hard
 # failure (-EIO), never a skip. Each case is a fresh process because the
-# loader state in common.c is sticky.
+# loader state in common.c is sticky. The broken case loads a fixture shared
+# library built here, not a host C-library soname.
 test_vulkan_loader_failure = executable('test_vulkan_loader_failure',
     ['test.c', 'test_vulkan_loader_failure.c'],
     include_directories : [libvmaf_inc, test_inc, include_directories('../src/')],
@@ -5741,12 +5742,18 @@ test_vulkan_loader_failure = executable('test_vulkan_loader_failure',
     dependencies : [stdatomic_dependency, pthread_dependency, math_lib, vulkan_target_deps],
     kwargs : test_link_kwargs,
 )
+vmafx_broken_vulkan_loader = shared_library('vmafx_broken_vulkan_loader',
+    'vulkan_loader_broken.c',
+    include_directories : [libvmaf_inc, test_inc, include_directories('../src/')],
+    kwargs : test_link_kwargs,
+)
 test('test_vulkan_loader_missing', test_vulkan_loader_failure,
     env : ['VMAFX_VULKAN_LOADER_KIND=missing'],
     suite : ['fast'],
     timeout : 60)
 test('test_vulkan_loader_broken', test_vulkan_loader_failure,
-    env : ['VMAFX_VULKAN_LOADER_KIND=broken'],
+    env : ['VMAFX_VULKAN_LOADER_KIND=broken',
+           'VMAFX_VULKAN_LOADER_PATH=' + vmafx_broken_vulkan_loader.full_path()],
     suite : ['fast'],
     timeout : 60)
 endif
