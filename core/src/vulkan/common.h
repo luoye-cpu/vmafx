@@ -69,7 +69,12 @@ typedef struct VmafxVulkanBuffer {
 } VmafxVulkanBuffer;
 
 /* All functions return 0 or a negative errno. */
-int vmafx_vulkan_load(void);                  /* resolve the loader, once */
+int vmafx_vulkan_load(void); /* resolve the loader, once */
+
+/* Private test seam: choose the loader name before vmafx_vulkan_load(). Not a
+ * public ABI; the shipped library never reads the process environment for it. */
+void vmafx_vulkan_loader_override_set(const char *name);
+
 int vmafx_vulkan_resolve(VmafVulkanState *s); /* fill the table against an instance */
 
 int vmafx_vulkan_state_create(VmafVulkanState **state, int device_index);

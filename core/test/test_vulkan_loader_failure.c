@@ -11,26 +11,19 @@
  *     so a broken installation fails instead of silently skipping.
  *
  * Each case runs in its own process because common.c keeps the loader state
- * sticky. Meson sets VMAFX_VULKAN_LOADER_KIND and this test points
- * VMAFX_VULKAN_LOADER at the corresponding library name.
+ * sticky. Meson sets VMAFX_VULKAN_LOADER_KIND and this test passes the
+ * corresponding library name to the private loader override setter.
  */
 
 #include "test.h"
 
 #include "libvmaf/libvmaf_vulkan.h"
 
+#include "vulkan/common.h"
+
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
-
-static int set_loader(const char *name)
-{
-#ifdef _WIN32
-    return _putenv_s("VMAFX_VULKAN_LOADER", name);
-#else
-    return setenv("VMAFX_VULKAN_LOADER", name, 1);
-#endif
-}
 
 static char *test_loader_failure(void)
 {
@@ -53,7 +46,7 @@ static char *test_loader_failure(void)
         return "unknown VMAFX_VULKAN_LOADER_KIND";
     }
 
-    mu_assert("VMAFX_VULKAN_LOADER could not be set", !set_loader(loader));
+    vmafx_vulkan_loader_override_set(loader);
 
     VmafVulkanConfiguration cfg = {.device_index = -1, .flags = 0};
     VmafVulkanState *state = NULL;

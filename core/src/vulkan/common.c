@@ -88,15 +88,14 @@ static int g_loader_state; /* 0 uninitialised, 1 ready, negative errno */
     X(WaitForFences)
 
 static void *g_loader;
+static const char *g_loader_name_override;
 
-/* Diagnostic/test override for the loader name. Production callers leave it
- * unset, so the platform loader below is used. The loader-error tests set it
- * to drive the -ENOENT and -EIO branches without hiding the system loader
- * from every other test in the same process. */
-static const char *loader_name_override(void)
+/* Private test seam: the loader-error tests choose a library without letting
+ * the process environment choose what the shipped library loads. Call before
+ * vmafx_vulkan_load(); the loader state is sticky afterwards. */
+void vmafx_vulkan_loader_override_set(const char *name)
 {
-    const char *name = getenv("VMAFX_VULKAN_LOADER");
-    return name && *name ? name : NULL;
+    g_loader_name_override = name && *name ? name : NULL;
 }
 
 /* Called with g_loader_lock held. Records the sticky failure, releases the
@@ -137,7 +136,7 @@ int vmafx_vulkan_load(void)
         return err;
     }
 
-    const char *const override = loader_name_override();
+    const char *const override = g_loader_name_override;
 #ifdef _WIN32
     if (override) {
         wchar_t wide[512];
