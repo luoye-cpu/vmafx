@@ -2606,9 +2606,11 @@ static int fex_provides_feature(const VmafFeatureExtractor *fex, const char *nam
 {
     if (!fex || !fex->provided_features || !name)
         return 0;
-    for (unsigned i = 0; fex->provided_features[i]; i++)
-        if (!strcmp(fex->provided_features[i], name))
+    for (unsigned i = 0; fex->provided_features[i]; i++) {
+        if (!strcmp(fex->provided_features[i], name)) {
             return 1;
+        }
+    }
     return 0;
 }
 

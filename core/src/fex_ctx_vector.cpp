@@ -60,9 +60,9 @@ int fex_option_value_equal(const VmafOption *opt, const void *a, const void *b)
     const uint8_t *pb = (const uint8_t *)b + opt->offset;
     switch (opt->type) {
     case VMAF_OPT_TYPE_BOOL:
-        return *(const bool *)pa == *(const bool *)pb;
+        return !memcmp(pa, pb, sizeof(bool));
     case VMAF_OPT_TYPE_INT:
-        return *(const int *)pa == *(const int *)pb;
+        return !memcmp(pa, pb, sizeof(int));
     case VMAF_OPT_TYPE_DOUBLE:
         /* Option identity is the parsed configuration, not a numeric
          * tolerance: the same default or spelling must yield the same bits. */
@@ -87,7 +87,7 @@ int context_debug_state(const VmafFeatureExtractorContext *ctx, int *enabled, in
     if (!ctx->fex || !ctx->fex->options || !ctx->fex->priv)
         return 0;
     for (const VmafOption *opt = ctx->fex->options; opt->name; ++opt) {
-        if (strcmp(opt->name, "debug") || opt->type != VMAF_OPT_TYPE_BOOL)
+        if (strcmp(opt->name, "debug") != 0 || opt->type != VMAF_OPT_TYPE_BOOL)
             continue;
         bool debug = false;
         memcpy(&debug, static_cast<const uint8_t *>(ctx->fex->priv) + opt->offset, sizeof(debug));
@@ -101,7 +101,8 @@ int context_debug_state(const VmafFeatureExtractorContext *ctx, int *enabled, in
 int enable_context_debug(VmafFeatureExtractorContext *ctx)
 {
     assert(ctx);
-    int enabled = 0, supported = 0;
+    int enabled = 0;
+    int supported = 0;
     if (context_debug_state(ctx, &enabled, &supported))
         return -EINVAL;
     if (!supported)
@@ -112,7 +113,7 @@ int enable_context_debug(VmafFeatureExtractorContext *ctx)
     if (dict_err)
         return dict_err;
     for (const VmafOption *opt = ctx->fex->options; opt->name; ++opt) {
-        if (strcmp(opt->name, "debug") || opt->type != VMAF_OPT_TYPE_BOOL)
+        if (strcmp(opt->name, "debug") != 0 || opt->type != VMAF_OPT_TYPE_BOOL)
             continue;
         return vmaf_option_set(opt, ctx->fex->priv, "true");
     }
@@ -242,14 +243,15 @@ int vmaf_fex_effective_options_equal(const VmafFeatureExtractor *cpu, const Vmaf
         const VmafOption *opt = &cpu->options[i];
         VmafDictionary *da = (VmafDictionary *)a;
         VmafDictionary *db = (VmafDictionary *)b;
-        const VmafDictionaryEntry *ea = da ? vmaf_dictionary_get(&da, opt->name, 0) : NULL;
-        const VmafDictionaryEntry *eb = db ? vmaf_dictionary_get(&db, opt->name, 0) : NULL;
+        const VmafDictionaryEntry *ea = da ? vmaf_dictionary_get(&da, opt->name, 0) : nullptr;
+        const VmafDictionaryEntry *eb = db ? vmaf_dictionary_get(&db, opt->name, 0) : nullptr;
         if (!ea && da && opt->alias)
             ea = vmaf_dictionary_get(&da, opt->alias, 0);
         if (!eb && db && opt->alias)
             eb = vmaf_dictionary_get(&db, opt->alias, 0);
-        if (vmaf_option_set(opt, pa, ea ? ea->val : NULL) ||
-            vmaf_option_set(opt, pb, eb ? eb->val : NULL) || !fex_option_value_equal(opt, pa, pb))
+        if (vmaf_option_set(opt, pa, ea ? ea->val : nullptr) ||
+            vmaf_option_set(opt, pb, eb ? eb->val : nullptr) ||
+            !fex_option_value_equal(opt, pa, pb))
             equal = 0;
     }
 
@@ -274,6 +276,9 @@ int feature_extractor_vector_init(RegisteredFeatureExtractors *rfe)
     return 0;
 }
 
+namespace
+{
+
 int provided_features_strict_superset(const VmafFeatureExtractor *incoming,
                                       const VmafFeatureExtractor *existing)
 {
@@ -282,7 +287,8 @@ int provided_features_strict_superset(const VmafFeatureExtractor *incoming,
     if (!incoming->provided_features || !existing->provided_features)
         return 0;
 
-    unsigned incoming_count = 0, existing_count = 0;
+    unsigned incoming_count = 0;
+    unsigned existing_count = 0;
     for (unsigned i = 0; incoming->provided_features[i]; i++)
         incoming_count++;
     for (unsigned i = 0; existing->provided_features[i]; i++)
@@ -293,7 +299,7 @@ int provided_features_strict_superset(const VmafFeatureExtractor *incoming,
     for (unsigned i = 0; existing->provided_features[i]; i++) {
         int found = 0;
         for (unsigned j = 0; incoming->provided_features[j]; j++) {
-            if (strcmp(existing->provided_features[i], incoming->provided_features[j]))
+            if (strcmp(existing->provided_features[i], incoming->provided_features[j]) != 0)
                 continue;
             const int match = feature_names_match(existing, existing->provided_features[i],
                                                   incoming, incoming->provided_features[j]);
@@ -322,8 +328,10 @@ int cpu_replaces_gpu(const VmafFeatureExtractorContext *existing,
         existing->is_initialized || existing->close_required)
         return 0;
 
-    int existing_debug = 0, existing_debug_supported = 0;
-    int incoming_debug = 0, incoming_debug_supported = 0;
+    int existing_debug = 0;
+    int existing_debug_supported = 0;
+    int incoming_debug = 0;
+    int incoming_debug_supported = 0;
     if (context_debug_state(existing, &existing_debug, &existing_debug_supported) ||
         context_debug_state(incoming, &incoming_debug, &incoming_debug_supported))
         return -EINVAL;
@@ -335,9 +343,9 @@ int cpu_replaces_gpu(const VmafFeatureExtractorContext *existing,
 
 /* Return 1 when the incoming context is covered by a provider that cannot be
  * replaced, 0 when every overlap is replaceable, or a negative errno. */
-static int collect_replacements(const RegisteredFeatureExtractors *rfe,
-                                const VmafFeatureExtractorContext *incoming, unsigned *replace,
-                                unsigned *replace_count, int *needs_debug)
+int collect_replacements(const RegisteredFeatureExtractors *rfe,
+                         const VmafFeatureExtractorContext *incoming, unsigned *replace,
+                         unsigned *replace_count, int *needs_debug)
 {
     assert(rfe);
     assert(incoming);
@@ -362,7 +370,8 @@ static int collect_replacements(const RegisteredFeatureExtractors *rfe,
                      incoming->fex->name, rfe->fex_ctx[i]->fex->name);
             return 1;
         }
-        int existing_debug = 0, existing_debug_supported = 0;
+        int existing_debug = 0;
+        int existing_debug_supported = 0;
         if (context_debug_state(rfe->fex_ctx[i], &existing_debug, &existing_debug_supported))
             existing_debug = 0;
         if (existing_debug)
@@ -372,14 +381,17 @@ static int collect_replacements(const RegisteredFeatureExtractors *rfe,
     return 0;
 }
 
-static int replacement_debug_key_collision(const RegisteredFeatureExtractors *rfe,
-                                           const VmafFeatureExtractorContext *incoming,
-                                           const unsigned *replace, unsigned replace_count)
+int replacement_debug_key_collision(const RegisteredFeatureExtractors *rfe,
+                                    const VmafFeatureExtractorContext *incoming,
+                                    const unsigned *replace, unsigned replace_count,
+                                    int needs_debug)
 {
     assert(rfe);
     assert(incoming);
     assert(replace || !replace_count);
     const char *key = vmaf_feature_extractor_context_debug_key(incoming);
+    if (!key && needs_debug)
+        key = incoming->fex->unsuffixed_debug_key;
     if (!key)
         return 0;
     for (unsigned i = 0; i < rfe->cnt; i++) {
@@ -400,9 +412,9 @@ static int replacement_debug_key_collision(const RegisteredFeatureExtractors *rf
     return 0;
 }
 
-static int remove_replacements(RegisteredFeatureExtractors *rfe,
-                               const VmafFeatureExtractorContext *incoming, const unsigned *replace,
-                               unsigned replace_count)
+int remove_replacements(RegisteredFeatureExtractors *rfe,
+                        const VmafFeatureExtractorContext *incoming, const unsigned *replace,
+                        unsigned replace_count)
 {
     assert(rfe);
     assert(incoming);
@@ -414,10 +426,8 @@ static int remove_replacements(RegisteredFeatureExtractors *rfe,
                  "output and adds the missing features\n",
                  incoming->fex->name, rfe->fex_ctx[i]->fex->name);
         const int err = vmaf_feature_extractor_context_destroy(rfe->fex_ctx[i]);
-        if (err) {
-            assert(err == 0);
+        if (err)
             return err;
-        }
         for (unsigned j = i; j + 1 < rfe->cnt; j++)
             rfe->fex_ctx[j] = rfe->fex_ctx[j + 1];
         rfe->fex_ctx[--rfe->cnt] = nullptr;
@@ -425,8 +435,7 @@ static int remove_replacements(RegisteredFeatureExtractors *rfe,
     return 0;
 }
 
-static int append_no_replacement(RegisteredFeatureExtractors *rfe,
-                                 VmafFeatureExtractorContext *fex_ctx)
+int append_no_replacement(RegisteredFeatureExtractors *rfe, VmafFeatureExtractorContext *fex_ctx)
 {
     assert(rfe);
     assert(fex_ctx);
@@ -450,6 +459,15 @@ static int append_no_replacement(RegisteredFeatureExtractors *rfe,
     return 0;
 }
 
+unsigned *replacement_indices(const RegisteredFeatureExtractors *rfe)
+{
+    if (!rfe->cnt)
+        return nullptr;
+    return static_cast<unsigned *>(malloc(sizeof(unsigned) * rfe->cnt));
+}
+
+} // namespace
+
 int feature_extractor_vector_append(RegisteredFeatureExtractors *rfe,
                                     VmafFeatureExtractorContext *fex_ctx, uint64_t flags)
 {
@@ -457,12 +475,9 @@ int feature_extractor_vector_append(RegisteredFeatureExtractors *rfe,
         return -EINVAL;
 
     (void)flags;
-    unsigned *replace = NULL;
-    if (rfe->cnt) {
-        replace = static_cast<unsigned *>(malloc(sizeof(*replace) * rfe->cnt));
-        if (!replace)
-            return -ENOMEM;
-    }
+    unsigned *replace = replacement_indices(rfe);
+    if (rfe->cnt && !replace)
+        return -ENOMEM;
 
     unsigned replace_count = 0;
     int needs_debug = 0;
@@ -480,24 +495,25 @@ int feature_extractor_vector_append(RegisteredFeatureExtractors *rfe,
         return append_no_replacement(rfe, fex_ctx);
     }
 
-    if (needs_debug) {
-        const int err = enable_context_debug(fex_ctx);
-        if (err) {
-            free(replace);
-            return err;
-        }
-    }
-
     /* Every fallible check must finish before the first provider is destroyed;
      * a failure below leaves the registered vector untouched and the caller
      * still owns fex_ctx. */
-    const int collision = replacement_debug_key_collision(rfe, fex_ctx, replace, replace_count);
+    const int collision =
+        replacement_debug_key_collision(rfe, fex_ctx, replace, replace_count, needs_debug);
     if (collision) {
         free(replace);
         return collision;
     }
     if (rfe->cnt - replace_count + 1 > rfe->capacity) {
         const int err = grow_context_vector(rfe);
+        if (err) {
+            free(replace);
+            return err;
+        }
+    }
+
+    if (needs_debug) {
+        const int err = enable_context_debug(fex_ctx);
         if (err) {
             free(replace);
             return err;
