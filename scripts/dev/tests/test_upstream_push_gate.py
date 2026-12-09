@@ -189,6 +189,14 @@ class PushGateTest(SweepFixtureCase):
         self.add_review("C04", "yes: existing regression covers this input")
         self.assertEqual(self.run_gate()[0], 0)
 
+    def test_c04_accepts_libvmaf_tools_test_path(self) -> None:
+        (self.repo / "libvmaf/test/test_x.c").unlink()
+        self.write("libvmaf/tools/test/test_vmaf_error_exits.sh", "#!/bin/sh\n")
+        self.amend()
+        rc, output = self.run_gate()
+        self.assertEqual(rc, 0, output)
+        self.assertIn("PASS C04 ", output)
+
     def test_diff_excludes_upstream_only_changes(self) -> None:
         self.write("libvmaf/src/x.c", "initial\n")
         (self.repo / "libvmaf/test/test_x.c").unlink()
