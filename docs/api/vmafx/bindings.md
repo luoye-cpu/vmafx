@@ -241,7 +241,7 @@ files alongside the existing `libvmaf.h` compatibility surface:
 The legacy `libvmaf.h` bindgen surface in `vmafx-sys` and the phase-1 `libvmaf`
 wrappers at the crate root of `vmafx`
 ([ADR-0929](../../adr/0929-rust-safe-binding-scaffold.md),
-[README](https://github.com/VMAFx/vmafx/blob/master/bindings/rust/vmafx/README.md))
+[README](https://github.com/vidiko/vmafx/blob/master/bindings/rust/vmafx/README.md))
 remain available while callers migrate (see the [migration table](compat.md)).
 
 ### Linking the library
@@ -376,6 +376,31 @@ export CGO_LDFLAGS="-L/path/to/build/src -lvmafx"
 export LD_LIBRARY_PATH="/path/to/build/src"
 ```
 
+### Checking the ABI version
+
+`vmafx.BindingABIVersion()` returns the ABI version of the `core/api/vmafx.toml`
+the binding was generated from, and `vmafx.ABIVersion()` returns the ABI version
+of the loaded `libvmafx.so.1`. The check mirrors the C one in
+[Versioning and the ABI](versioning.md#checking-the-abi-version):
+
+```go
+major, minor, patch := vmafx.ABIVersion()
+wantMajor, wantMinor, wantPatch := vmafx.BindingABIVersion()
+if major != wantMajor || minor < wantMinor {
+    log.Fatalf("incompatible VMAFx ABI: loaded %d.%d.%d, generated for %d.%d.%d",
+        major, minor, patch, wantMajor, wantMinor, wantPatch)
+}
+```
+
+The binding version is a function, not constants, because the Go API
+compatibility gate (`tools/apicompat/gate/main.go`) counts a changed constant
+value as an incompatible change: with constants, every ABI version bump would
+be a Go API break. Earlier versions of the package exported the constants
+`ABIVersionMajor`, `ABIVersionMinor` and `ABIVersionPatch`; replace them with
+the three results of `BindingABIVersion()`, in the same order.
+[ADR-3651](../../adr/3651-go-binding-abi-version-func.md) records the decision
+and the alternatives.
+
 ### Scoring
 
 Create a `Context` with `vmafx.New(config)` (or `vmafx.New(nil)` for defaults)
@@ -463,7 +488,7 @@ mean, err := ctx.ScorePooled(model, vmafx.PoolMean, 0, frames-1)
 
 The in-process paths of `pkg/libvmaf` (`ScoreDirect`, used by `vmafx-mcp` with
 `VMAFX_MCP_DIRECT=1`, and `StreamScorer`, used by the `vmafx-server` gRPC
-`ScoreStream`) hold no cgo of their own since [#2434](https://github.com/VMAFx/vmafx/issues/2434):
+`ScoreStream`) hold no cgo of their own since [#2434](https://github.com/vidiko/vmafx/issues/2434):
 they call `LoadModelFile`, `UseModel`, `NewHostFrame`, `Submit`, `Flush` and
 `ScorePooled` of this package. The pooled mean of `vmaf_v1.0.16_3d0h` through
 `ScoreDirect`, through `pkg/vmafx` and through the libvmaf C API is bit-for-bit
