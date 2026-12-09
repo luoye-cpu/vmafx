@@ -39,6 +39,7 @@
 #include "adm_cm_row_overflow_frame.h"
 
 #include "feature/feature_extractor.h"
+#include "gpu_dispatch_env.h"
 #include "libvmaf/libvmaf.h"
 #include "libvmaf/libvmaf_vulkan.h"
 #include "libvmaf/picture.h"
@@ -173,7 +174,7 @@ typedef struct {
  * silently skipping the only parity comparison. */
 static int require_vulkan_device(void)
 {
-    const char *value = getenv("VMAFX_VULKAN_TEST_REQUIRE_DEVICE");
+    const char *value = vmaf_gpu_dispatch_env_get("VMAFX_VULKAN_TEST_REQUIRE_DEVICE");
     return value && *value && strcmp(value, "0") != 0;
 }
 
