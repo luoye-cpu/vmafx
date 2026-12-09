@@ -167,6 +167,49 @@ int feature_extractor_vector_init(RegisteredFeatureExtractors *rfe)
     return 0;
 }
 
+int provided_features_strict_superset(const VmafFeatureExtractor *incoming,
+                                      const VmafFeatureExtractor *existing)
+{
+    if (!incoming->provided_features || !existing->provided_features)
+        return 0;
+
+    unsigned incoming_count = 0, existing_count = 0;
+    for (unsigned i = 0; incoming->provided_features[i]; i++)
+        incoming_count++;
+    for (unsigned i = 0; existing->provided_features[i]; i++)
+        existing_count++;
+    if (incoming_count <= existing_count)
+        return 0;
+
+    for (unsigned i = 0; existing->provided_features[i]; i++) {
+        int found = 0;
+        for (unsigned j = 0; incoming->provided_features[j]; j++) {
+            if (strcmp(existing->provided_features[i], incoming->provided_features[j]))
+                continue;
+            if (feature_names_match(existing, existing->provided_features[i], incoming,
+                                    incoming->provided_features[j]) > 0) {
+                found = 1;
+                break;
+            }
+        }
+        if (!found)
+            return 0;
+    }
+    return 1;
+}
+
+int cpu_replaces_gpu(const VmafFeatureExtractorContext *existing,
+                     const VmafFeatureExtractorContext *incoming)
+{
+    static constexpr unsigned kGpuMask = VMAF_FEATURE_EXTRACTOR_CUDA | VMAF_FEATURE_EXTRACTOR_SYCL |
+                                         VMAF_FEATURE_EXTRACTOR_HIP | VMAF_FEATURE_EXTRACTOR_METAL |
+                                         VMAF_FEATURE_EXTRACTOR_VULKAN;
+    if ((incoming->fex->flags & kGpuMask) || !(existing->fex->flags & kGpuMask) ||
+        existing->is_initialized)
+        return 0;
+    return provided_features_strict_superset(incoming->fex, existing->fex);
+}
+
 int feature_extractor_vector_append(RegisteredFeatureExtractors *rfe,
                                     VmafFeatureExtractorContext *fex_ctx, uint64_t flags)
 {
@@ -174,17 +217,36 @@ int feature_extractor_vector_append(RegisteredFeatureExtractors *rfe,
         return -EINVAL;
 
     (void)flags;
-    for (unsigned i = 0; i < rfe->cnt; i++) {
+    for (unsigned i = 0; i < rfe->cnt;) {
         const int overlap = provided_features_overlap(rfe->fex_ctx[i]->fex, fex_ctx->fex);
         if (overlap < 0)
             return overlap;
         if (overlap != 0) {
+            /* Cross-model registration: the first model may have installed a
+             * GPU context for ADM2, then a later model requests ADM3, which
+             * only the CPU twin emits. The CPU context covers every output
+             * the GPU context published and adds the missing one; replace the
+             * uninitialized GPU context instead of dropping the superset. */
+            if (cpu_replaces_gpu(rfe->fex_ctx[i], fex_ctx)) {
+                vmaf_log(VMAF_LOG_LEVEL_INFO,
+                         "feature extractor \"%s\" replaces \"%s\": it covers every registered "
+                         "output and adds the missing features\n",
+                         fex_ctx->fex->name, rfe->fex_ctx[i]->fex->name);
+                const int err = vmaf_feature_extractor_context_destroy(rfe->fex_ctx[i]);
+                if (err)
+                    return err;
+                for (unsigned j = i; j + 1 < rfe->cnt; j++)
+                    rfe->fex_ctx[j] = rfe->fex_ctx[j + 1];
+                rfe->fex_ctx[--rfe->cnt] = nullptr;
+                continue;
+            }
             vmaf_log(VMAF_LOG_LEVEL_DEBUG,
                      "feature extractor \"%s\" skipped: provided features already covered "
                      "by registered extractor \"%s\"\n",
                      fex_ctx->fex->name, rfe->fex_ctx[i]->fex->name);
             return vmaf_feature_extractor_context_destroy(fex_ctx);
         }
+        i++;
     }
 
     const int merged = offer_merge(rfe, fex_ctx);

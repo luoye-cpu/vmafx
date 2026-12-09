@@ -2612,6 +2612,65 @@ static int fex_provides_feature(const VmafFeatureExtractor *fex, const char *nam
     return 0;
 }
 
+static int fex_option_value_equal(const VmafOption *opt, const void *a, const void *b)
+{
+    const uint8_t *pa = (const uint8_t *)a + opt->offset;
+    const uint8_t *pb = (const uint8_t *)b + opt->offset;
+    switch (opt->type) {
+    case VMAF_OPT_TYPE_BOOL:
+        return *(const bool *)pa == *(const bool *)pb;
+    case VMAF_OPT_TYPE_INT:
+        return *(const int *)pa == *(const int *)pb;
+    case VMAF_OPT_TYPE_DOUBLE:
+        return *(const double *)pa == *(const double *)pb;
+    case VMAF_OPT_TYPE_STRING: {
+        const char *sa = *(const char *const *)pa;
+        const char *sb = *(const char *const *)pb;
+        return (!sa && !sb) || (sa && sb && !strcmp(sa, sb));
+    }
+    default:
+        return 0;
+    }
+}
+
+/* Compare the options a CPU twin actually parses, not the dictionaries the
+ * model happened to spell out: an omitted ADM3 option and an explicit default
+ * are the same configuration and must stay in one group. */
+static int fex_effective_options_equal(const VmafFeatureExtractor *cpu, const VmafDictionary *a,
+                                       const VmafDictionary *b)
+{
+    if (!cpu || !cpu->options || !cpu->priv_size)
+        return !vmaf_dictionary_compare((VmafDictionary *)a, (VmafDictionary *)b);
+
+    uint8_t *pa = calloc(1, cpu->priv_size);
+    uint8_t *pb = calloc(1, cpu->priv_size);
+    if (!pa || !pb) {
+        free(pa);
+        free(pb);
+        return 0;
+    }
+
+    int equal = 1;
+    for (unsigned i = 0; cpu->options[i].name && equal; i++) {
+        const VmafOption *opt = &cpu->options[i];
+        VmafDictionary *da = (VmafDictionary *)a;
+        VmafDictionary *db = (VmafDictionary *)b;
+        const VmafDictionaryEntry *ea = da ? vmaf_dictionary_get(&da, opt->name, 0) : NULL;
+        const VmafDictionaryEntry *eb = db ? vmaf_dictionary_get(&db, opt->name, 0) : NULL;
+        if (!ea && da && opt->alias)
+            ea = vmaf_dictionary_get(&da, opt->alias, 0);
+        if (!eb && db && opt->alias)
+            eb = vmaf_dictionary_get(&db, opt->alias, 0);
+        if (vmaf_option_set(opt, pa, ea ? ea->val : NULL) ||
+            vmaf_option_set(opt, pb, eb ? eb->val : NULL) || !fex_option_value_equal(opt, pa, pb))
+            equal = 0;
+    }
+
+    free(pa);
+    free(pb);
+    return equal;
+}
+
 static VmafFeatureExtractor *fex_for_shared_model_group(VmafFeatureExtractor *fex,
                                                         const VmafModel *model, unsigned index,
                                                         unsigned gpu_mask)
@@ -2627,7 +2686,8 @@ static VmafFeatureExtractor *fex_for_shared_model_group(VmafFeatureExtractor *fe
     for (unsigned j = 0; j < model->n_features; j++) {
         if (j == index)
             continue;
-        if (vmaf_dictionary_compare(model->feature[index].opts_dict, model->feature[j].opts_dict))
+        if (!fex_effective_options_equal(cpu, model->feature[index].opts_dict,
+                                         model->feature[j].opts_dict))
             continue;
         if (fex_provides_feature(fex, model->feature[j].name))
             continue;

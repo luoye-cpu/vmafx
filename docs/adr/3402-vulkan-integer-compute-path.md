@@ -57,8 +57,9 @@ Land a **draft Vulkan backend** with the following scope, behind
   Without `enable_vulkan`, every entry point returns `-ENOSYS` (engine
   stubs + compat stubs, the ADR-0519/ADR-1852 pattern).
 - **One CI shape**: the backend compiles on every host (headers +
-  glslang only); device-gated tests skip without a device, like the CUDA
-  lane's.
+  glslang only). The Ubuntu Vulkan+CUDA lane runs the parity test with
+  `VMAFX_VULKAN_TEST_REQUIRE_DEVICE=1`, so a missing or broken software
+  device fails that required check instead of skipping it.
 - **Scoped loader flags**: `VK_NO_PROTOTYPES` is applied only to the
   dynamic-loader static library (`libvmaf_vulkan_static_lib`), which also
   contains the integer ADM twin. It is not added to
@@ -121,7 +122,7 @@ generated `[[compat]]` entries (`engine_with = "vulkan"`); the
 | Option | Pros | Cons | Why not chosen |
 | --- | --- | --- | --- |
 | Keep the status quo (no Vulkan) | Zero maintenance | Intel iGPU adm coverage stays on CPU; the single-image portability story stays closed | The draft's cost is one shader + a loader table; the gap it fills is the one ADR-0726 explicitly accepted |
-| Grow SYCL to cover shaderFloat64-less devices with an integer adm twin | Reuses the SYCL runtime | The DPC++/AdaptiveCpp runtimes are heavier than a Vulkan loader on those nodes; an int64 SYCL kernel is the same algorithm anyway, and the CPU-exact path then exists in two frameworks instead of one shared predicate file | The Vulkan path shares `adm_angle_flag_i64()` like the SYCL/Metal twins already do; the delta is the runtime, and the Vulkan runtime is the smaller one for this device class |
+| Grow SYCL to cover shaderFloat64-less devices with an integer adm twin | Reuses the SYCL runtime | The DPC++/AdaptiveCpp runtimes are heavier than a Vulkan loader on those nodes; an int64 SYCL kernel is the same algorithm anyway, and the CPU-exact path then exists in two frameworks instead of one shared predicate file | The Vulkan path carries a GLSL port of `adm_angle_flag_i64()`; SYCL and Metal each maintain their own mirrors. The delta is the runtime, and the Vulkan runtime is the smaller one for this device class |
 | Re-adopt the removed backend wholesale | Everything lands at once | The three ADR-0726 bugs return; volk/VMA/import CI weight returns before any of it is load-bearing | The draft re-lands the floor first; every further feature is a reviewable increment |
 
 ## Consequences
@@ -129,14 +130,15 @@ generated `[[compat]]` entries (`engine_with = "vulkan"`); the
 - **Positive**: Intel iGPU (shaderFloat64=0) adm acceleration; single-image
   integer-path portability; the ABI slots ADR-0726 reserved are either
   reclaimed (two) or explicitly kept reserved with a reason (one); the
-  `adm_angle_flag_i64()` predicate gains its third consumer.
+  `adm_angle_flag_i64()` predicate gains its third implementation (the
+  Vulkan GLSL port), alongside the existing SYCL and Metal mirrors.
+  Predicate changes must keep the Vulkan shader, both mirrors and the
+  C implementation synchronized.
 - **Negative / follow-ups** (each PR-scoped, none blocking the draft):
   - Remaining default-model twins (motion, vif, ciede, ssim, cambi) and
     the 10-bit path; the option table beyond the default configuration.
   - Zero-copy picture import (`VMAF_PICTURE_BUFFER_TYPE_VULKAN_DEVICE`
     and the RC4 WP3 lane's Vulkan memory) — its own ADR.
-  - A CI lane with a software rasterizer (lavapipe) for shader compile
-    parity without hardware.
 - **Neutral**: builds without `enable_vulkan` are unchanged except the
   four `-ENOSYS` compat symbols and one registry entry behind `#if`.
 

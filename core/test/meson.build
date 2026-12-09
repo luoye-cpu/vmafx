@@ -5723,7 +5723,7 @@ test_vulkan_adm_parity = executable('test_vulkan_adm_parity',
              ['-DVULKAN_ADM_TESTDATA_DIR="' + join_paths(meson.project_source_root(), '../testdata') + '"'] +
              vulkan_private_registry_args,
     link_with : vmaf_test_link,
-    dependencies: [pthread_dependency, math_lib, vulkan_target_deps],
+    dependencies: [stdatomic_dependency, pthread_dependency, math_lib, vulkan_target_deps],
     kwargs : test_link_kwargs,
 )
 test('test_vulkan_adm_parity', test_vulkan_adm_parity,

@@ -687,8 +687,10 @@ static int create_descriptor_layout(AdmVulkanState *s)
     dlci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
     dlci.bindingCount = 9;
     dlci.pBindings = bindings;
-    if (s->vk->fn.CreateDescriptorSetLayout(s->vk->device, &dlci, NULL, &s->dsl) != VK_SUCCESS)
+    VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
+    if (s->vk->fn.CreateDescriptorSetLayout(s->vk->device, &dlci, NULL, &dsl) != VK_SUCCESS)
         return -ENOMEM;
+    s->dsl = dsl;
 
     VkDescriptorPoolSize ps;
     memset(&ps, 0, sizeof(ps));
@@ -700,8 +702,10 @@ static int create_descriptor_layout(AdmVulkanState *s)
     pci.maxSets = ADM_NUM_SCALES;
     pci.poolSizeCount = 1;
     pci.pPoolSizes = &ps;
-    if (s->vk->fn.CreateDescriptorPool(s->vk->device, &pci, NULL, &s->pool) != VK_SUCCESS)
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    if (s->vk->fn.CreateDescriptorPool(s->vk->device, &pci, NULL, &pool) != VK_SUCCESS)
         return -ENOMEM;
+    s->pool = pool;
     return 0;
 }
 
@@ -912,10 +916,19 @@ static int close_fex(VmafFeatureExtractor *fex)
     if (!s)
         return 0;
     if (s->vk && s->vk->device) {
-        pthread_mutex_lock(&s->vk->queue_lock);
-        const VkResult r = s->vk->fn.DeviceWaitIdle(s->vk->device);
-        pthread_mutex_unlock(&s->vk->queue_lock);
-        if (r != VK_SUCCESS)
+        const int lock_err = pthread_mutex_lock(&s->vk->queue_lock);
+        VkResult r = VK_SUCCESS;
+        if (lock_err) {
+            vmaf_log(VMAF_LOG_LEVEL_ERROR, "integer_adm_vulkan: queue lock: %s\n",
+                     strerror(lock_err));
+        } else {
+            r = s->vk->fn.DeviceWaitIdle(s->vk->device);
+            const int unlock_err = pthread_mutex_unlock(&s->vk->queue_lock);
+            if (unlock_err)
+                vmaf_log(VMAF_LOG_LEVEL_ERROR, "integer_adm_vulkan: queue unlock: %s\n",
+                         strerror(unlock_err));
+        }
+        if (!lock_err && r != VK_SUCCESS)
             vmaf_log(VMAF_LOG_LEVEL_ERROR, "integer_adm_vulkan: vkDeviceWaitIdle: %s\n",
                      vmafx_vulkan_result_str(r));
     }
@@ -1090,9 +1103,18 @@ static int submit_frame(AdmVulkanState *s)
     si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     si.commandBufferCount = 1;
     si.pCommandBuffers = &s->cmd;
-    pthread_mutex_lock(&s->vk->queue_lock);
+    const int lock_err = pthread_mutex_lock(&s->vk->queue_lock);
+    if (lock_err) {
+        vmaf_log(VMAF_LOG_LEVEL_ERROR, "integer_adm_vulkan: queue lock: %s\n", strerror(lock_err));
+        return -EIO;
+    }
     r = s->vk->fn.QueueSubmit(s->vk->queue, 1, &si, s->fence);
-    pthread_mutex_unlock(&s->vk->queue_lock);
+    const int unlock_err = pthread_mutex_unlock(&s->vk->queue_lock);
+    if (unlock_err) {
+        vmaf_log(VMAF_LOG_LEVEL_ERROR, "integer_adm_vulkan: queue unlock: %s\n",
+                 strerror(unlock_err));
+        return -EIO;
+    }
     if (r != VK_SUCCESS) {
         vmaf_log(VMAF_LOG_LEVEL_ERROR, "integer_adm_vulkan: vkQueueSubmit: %s\n",
                  vmafx_vulkan_result_str(r));
@@ -1276,7 +1298,23 @@ static int check_context_vulkan(VmafFeatureExtractor *fex, enum VmafPixelFormat 
         return -ENOTSUP;
     if (!vulkan_adm_limits_supported(fex->vulkan_state))
         return -ENOTSUP;
-    return adm_frame_size_check("integer_adm_vulkan", w, h) ? -ENOTSUP : 0;
+    if (adm_frame_size_check("integer_adm_vulkan", w, h))
+        return -ENOTSUP;
+    if (!fex->vulkan_state)
+        return 0;
+
+    /* Mirror the allocation-free geometry and device-limit checks init()
+     * runs before create_work_buffers(), so a model-selected Vulkan twin
+     * falls back to the CPU instead of keeping a device that cannot size the
+     * frame. A direct adm_vulkan request still reaches init() for -ENODEV. */
+    AdmVulkanState scratch = {0};
+    scratch.vk = fex->vulkan_state;
+    scratch.w = w;
+    scratch.h = h;
+    set_scale_geometry(&scratch, w, h);
+    if (check_work_buffer_sizes(&scratch) || set_accum_geometry(&scratch))
+        return -ENOTSUP;
+    return 0;
 }
 
 // Registration struct consumed by core/src/feature/feature_extractor.cpp

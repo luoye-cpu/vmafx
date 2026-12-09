@@ -96,10 +96,10 @@ static int loader_fail(int err)
 {
 #ifdef _WIN32
     if (g_loader)
-        FreeLibrary((HMODULE)g_loader);
+        (void)FreeLibrary((HMODULE)g_loader);
 #else
     if (g_loader)
-        dlclose(g_loader);
+        (void)dlclose(g_loader);
 #endif
     g_loader = NULL;
     memset(&vmafx_vk, 0, sizeof(vmafx_vk));
@@ -667,6 +667,6 @@ void vmaf_vulkan_state_free(VmafVulkanState **state)
 {
     if (!state || !*state)
         return;
-    vmafx_vulkan_state_destroy(*state);
+    (void)vmafx_vulkan_state_destroy(*state);
     *state = NULL;
 }

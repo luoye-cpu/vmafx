@@ -150,6 +150,36 @@ mu_message_t check_motion_pair(const char *first, const char *second, unsigned c
     return nullptr;
 }
 
+mu_message_t test_cpu_superset_replaces_gpu()
+{
+    const VmafFeatureExtractor *motion = vmaf_get_feature_extractor_by_name("motion");
+    mu_assert("motion extractor missing", motion);
+
+    static const char *gpu_features[] = {"feature_a", nullptr};
+    static const char *cpu_features[] = {"feature_a", "feature_b", nullptr};
+    VmafFeatureExtractor gpu = *motion;
+    gpu.name = "motion_mock_gpu";
+    gpu.flags = VMAF_FEATURE_EXTRACTOR_VULKAN;
+    gpu.provided_features = gpu_features;
+    VmafFeatureExtractor cpu = *motion;
+    cpu.name = "motion_mock_cpu";
+    cpu.flags = 0;
+    cpu.provided_features = cpu_features;
+
+    Vector vector;
+    mu_assert("vector init failed", feature_extractor_vector_init(&vector.get()) == 0);
+    auto gpu_ctx = make_context(&gpu, nullptr, nullptr);
+    auto *const gpu_ptr = gpu_ctx.get();
+    mu_assert("GPU append failed", append_context(&vector.get(), std::move(gpu_ctx)) == 0);
+    auto cpu_ctx = make_context(&cpu, nullptr, nullptr);
+    auto *const cpu_ptr = cpu_ctx.get();
+    mu_assert("CPU append failed", append_context(&vector.get(), std::move(cpu_ctx)) == 0);
+    mu_assert("superset CPU context must replace the GPU context", vector.get().cnt == 1);
+    mu_assert("replacement pointer mismatch", vector.get().fex_ctx[0] == cpu_ptr);
+    mu_assert("GPU context was not replaced", vector.get().fex_ctx[0] != gpu_ptr);
+    return nullptr;
+}
+
 } // namespace
 
 namespace
@@ -383,6 +413,7 @@ mu_message_t run_identity_tests()
     mu_run_test(test_identical_custom_options);
     mu_run_test(test_backend_twin);
     mu_run_test(test_distinct_backend_twin);
+    mu_run_test(test_cpu_superset_replaces_gpu);
     return nullptr;
 }
 

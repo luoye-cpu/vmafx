@@ -211,11 +211,14 @@ static char *adm_run_init(AdmRun *run, int *skipped)
 /* Open the run with `opts` (NULL for defaults). vmaf_use_feature() consumes
  * the dictionary even when registration fails for a known extractor, so only
  * the pre-registration path frees it here. */
+static char *adm_run_close(AdmRun *run);
+
 static char *adm_run_open(AdmRun *run, VmafFeatureDictionary *opts, int *skipped)
 {
     *skipped = 0;
     char *msg = adm_run_init(run, skipped);
     if (msg || *skipped) {
+        (void)adm_run_close(run);
         (void)vmaf_feature_dictionary_free(&opts);
         return msg;
     }
@@ -617,8 +620,10 @@ static char *test_adm_vulkan_10bit_refused(void)
     AdmRun run = {.use_vulkan = true};
     int skipped = 0;
     char *msg = adm_run_init(&run, &skipped);
-    if (msg || skipped)
+    if (msg || skipped) {
+        (void)adm_run_close(&run);
         return msg;
+    }
     mu_assert("10-bit adm_vulkan registration must succeed",
               !vmaf_use_feature(run.vmaf, "adm_vulkan", debug_opts()));
     const Fixture fx = {FIXTURE_W, FIXTURE_H, 10u, false, false};
@@ -652,6 +657,31 @@ static char *test_adm_vulkan_10bit_falls_back(void)
     mu_assert("8-bit 4:2:0 adm_vulkan must probe as supported", eight_bit == 0);
     return NULL;
 }
+
+/* A model-selected Vulkan twin must refuse a frame whose staging buffers
+ * exceed maxStorageBufferRange before keeping the device, so the engine can
+ * fall back to the CPU twin instead of failing in create_work_buffers(). */
+static char *test_adm_vulkan_oversized_frame_falls_back(void)
+{
+    AdmRun run = {.use_vulkan = true};
+    int skipped = 0;
+    char *msg = adm_run_init(&run, &skipped);
+    if (msg || skipped) {
+        (void)adm_run_close(&run);
+        return msg;
+    }
+    mu_assert("adm_vulkan registration must succeed",
+              !vmaf_use_feature(run.vmaf, "adm_vulkan", NULL));
+    VmafFeatureExtractor *vk = vmaf_get_feature_extractor_by_name("adm_vulkan");
+    mu_assert("adm_vulkan must be registered", vk && vk->context_check);
+    VmafVulkanState *const saved_state = vk->vulkan_state;
+    vk->vulkan_state = run.vk_state;
+    const int oversized = vk->context_check(vk, VMAF_PIX_FMT_YUV420P, 8u, 1000000u, 1000000u);
+    vk->vulkan_state = saved_state;
+    (void)adm_run_close(&run);
+    mu_assert("oversized adm_vulkan frame must probe as ENOTSUP", oversized == -ENOTSUP);
+    return NULL;
+}
 #endif /* VMAFX_TEST_PRIVATE_REGISTRY */
 
 static char *test_adm_vulkan_model_options_refused(void)
@@ -659,8 +689,10 @@ static char *test_adm_vulkan_model_options_refused(void)
     AdmRun run = {.use_vulkan = true};
     int skipped = 0;
     char *msg = adm_run_init(&run, &skipped);
-    if (msg || skipped)
+    if (msg || skipped) {
+        (void)adm_run_close(&run);
         return msg;
+    }
     mu_assert("model-option adm_vulkan registration must succeed",
               !vmaf_use_feature(run.vmaf, "adm_vulkan", model_opts()));
     const Fixture fx = {FIXTURE_W, FIXTURE_H, 8u, false, false};
@@ -688,6 +720,7 @@ char *run_tests(void)
     mu_run_test(test_adm_vulkan_10bit_refused);
 #if VMAFX_TEST_PRIVATE_REGISTRY
     mu_run_test(test_adm_vulkan_10bit_falls_back);
+    mu_run_test(test_adm_vulkan_oversized_frame_falls_back);
 #endif
     mu_run_test(test_adm_vulkan_model_options_refused);
     return NULL;
