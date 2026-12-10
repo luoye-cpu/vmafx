@@ -5763,6 +5763,7 @@ test('test_vulkan_loader_missing', test_vulkan_loader_missing,
     timeout : 60)
 test('test_vulkan_loader_broken', test_vulkan_loader_broken,
     suite : ['fast'],
+    depends : vmafx_broken_vulkan_loader,
     timeout : 60)
 endif
 
