@@ -14,6 +14,7 @@
 #include <string.h>
 
 #ifdef _WIN32
+#include "compat/path_utf8.h"
 #include <windows.h>
 #ifndef LOAD_LIBRARY_SEARCH_SYSTEM32
 #define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800
@@ -90,26 +91,6 @@ static int g_loader_state; /* 0 uninitialised, 1 ready, negative errno */
 static void *g_loader;
 static const char *g_loader_name_override;
 
-#ifdef _WIN32
-/* The override is a UTF-8 test-seam path. Convert it without a fixed-size
- * buffer so a build directory with non-ASCII characters still resolves. */
-static int loader_path_to_wide(const char *path, wchar_t **wide)
-{
-    const int len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
-    if (len <= 0)
-        return -ENOENT;
-    wchar_t *buf = malloc((size_t)len * sizeof(*buf));
-    if (!buf)
-        return -ENOMEM;
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, buf, len) != len) {
-        free(buf);
-        return -ENOENT;
-    }
-    *wide = buf;
-    return 0;
-}
-#endif
-
 /* Private test seam: the loader-error tests choose a library without letting
  * the process environment choose what the shipped library loads. Call before
  * vmafx_vulkan_load(); the loader state is sticky afterwards. */
@@ -159,10 +140,15 @@ int vmafx_vulkan_load(void)
     const char *const override = g_loader_name_override;
 #ifdef _WIN32
     if (override) {
-        wchar_t *wide = NULL;
-        err = loader_path_to_wide(override, &wide);
-        if (err)
-            return loader_fail(err);
+        /* The override is a UTF-8 test-seam path; convert it through the
+         * shared compat helper so a non-ASCII build directory resolves. */
+        wchar_t *wide = malloc(VMAF_PATH_UTF8_MAX * sizeof(*wide));
+        if (!wide)
+            return loader_fail(-ENOMEM);
+        if (vmaf_path_to_wide_utf8(override, wide, VMAF_PATH_UTF8_MAX) != 0) {
+            free(wide);
+            return loader_fail(-ENOENT);
+        }
         g_loader = (void *)LoadLibraryExW(wide, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
         free(wide);
     } else {
