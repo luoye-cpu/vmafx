@@ -90,6 +90,26 @@ static int g_loader_state; /* 0 uninitialised, 1 ready, negative errno */
 static void *g_loader;
 static const char *g_loader_name_override;
 
+#ifdef _WIN32
+/* The override is a UTF-8 test-seam path. Convert it without a fixed-size
+ * buffer so a build directory with non-ASCII characters still resolves. */
+static int loader_path_to_wide(const char *path, wchar_t **wide)
+{
+    const int len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (len <= 0)
+        return -ENOENT;
+    wchar_t *buf = malloc((size_t)len * sizeof(*buf));
+    if (!buf)
+        return -ENOMEM;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, buf, len) != len) {
+        free(buf);
+        return -ENOENT;
+    }
+    *wide = buf;
+    return 0;
+}
+#endif
+
 /* Private test seam: the loader-error tests choose a library without letting
  * the process environment choose what the shipped library loads. Call before
  * vmafx_vulkan_load(); the loader state is sticky afterwards. */
@@ -139,10 +159,12 @@ int vmafx_vulkan_load(void)
     const char *const override = g_loader_name_override;
 #ifdef _WIN32
     if (override) {
-        /* The override is a private test seam. Its only caller passes an
-         * ASCII fixture path, so the ANSI entry point avoids a second
-         * fixed-size wide buffer in the shipped loader. */
-        g_loader = (void *)LoadLibraryExA(override, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        wchar_t *wide = NULL;
+        err = loader_path_to_wide(override, &wide);
+        if (err)
+            return loader_fail(err);
+        g_loader = (void *)LoadLibraryExW(wide, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        free(wide);
     } else {
         g_loader = (void *)LoadLibraryExW(L"vulkan-1.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     }
