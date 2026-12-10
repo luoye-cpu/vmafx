@@ -139,11 +139,10 @@ int vmafx_vulkan_load(void)
     const char *const override = g_loader_name_override;
 #ifdef _WIN32
     if (override) {
-        wchar_t wide[512];
-        if (!MultiByteToWideChar(CP_UTF8, 0, override, -1, wide,
-                                 (int)(sizeof(wide) / sizeof(wide[0]))))
-            return loader_fail(-ENOENT);
-        g_loader = (void *)LoadLibraryExW(wide, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        /* The override is a private test seam. Its only caller passes an
+         * ASCII fixture path, so the ANSI entry point avoids a second
+         * fixed-size wide buffer in the shipped loader. */
+        g_loader = (void *)LoadLibraryExA(override, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     } else {
         g_loader = (void *)LoadLibraryExW(L"vulkan-1.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     }

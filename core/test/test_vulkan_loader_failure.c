@@ -11,8 +11,8 @@
  *     so a broken installation fails instead of silently skipping.
  *
  * Each case runs in its own process because common.c keeps the loader state
- * sticky. Meson sets VMAFX_VULKAN_LOADER_KIND and, for the broken case, passes
- * the path of a fixture shared library built without vkGetInstanceProcAddr.
+ * sticky. The build defines VMAFX_VULKAN_LOADER_KIND per executable and, for
+ * the broken case, VMAFX_VULKAN_LOADER_PATH as the fixture shared library.
  */
 
 #include "test.h"
@@ -22,12 +22,15 @@
 #include "vulkan/common.h"
 
 #include <errno.h>
-#include <stdlib.h>
 #include <string.h>
+
+#ifndef VMAFX_VULKAN_LOADER_KIND
+#error "VMAFX_VULKAN_LOADER_KIND must be defined by the build"
+#endif
 
 static char *test_loader_failure(void)
 {
-    const char *kind = getenv("VMAFX_VULKAN_LOADER_KIND");
+    const char *kind = VMAFX_VULKAN_LOADER_KIND;
     mu_assert("VMAFX_VULKAN_LOADER_KIND is not set", kind);
 
     const char *loader = NULL;
@@ -36,9 +39,12 @@ static char *test_loader_failure(void)
         loader = "vmafx-no-such-vulkan-loader";
         expected = -ENOENT;
     } else if (!strcmp(kind, "broken")) {
-        loader = getenv("VMAFX_VULKAN_LOADER_PATH");
-        mu_assert("VMAFX_VULKAN_LOADER_PATH is not set", loader);
+#ifdef VMAFX_VULKAN_LOADER_PATH
+        loader = VMAFX_VULKAN_LOADER_PATH;
         expected = -EIO;
+#else
+        return "VMAFX_VULKAN_LOADER_PATH is not set";
+#endif
     } else {
         return "unknown VMAFX_VULKAN_LOADER_KIND";
     }

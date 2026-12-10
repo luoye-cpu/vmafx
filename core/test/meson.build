@@ -5735,9 +5735,10 @@ test('test_vulkan_adm_parity', test_vulkan_adm_parity,
 # failure (-EIO), never a skip. Each case is a fresh process because the
 # loader state in common.c is sticky. The broken case loads a fixture shared
 # library built here, not a host C-library soname.
-test_vulkan_loader_failure = executable('test_vulkan_loader_failure',
+test_vulkan_loader_missing = executable('test_vulkan_loader_missing',
     ['test.c', 'test_vulkan_loader_failure.c'],
     include_directories : [libvmaf_inc, test_inc, include_directories('../src/')],
+    c_args : ['-DVMAFX_VULKAN_LOADER_KIND="missing"'],
     link_with : vmaf_test_link,
     dependencies : [stdatomic_dependency, pthread_dependency, math_lib, vulkan_target_deps],
     kwargs : test_link_kwargs,
@@ -5747,13 +5748,20 @@ vmafx_broken_vulkan_loader = shared_library('vmafx_broken_vulkan_loader',
     include_directories : [libvmaf_inc, test_inc, include_directories('../src/')],
     kwargs : test_link_kwargs,
 )
-test('test_vulkan_loader_missing', test_vulkan_loader_failure,
-    env : ['VMAFX_VULKAN_LOADER_KIND=missing'],
+test_vulkan_loader_broken = executable('test_vulkan_loader_broken',
+    ['test.c', 'test_vulkan_loader_failure.c'],
+    include_directories : [libvmaf_inc, test_inc, include_directories('../src/')],
+    c_args : ['-DVMAFX_VULKAN_LOADER_KIND="broken"',
+              '-DVMAFX_VULKAN_LOADER_PATH="' +
+              vmafx_broken_vulkan_loader.full_path().replace('\\', '/') + '"'],
+    link_with : vmaf_test_link,
+    dependencies : [stdatomic_dependency, pthread_dependency, math_lib, vulkan_target_deps],
+    kwargs : test_link_kwargs,
+)
+test('test_vulkan_loader_missing', test_vulkan_loader_missing,
     suite : ['fast'],
     timeout : 60)
-test('test_vulkan_loader_broken', test_vulkan_loader_failure,
-    env : ['VMAFX_VULKAN_LOADER_KIND=broken',
-           'VMAFX_VULKAN_LOADER_PATH=' + vmafx_broken_vulkan_loader.full_path()],
+test('test_vulkan_loader_broken', test_vulkan_loader_broken,
     suite : ['fast'],
     timeout : 60)
 endif

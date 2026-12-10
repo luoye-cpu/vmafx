@@ -281,6 +281,12 @@ exceptions:
     reason: "Category A, interval to the stated expiry. New unit test that compiles the xxd-generated HIP HSACO definitions against their hand-written extern declarations (core/test/meson.build target xxd_hsaco_extern_definitions); the lanes' measured_sources change only when a tidy baseline is re-measured, and that re-measure adds this file."
     expires: "2027-01-04"
   - rule: clang-tidy-coverage
+    path: "core/test/vulkan_loader_broken.c"
+    category: "A"
+    entered: "2026-12-10"
+    reason: "Category A, interval to the stated expiry. Built only with -Denable_vulkan=true (core/test/meson.build); the hosted Tidy Ratchet CPU lane deliberately configures Vulkan off and there is no Vulkan tidy lane yet. The lane lands with the Vulkan backend and re-measures this file; remove this entry then."
+    expires: "2027-01-04"
+  - rule: clang-tidy-coverage
     path: "core/tools/compat/win32/getopt.c"
     category: "A"
     entered: "2026-11-02"
