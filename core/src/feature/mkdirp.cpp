@@ -54,6 +54,23 @@ constexpr char kPathSep = '\\';
 }
 
 static_assert(starts_unc_prefix("\\\\server\\share", 0));
+
+/* A drive-relative designator can name a root, where mkdir reports EACCES. */
+[[nodiscard]] constexpr bool is_drive_designator(std::string_view prefix) noexcept
+{
+    return prefix.size() == 2 && prefix[1] == ':' &&
+           ((prefix[0] >= 'A' && prefix[0] <= 'Z') || (prefix[0] >= 'a' && prefix[0] <= 'z'));
+}
+
+static_assert(is_drive_designator("C:"));
+static_assert(is_drive_designator("z:"));
+static_assert(!is_drive_designator("C:\\"));
+static_assert(!is_drive_designator("C"));
+static_assert(!is_drive_designator("1:"));
+static_assert(!is_drive_designator(":"));
+static_assert(!is_drive_designator("CC"));
+static_assert(!is_drive_designator("C:x"));
+static_assert(!is_drive_designator(""));
 #else
 constexpr char kPathSep = '/';
 
@@ -62,21 +79,6 @@ constexpr char kPathSep = '/';
     return ch == '/';
 }
 #endif
-
-[[nodiscard]] static bool path_is_directory(const std::string &path) noexcept
-{
-    VmafPathInfo info{};
-#ifdef _WIN32
-    /* _wstat64("C:") fails because the drive-relative form has no unique
-     * directory entry; stat the rooted form instead. */
-    if (path.size() == 2 && path[1] == ':' &&
-        ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z'))) {
-        const std::string root = std::string(1, path[0]) + ":\\";
-        return vmaf_path_info_utf8(root.c_str(), &info) == 0 && info.is_directory;
-    }
-#endif
-    return vmaf_path_info_utf8(path.c_str(), &info) == 0 && info.is_directory;
-}
 
 /*
  * Collapse consecutive path separators to a single separator.
@@ -132,25 +134,19 @@ extern "C" int mkdirp(const char *path, mode_t mode)
     for (std::size_t pos = 1; pos <= pathname.size(); ++pos) {
         if (pos < pathname.size() && pathname[pos] != kPathSep)
             continue;
-        /* Create the prefix [0, pos).  An existing directory is already the
-         * desired state; skip mkdir so Windows cannot report EACCES for a
-         * directory another process is scanning. */
+        /* Create the prefix [0, pos). */
         const std::string prefix = pathname.substr(0, pos);
-        if (path_is_directory(prefix))
+#ifdef _WIN32
+        /* A bare drive designator names that drive's current directory, which
+         * can be the root when the process runs on another drive. mkdir on the
+         * root reports EACCES, while the walk only tolerates EEXIST.
+         * Skip creation of the drive itself (issue 3724). */
+        if (is_drive_designator(prefix))
             continue;
+#endif
         const int rc = vmaf_mkdir_utf8(prefix.c_str(), mode);
-        if (rc != 0) {
-            const int mkdir_errno = errno;
-            /* A concurrent creator (or a scanner holding the new directory)
-             * can make mkdir fail after the directory exists.  Accept that
-             * state, but keep the original error for a file or a real failure. */
-            if (path_is_directory(prefix))
-                continue;
-            /* A file in the middle of the path is ENOTDIR for the full path, as
-             * `mkdir -p` reports it; the leaf itself keeps EEXIST. */
-            errno = (mkdir_errno == EEXIST && pos < pathname.size()) ? ENOTDIR : mkdir_errno;
+        if (rc != 0 && errno != EEXIST)
             return -1;
-        }
     }
     return 0;
 }
