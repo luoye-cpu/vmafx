@@ -22,9 +22,9 @@ Each test proves one axis of the rule:
   comes back, because the control proves the harness can still report.
 - `test_real_modules_zero_findings`: scans every real module changed for issue
   3781 and requires zero findings.
-- `test_known_gap_worker_receiver`: replays the documented receiver-name gap:
-  a process-like object named `worker` is not matched, so the test fails if the
-  gap is mistaken for full scanner coverage.
+- `test_process_receiver_aliases_reported`: proves the receiver regex also
+  catches process-like objects named `worker`, `daemon`, `server`, or `runner`;
+  this is the regression that the old known-gap test documented.
 """
 
 from __future__ import annotations
@@ -194,15 +194,41 @@ def good_plain(process):
 
 PLANTED_HITS = tuple(n for n, line in enumerate(PLANTED_PY.splitlines(), 1) if "# reported" in line)
 
-KNOWN_GAP_PATH = "testdata/_known_gap_worker.py"
-KNOWN_GAP_PY = """\
+RECEIVER_ALIAS_PATH = "testdata/_process_receiver_aliases.py"
+RECEIVER_ALIAS_PY = """\
 def cleanup_worker_receiver(worker):
     try:
         worker.assign()
     except BaseException:
-        worker.kill()  # documented receiver-name gap: `worker` is not matched
+        worker.kill()  # reported
         raise
+
+
+def cleanup_daemon_receiver(daemon):
+    try:
+        daemon.assign()
+    except BaseException:
+        daemon.terminate()  # reported
+        raise
+
+
+def cleanup_server_receiver(server):
+    try:
+        server.assign()
+    finally:
+        server.send_signal(15)  # reported
+
+
+def cleanup_runner_receiver(runner):
+    try:
+        runner.assign()
+    finally:
+        runner.kill()  # reported
 """
+
+RECEIVER_ALIAS_HITS = tuple(
+    n for n, line in enumerate(RECEIVER_ALIAS_PY.splitlines(), 1) if "# reported" in line
+)
 
 
 class SemgrepCleanupProcessControl(unittest.TestCase):
@@ -301,17 +327,17 @@ class SemgrepCleanupProcessControl(unittest.TestCase):
         control = self.scan(project, [IN_SCOPE[0]])
         self.assertEqual(control.get(IN_SCOPE[0]), list(PLANTED_HITS))
 
-    def test_known_gap_worker_receiver(self) -> None:
-        """Assert the documented receiver-name gap stays visible, not silently covered."""
+    def test_process_receiver_aliases_reported(self) -> None:
+        """Assert process-like receivers named worker/daemon/server/runner are reported."""
         project = self.planted_project(())
-        target = project / KNOWN_GAP_PATH
+        target = project / RECEIVER_ALIAS_PATH
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(KNOWN_GAP_PY, encoding="utf-8")
-        lines = self.scan(project, [KNOWN_GAP_PATH])
+        target.write_text(RECEIVER_ALIAS_PY, encoding="utf-8")
+        lines = self.scan(project, [RECEIVER_ALIAS_PATH])
         self.assertEqual(
-            lines,
-            {},
-            "the receiver regex is expected to miss `worker`; widen the rule or update this gap",
+            lines.get(RECEIVER_ALIAS_PATH),
+            list(RECEIVER_ALIAS_HITS),
+            "the receiver regex must cover worker/daemon/server/runner aliases",
         )
 
     def test_real_modules_zero_findings(self) -> None:
