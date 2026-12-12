@@ -327,11 +327,13 @@ extern "C" int mkdirp(const char *path, mode_t mode)
 
     /* Iterative path-component creation (Power of 10 #1 — no recursion).
      * Walk the normalised path left-to-right, creating each prefix component
-     * before attempting the final directory.  The loop visits each byte of
-     * the normalised path after the root once, so it runs at most
-     * pathname.size() times, at most strlen(path); only a separator or the
-     * end of the path does a lookup, at most one mkdir and, when that mkdir
-     * fails, a second lookup (adversarial review 2026-05-28 finding #11). */
+     * before attempting the final directory.  The loop stops at leaf_end():
+     * a trailing separator is the leaf boundary, not a second visit to the
+     * same component, so a leaf spelled with a separator is created and
+     * looked up once.  It visits at most one byte per component after the
+     * root; only a separator or leaf_end() does a lookup, at most one mkdir
+     * and, when that mkdir fails, a second lookup (adversarial review
+     * 2026-05-28 finding #11). */
     const std::size_t leaf = leaf_end(pathname);
 #ifdef _WIN32
     std::size_t root_end = 0;
@@ -343,7 +345,7 @@ extern "C" int mkdirp(const char *path, mode_t mode)
 #endif
     /* The walk starts one past the root: position root_end holds the
      * separator after a UNC share, or the first character after `C:\`. */
-    for (std::size_t pos = root_end + 1; pos <= pathname.size(); ++pos) {
+    for (std::size_t pos = root_end + 1; pos <= leaf; ++pos) {
         if (pos < pathname.size() && pathname[pos] != kPathSep)
             continue;
         /* Create the prefix [0, pos).  An existing directory is already the

@@ -7,7 +7,9 @@
   root that is not a directory with `ENOTDIR`. A path that starts with two
   separators but has no complete root (`\\`, `\\server`, `\\server\`, `\\?\`,
   `\\?\UNC\server`) and a device path (`\\.`, `\\.\`, `\\.\C:\dir`,
-  `\\.\pipe\name`) now fail with `EINVAL` before any lookup.
+  `\\.\pipe\name`) now fail with `EINVAL` before any lookup. Extended-length
+  support covers drive and UNC roots; a complete volume GUID root
+  (`\\?\Volume{GUID}\`) is outside it and fails with `EINVAL` too.
   `test_mkdirp_root_lookups` pins the lookups and creates of these cases over a
   fake filesystem, including the extended-length UNC form and the spelling of
   each created leaf; `test_mkdirp` covers the refusals and a tree created

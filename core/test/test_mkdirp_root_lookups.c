@@ -21,6 +21,10 @@
  *     ENOTDIR, after that one lookup;
  *   - a missing leaf below an existing root takes a second lookup and one
  *     create, both on the leaf;
+ *   - a leaf spelled with a trailing separator takes the same two lookups and
+ *     one create, not a second visit at the end of the string;
+ *   - when mkdir reports EACCES but the leaf exists at the second lookup, the
+ *     walk accepts it: three lookups, one create and success;
  *   - an incomplete root (`\\`, `\\server\`, `\\?\C:`) or a device path
  *     (`\\.`, `\\.\`, `\\.\C:\child`, `\\.\pipe\name`) fails with EINVAL
  *     before any lookup.
@@ -65,6 +69,7 @@ static struct fake_fs {
     char *first_lookup;
     char *last_lookup;
     char *last_create;
+    char *eacces_once; /* the path mkdir refuses once with EACCES, or NULL */
 } fake;
 
 /* A copy of src in a new FAKE_PATH_LEN heap buffer, or NULL when it does not
@@ -89,6 +94,7 @@ static void fake_clear(void)
     free(fake.first_lookup);
     free(fake.last_lookup);
     free(fake.last_create);
+    free(fake.eacces_once);
     fake = (struct fake_fs){0};
 }
 
@@ -151,6 +157,18 @@ int vmaf_mkdir_utf8(const char *path, mode_t mode)
         errno = ENAMETOOLONG;
         return -1;
     }
+    /* The planted race: another process creates the directory between the
+     * first lookup and mkdir, and mkdir reports EACCES instead of EEXIST. */
+    if (fake.eacces_once != NULL && strcmp(fake.eacces_once, path) == 0) {
+        free(fake.eacces_once);
+        fake.eacces_once = NULL;
+        if (fake_add(path, FAKE_DIR) != 0) {
+            errno = ENOSPC;
+            return -1;
+        }
+        errno = EACCES;
+        return -1;
+    }
     if (fake_find(path) != NULL) {
         errno = EEXIST;
         return -1;
@@ -163,11 +181,17 @@ int vmaf_mkdir_utf8(const char *path, mode_t mode)
 }
 
 #ifdef _WIN32
-/* Empty the table and the counters, then hold root as kind unless kind is
- * FAKE_NONE: 0, or -1 when root does not fit. */
-static int fake_reset(const char *root, enum fake_kind kind)
+/* Empty the table and the counters, hold root as kind unless kind is
+ * FAKE_NONE, and plant an EACCES-once path when eacces is not NULL:
+ * 0, or -1 when a path does not fit. */
+static int fake_reset(const char *root, enum fake_kind kind, const char *eacces)
 {
     fake_clear();
+    if (eacces != NULL) {
+        fake.eacces_once = fake_copy(eacces);
+        if (fake.eacces_once == NULL)
+            return -1;
+    }
     return kind == FAKE_NONE ? 0 : fake_add(root, kind);
 }
 
@@ -179,7 +203,8 @@ struct lookup_case {
     int err; /* errno when rc is -1 */
     int lookups;
     int creates;
-    const char *made; /* the last lookup and the create, or NULL without a create */
+    const char *made;   /* the last lookup and the create, or NULL without a create */
+    const char *eacces; /* mkdir refuses this path once with EACCES, then it exists */
 };
 
 static const struct lookup_case lookup_cases[] = {
@@ -190,6 +215,8 @@ static const struct lookup_case lookup_cases[] = {
     {"C:\\leaf", "C:\\", FAKE_NONE, -1, ENOENT, 1, 0, NULL},
     {"C:\\", "C:\\", FAKE_FILE, -1, ENOTDIR, 1, 0, NULL},
     {"C:\\leaf", "C:\\", FAKE_DIR, 0, 0, 2, 1, "C:\\leaf"},
+    {"C:\\leaf\\", "C:\\", FAKE_DIR, 0, 0, 2, 1, "C:\\leaf"},
+    {"C:\\retry", "C:\\", FAKE_DIR, 0, 0, 3, 1, "C:\\retry", "C:\\retry"},
     {"\\\\server\\share", "\\\\server\\share", FAKE_DIR, 0, 0, 1, 0, NULL},
     {"\\\\server\\share\\", "\\\\server\\share", FAKE_DIR, 0, 0, 1, 0, NULL},
     {"\\\\server\\\\share", "\\\\server\\share", FAKE_DIR, 0, 0, 1, 0, NULL},
@@ -240,6 +267,8 @@ static int lookup_case_matches(const struct lookup_case *c, int rc, int err)
         return 0;
     if (fake.lookups != c->lookups || fake.creates != c->creates)
         return 0;
+    if (c->eacces != NULL && fake.eacces_once != NULL)
+        return 0;
     if (!same_path(fake.last_create, c->made))
         return 0;
     if (c->made != NULL && !same_path(fake.last_lookup, c->made))
@@ -251,7 +280,7 @@ static int lookup_case_matches(const struct lookup_case *c, int rc, int err)
  * c->kind: NULL, or the failure message after the calls on stderr. */
 static char *run_lookup_case(const struct lookup_case *c)
 {
-    if (fake_reset(c->root, c->kind) != 0)
+    if (fake_reset(c->root, c->kind, c->eacces) != 0)
         return "preparing the fake filesystem must succeed";
     errno = 0;
     const int rc = mkdirp(c->path, 0770);

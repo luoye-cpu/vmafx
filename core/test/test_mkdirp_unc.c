@@ -28,6 +28,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -42,16 +43,51 @@
  * required Windows build compiles this TU with cl.exe. ADR-1138. */
 
 #ifdef _WIN32
-/* "\\localhost\<drive>$<rest><suffix>" in a new heap buffer for a
- * drive-rooted dir (`C:\...`, rest = dir without its drive), or NULL. */
-static char *unc_path(const char *dir, const char *suffix)
+/* A plain UNC spelling of dir plus suffix in a new heap buffer, or NULL.
+ * A drive-rooted temporary directory (C:\..., \\?\C:\...) maps to the local
+ * administrative share \\localhost\<drive>$ and sets *local_share; an
+ * already UNC directory (\\server\share..., \\?\UNC\server\share...) keeps
+ * that share, so a temp directory that is itself UNC or extended-length
+ * does not fail in setup. */
+static char *unc_path(const char *dir, const char *suffix, int *local_share)
 {
-    if (dir[0] == '\0' || dir[1] != ':' || !mkdirp_is_separator(dir[2]))
+    const char *rest = NULL;
+    char drive = '\0';
+    *local_share = 0;
+    if (dir[0] != '\0' && dir[1] == ':' && mkdirp_is_separator(dir[2])) {
+        drive = dir[0];
+        rest = dir + 2;
+        *local_share = 1;
+    } else if (strncmp(dir, "\\\\?\\UNC\\", 8) == 0) {
+        char *out = (char *)malloc(CASE_PATH_LEN);
+        if (out == NULL)
+            return NULL;
+        const int n = snprintf(out, CASE_PATH_LEN, "\\\\%s%s", dir + 8, suffix);
+        if (n > 0 && n < CASE_PATH_LEN)
+            return out;
+        free(out);
         return NULL;
+    } else if (strncmp(dir, "\\\\?\\", 4) == 0 && dir[4] != '\0' && dir[5] == ':' &&
+               mkdirp_is_separator(dir[6])) {
+        drive = dir[4];
+        rest = dir + 6;
+        *local_share = 1;
+    } else if (strncmp(dir, "\\\\", 2) == 0 && strncmp(dir, "\\\\?\\", 4) != 0) {
+        char *out = (char *)malloc(CASE_PATH_LEN);
+        if (out == NULL)
+            return NULL;
+        const int n = snprintf(out, CASE_PATH_LEN, "%s%s", dir, suffix);
+        if (n > 0 && n < CASE_PATH_LEN)
+            return out;
+        free(out);
+        return NULL;
+    } else {
+        return NULL;
+    }
     char *out = (char *)malloc(CASE_PATH_LEN);
     if (out == NULL)
         return NULL;
-    const int n = snprintf(out, CASE_PATH_LEN, "\\\\localhost\\%c$%s%s", dir[0], dir + 2, suffix);
+    const int n = snprintf(out, CASE_PATH_LEN, "\\\\localhost\\%c$%s%s", drive, rest, suffix);
     if (n > 0 && n < CASE_PATH_LEN)
         return out;
     free(out);
@@ -112,15 +148,48 @@ static char *run_unc_case(const struct entry_case *c, const char *probe, const c
     return check_unc_tree(c, target);
 }
 
+/* The checks when the temporary directory is already UNC: the path is its
+ * own share, so there is no administrative-share probe to make. */
+static char *run_plain_unc_case(const struct entry_case *c, const char *probe, const char *target)
+{
+    if (!dir_exists(c->dir))
+        return "the temporary directory of the UNC case must exist locally";
+    wchar_t *wdir = case_wide_path(probe);
+    if (wdir == NULL)
+        return "spelling the UNC case directory in UTF-16 must succeed";
+    const DWORD attrs = GetFileAttributesW(wdir);
+    const DWORD err = attrs == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
+    free(wdir);
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        if (unc_share_unavailable(err)) {
+            mu_skipped = 1;
+            return NULL;
+        }
+        return "the UNC temporary directory must be reachable as a directory";
+    }
+    if ((attrs & FILE_ATTRIBUTE_DIRECTORY) == 0)
+        return "the UNC temporary directory must be a directory";
+    return check_tree_mkdirp(c, target, "mkdirp on a plain UNC path must succeed");
+}
+
 static char *test_mkdirp_unc_path(void)
 {
     struct entry_case c = {NULL, NULL, NULL};
     mu_assert("preparing the UNC case must succeed", open_tree_case(&c) == 0);
-    char *probe = unc_path(c.dir, "");
-    char *target = unc_path(c.dir, MKDIRP_LEAF_SUB);
-    char *msg = "the temporary directory must be drive-rooted and its UNC paths must fit";
+    int probe_local = 0;
+    int target_local = 0;
+    char *probe = unc_path(c.dir, "", &probe_local);
+    char *target = unc_path(c.dir, MKDIRP_LEAF_SUB, &target_local);
+    char *msg = "the temporary directory must have a drive or UNC spelling";
     if (probe != NULL && target != NULL)
-        msg = run_unc_case(&c, probe, target);
+        msg = probe_local && target_local ? run_unc_case(&c, probe, target) :
+                                            run_plain_unc_case(&c, probe, target);
+    else if (strncmp(c.dir, "\\\\?\\Volume{", 11) == 0) {
+        /* A volume-GUID temporary directory has no drive or UNC spelling;
+         * the plain-UNC case cannot run, and mkdirp() rejects that root. */
+        mu_skipped = 1;
+        msg = NULL;
+    }
     free(target);
     free(probe);
     return finish_case(close_tree_case(&c), msg, "removing the UNC tree must succeed");

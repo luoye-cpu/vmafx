@@ -132,25 +132,31 @@ static char *test_mkdirp_from_drive_root_cwd(void)
     char *msg = NULL;
     if (c.dir[1] != ':')
         msg = "the temporary directory must be drive-rooted";
-    char *saved = (char *)malloc(MAX_PATH);
-    if (saved == NULL)
-        msg = "allocating the saved-directory buffer must succeed";
+    wchar_t *saved = NULL;
     DWORD saved_len = 0;
-    if (msg == NULL)
-        saved_len = GetCurrentDirectoryA(MAX_PATH, saved);
-    if (msg == NULL && (saved_len == 0 || saved_len >= MAX_PATH))
+    if (msg == NULL) {
+        saved_len = GetCurrentDirectoryW(0, NULL);
+        if (saved_len == 0)
+            msg = "measuring the current directory must succeed";
+    }
+    if (msg == NULL) {
+        saved = (wchar_t *)malloc((size_t)saved_len * sizeof(wchar_t));
+        if (saved == NULL)
+            msg = "allocating the saved-directory buffer must succeed";
+    }
+    if (msg == NULL && GetCurrentDirectoryW(saved_len, saved) == 0)
         msg = "saving the current directory must succeed";
-    const char root[] = {c.dir[0], ':', '\\', '\0'};
+    const wchar_t root[] = {(wchar_t)(unsigned char)c.dir[0], L':', L'\\', L'\0'};
     int changed = 0;
     if (msg == NULL) {
-        changed = SetCurrentDirectoryA(root) != 0;
+        changed = SetCurrentDirectoryW(root) != 0;
         if (!changed)
             msg = "switching to the drive root must succeed";
     }
     if (msg == NULL)
         msg = check_tree_mkdirp(&c, c.entry,
                                 "mkdirp of an absolute path from the drive root must succeed");
-    if (changed && !SetCurrentDirectoryA(saved) && msg == NULL)
+    if (changed && !SetCurrentDirectoryW(saved) && msg == NULL)
         msg = "restoring the current directory must succeed";
     free(saved);
     return finish_case(close_tree_case(&c), msg, "removing the drive-root cwd case must succeed");
