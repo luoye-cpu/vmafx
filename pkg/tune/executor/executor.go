@@ -299,20 +299,22 @@ var (
 	probeVMAFInflight = map[string]*vmafProbeCall{}
 )
 
+type vmafStatFunc func(string) (os.FileInfo, error)
+
 // vmafProbeIdentity resolves the executable path and the stat fields that make
 // a cached version stale when the binary changes. A missing path still gets a
 // key, but a failed stat is a cache miss: a deleted binary must not keep
 // reporting the version it had before deletion. A replacement with the same
 // size and mtime is indistinguishable here; the identity is deliberately
 // cheap, and this caveat is documented rather than papered over.
-func vmafProbeIdentity(vmafBin string) (string, int64, time.Time, bool) {
+func vmafProbeIdentity(vmafBin string, stat vmafStatFunc) (string, int64, time.Time, bool) {
 	path := vmafBin
 	if !strings.ContainsAny(vmafBin, `/\`) {
 		if resolved, err := exec.LookPath(vmafBin); err == nil {
 			path = resolved
 		}
 	}
-	info, err := os.Stat(path)
+	info, err := stat(path)
 	if err != nil {
 		return path, 0, time.Time{}, false
 	}
@@ -334,7 +336,14 @@ func ProbeVMAFVersion(ctx context.Context, vmafBin string, run Runner) string {
 	if run == nil {
 		run = execRunnerBounded
 	}
-	key, size, modTime, statOK := vmafProbeIdentity(vmafBin)
+	return probeVMAFVersion(ctx, vmafBin, run, os.Stat)
+}
+
+// probeVMAFVersion is ProbeVMAFVersion with the stat function injected so the
+// cache-miss test does not depend on a deleted file disappearing immediately:
+// Windows can keep the name visible while the delete is pending.
+func probeVMAFVersion(ctx context.Context, vmafBin string, run Runner, stat vmafStatFunc) string {
+	key, size, modTime, statOK := vmafProbeIdentity(vmafBin, stat)
 
 	probeVMAFCacheMu.Lock()
 	if entry, hit := probeVMAFCache[key]; hit &&

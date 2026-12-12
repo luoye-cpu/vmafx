@@ -363,18 +363,23 @@ func TestProbeVMAFVersionStatFailureIsMiss(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "vmaf")
 	execstub.Write(t, bin, []byte("one"))
 	calls := 0
+	statCalls := 0
+	stat := func(path string) (os.FileInfo, error) {
+		statCalls++
+		if statCalls == 1 {
+			return os.Stat(path)
+		}
+		return nil, os.ErrNotExist
+	}
 	run := func(_ context.Context, _ []string) (CommandResult, error) {
 		calls++
 		return CommandResult{Stdout: fmt.Sprintf("3.0.%d\n", calls)}, nil
 	}
-	if got := ProbeVMAFVersion(context.Background(), bin, run); got != "3.0.1" {
+	if got := probeVMAFVersion(context.Background(), bin, run, stat); got != "3.0.1" {
 		t.Fatalf("first version = %q, want 3.0.1", got)
 	}
-	if err := os.Remove(bin); err != nil {
-		t.Fatalf("delete binary: %v", err)
-	}
-	if got := ProbeVMAFVersion(context.Background(), bin, run); got != "3.0.2" {
-		t.Errorf("version after deletion = %q, want 3.0.2", got)
+	if got := probeVMAFVersion(context.Background(), bin, run, stat); got != "3.0.2" {
+		t.Errorf("version after stat miss = %q, want 3.0.2", got)
 	}
 }
 
