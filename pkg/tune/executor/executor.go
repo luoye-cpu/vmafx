@@ -108,7 +108,9 @@ func (b *cappedBuilder) Write(p []byte) (int, error) {
 		if len(p) > remaining {
 			p = p[:remaining]
 		}
-		_, _ = b.Builder.Write(p)
+		if _, err := b.Builder.Write(p); err != nil {
+			return 0, err
+		}
 	}
 	return n, nil
 }
@@ -237,7 +239,7 @@ func VMAFVersionFromReport(payload map[string]any) string {
 // carry unrelated lines, which are skipped.
 func ParseVMAFVersionText(text string) string {
 	text = boundVMAFProbeText(text)
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
 			continue
