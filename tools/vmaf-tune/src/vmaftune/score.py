@@ -117,7 +117,7 @@ _VERSION_TOKEN_RE = re.compile(r"^[vV]?[0-9]+\.[0-9]+")
 _VERSION_PROBE_TIMEOUT_S = 5.0
 _VERSION_OUTPUT_LIMIT = 64 * 1024
 _VERSION_PROBE_DRAIN_S = 1.0
-_VERSION_PROBE_MAX_WAIT_ROUNDS = 8  # bound the single-flight wait loop (HISS-02)
+_VERSION_PROBE_WAIT_S = _VERSION_PROBE_TIMEOUT_S + _VERSION_PROBE_DRAIN_S
 _VERSION_LINE_LIMIT = 200
 _VERSION_PROBE_CACHE: dict[str, tuple[str, tuple[int, int] | None]] = {}
 _VERSION_PROBE_INFLIGHT: dict[str, threading.Event] = {}
@@ -252,8 +252,10 @@ def probe_vmaf_version(vmaf_bin: str, runner_fn: Any) -> str:
     """
     key, identity = _version_probe_identity(vmaf_bin or "vmaf")
     # HISS-02: a probe that never publishes its event must not spin forever;
-    # after the bound, degrade to an unknown version like any other miss.
-    for _ in range(_VERSION_PROBE_MAX_WAIT_ROUNDS):
+    # bound the wait by time, then degrade to an unknown version like any
+    # other miss. A losing waiter may retry once the winner clears the event.
+    deadline = time.monotonic() + _VERSION_PROBE_WAIT_S
+    while time.monotonic() < deadline:
         with _VERSION_PROBE_LOCK:
             cached = _VERSION_PROBE_CACHE.get(key)
             if identity is not None and cached is not None and cached[1] == identity:
@@ -263,7 +265,7 @@ def probe_vmaf_version(vmaf_bin: str, runner_fn: Any) -> str:
                 wait = threading.Event()
                 _VERSION_PROBE_INFLIGHT[key] = wait
                 break
-        wait.wait()
+        wait.wait(timeout=max(0.0, deadline - time.monotonic()))
     else:
         return ""
 

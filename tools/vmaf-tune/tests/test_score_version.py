@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 
+from vmaftune import score as score_module
 from vmaftune.score import (
     _VERSION_LINE_LIMIT,
     _VERSION_OUTPUT_LIMIT,
@@ -234,6 +235,34 @@ def test_probe_single_flight_python(tmp_path: Path) -> None:
         worker.join(timeout=3.0)
     assert calls == 1
     assert results == ["3.2.1"] * 8
+
+
+def test_probe_wait_is_bounded_when_publisher_never_sets_event(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    binary = tmp_path / "vmaf"
+    binary.write_text("one", encoding="utf-8")
+    key, _ = score_module._version_probe_identity(str(binary))
+    stuck = threading.Event()
+    with score_module._VERSION_PROBE_LOCK:
+        score_module._VERSION_PROBE_INFLIGHT[key] = stuck
+    monkeypatch.setattr(score_module, "_VERSION_PROBE_WAIT_S", 0.1)
+    calls = 0
+
+    def _runner(cmd: list[str], **kw: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return SimpleNamespace(returncode=0, stdout="3.2.1\n", stderr="")
+
+    try:
+        start = time.monotonic()
+        assert probe_vmaf_version(str(binary), _runner) == ""
+        elapsed = time.monotonic() - start
+    finally:
+        with score_module._VERSION_PROBE_LOCK:
+            score_module._VERSION_PROBE_INFLIGHT.pop(key, None)
+    assert calls == 0
+    assert elapsed < 1.0, f"waiter blocked for {elapsed:.2f}s on a missing publisher"
 
 
 def test_probe_deleted_binary_is_a_miss(tmp_path: Path) -> None:
