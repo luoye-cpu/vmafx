@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/VMAFx/vmafx/internal/execstub"
 )
 
 // writeScoreReport writes the JSON report the scoring driver reads, carrying
@@ -105,9 +107,7 @@ func TestRunScoreProbesVersionWhenNoReportExists(t *testing.T) {
 
 	const want = "v1.0.0-rc.3-858-g7a1f53bbca"
 	bin := filepath.Join(t.TempDir(), "vmaf")
-	if err := os.WriteFile(bin, []byte("one"), 0o700); err != nil {
-		t.Fatalf("write binary: %v", err)
-	}
+	execstub.Write(t, bin, []byte("one"))
 	probes := 0
 	run := func(_ context.Context, argv []string) (CommandResult, error) {
 		if len(argv) > 1 && argv[1] == "--version" {
@@ -220,9 +220,7 @@ func TestProbeVMAFVersionReprobesReplacedBinary(t *testing.T) {
 	t.Parallel()
 
 	bin := filepath.Join(t.TempDir(), "vmaf")
-	if err := os.WriteFile(bin, []byte("one"), 0o700); err != nil {
-		t.Fatalf("write first binary: %v", err)
-	}
+	execstub.Write(t, bin, []byte("one"))
 	var calls atomic.Int32
 	run := func(_ context.Context, _ []string) (CommandResult, error) {
 		return CommandResult{Stdout: fmt.Sprintf("3.0.%d\n", calls.Add(1))}, nil
@@ -230,9 +228,7 @@ func TestProbeVMAFVersionReprobesReplacedBinary(t *testing.T) {
 	if got := ProbeVMAFVersion(context.Background(), bin, run); got != "3.0.1" {
 		t.Errorf("first version = %q, want 3.0.1", got)
 	}
-	if err := os.WriteFile(bin, []byte("two-two"), 0o700); err != nil {
-		t.Fatalf("replace binary: %v", err)
-	}
+	execstub.Write(t, bin, []byte("two-two"))
 	if got := ProbeVMAFVersion(context.Background(), bin, run); got != "3.0.2" {
 		t.Errorf("second version = %q, want 3.0.2", got)
 	}
@@ -247,9 +243,7 @@ func TestProbeVMAFVersionSingleFlight(t *testing.T) {
 	t.Parallel()
 
 	bin := filepath.Join(t.TempDir(), "vmaf")
-	if err := os.WriteFile(bin, []byte("one"), 0o700); err != nil {
-		t.Fatalf("write binary: %v", err)
-	}
+	execstub.Write(t, bin, []byte("one"))
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
 	var calls atomic.Int32
@@ -367,9 +361,7 @@ func TestProbeVMAFVersionStatFailureIsMiss(t *testing.T) {
 	t.Parallel()
 
 	bin := filepath.Join(t.TempDir(), "vmaf")
-	if err := os.WriteFile(bin, []byte("one"), 0o700); err != nil {
-		t.Fatalf("write binary: %v", err)
-	}
+	execstub.Write(t, bin, []byte("one"))
 	calls := 0
 	run := func(_ context.Context, _ []string) (CommandResult, error) {
 		calls++
