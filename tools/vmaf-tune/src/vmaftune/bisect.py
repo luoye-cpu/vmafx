@@ -60,6 +60,7 @@ from .codec_adapters import get_adapter
 from .codec_adapters import registry as encoder_registry
 from .defaultmodel import DEFAULT_MODEL
 from .encode import EncodeRequest, bitrate_kbps, run_encode
+from .encoder_runtime import parse_encoder_runtime_token
 from .score import VMAF_RAW_SUFFIXES, ScoreRequest, maybe_decode_distorted, run_score
 
 if TYPE_CHECKING:
@@ -801,8 +802,9 @@ def bisect_target_vmaf(
     target is unreachable in the window or monotonicity fails.
     """
     try:
-        adapter = get_adapter(codec)
-    except KeyError as exc:
+        spec = parse_encoder_runtime_token(codec)
+        adapter = get_adapter(spec.adapter)
+    except (KeyError, ValueError) as exc:
         return _failure(codec, f"unknown codec: {exc}")
     # fmt: off
     knobs = {
@@ -936,16 +938,18 @@ def _bisect_encode_request(
     """
     adapter, codec, preset, crf, out_path = cell
     width, height, pix_fmt, framerate = geometry
+    spec = parse_encoder_runtime_token(codec)
     return EncodeRequest(
         source=Path(src),
         width=int(width),
         height=int(height),
         pix_fmt=pix_fmt,
         framerate=float(framerate),
-        encoder=getattr(adapter, "encoder", codec),
+        encoder=getattr(adapter, "encoder", spec.adapter),
         preset=preset,
         crf=int(crf),
         output=out_path,
+        variant_codec_args=spec.codec_args,
         sample_clip_seconds=clip[1],
         sample_clip_start_s=clip[0],
         source_is_container=Path(src).suffix.lower() not in VMAF_RAW_SUFFIXES,

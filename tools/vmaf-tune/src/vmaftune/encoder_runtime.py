@@ -28,15 +28,60 @@ class EncoderRuntimeSpec:
     adapter: str
     variant: str
     ffmpeg_bin: str
+    codec_args: tuple[str, ...] = ()
+
+
+# Tuning-profile variants that change the codec argv rather than the FFmpeg
+# binary. ``libx264@grain`` and ``libx265@grain`` are both ``-tune grain``;
+# later texture/psy variants extend this table when they land.
+_TUNING_PROFILE_ARGS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("libx264", "grain"): ("-tune", "grain"),
+    ("libx265", "grain"): ("-tune", "grain"),
+}
+
+
+def _variant_codec_args(adapter: str, variant: str) -> tuple[str, ...]:
+    """Resolve the extra FFmpeg argv a registry variant contributes.
+
+    A plain ``ADAPTER`` has no variant args. A variant of an unknown adapter
+    stays a display label so ``--predicate-module`` can use custom codec
+    names. A variant of a known adapter must exist in the registry and be
+    ``implemented``; tuning profiles also need an argv mapping here, so a
+    typo or a still-planned profile fails before any encode starts.
+    """
+    if not variant:
+        return ()
+    from .codec_adapters import registry
+
+    try:
+        row = registry.variant(adapter, variant)
+    except KeyError:
+        try:
+            registry.row(adapter)
+        except KeyError:
+            return ()
+        raise ValueError(f"unknown encoder variant {adapter}@{variant}") from None
+    if row["status"] != registry.StatusImplemented:
+        raise ValueError(f"encoder variant {adapter}@{variant} is {row['status']}, not implemented")
+    if row["kind"] == "runtime-fork":
+        return ()
+    if row["kind"] != "tuning-profile":
+        raise ValueError(
+            f"encoder variant {adapter}@{variant} has unsupported kind {row['kind']!r}"
+        )
+    try:
+        return _TUNING_PROFILE_ARGS[(adapter, variant)]
+    except KeyError:
+        raise ValueError(f"encoder variant {adapter}@{variant} has no codec-argv mapping") from None
 
 
 def parse_encoder_runtime_token(token: str, *, ffmpeg_bin: str = "ffmpeg") -> EncoderRuntimeSpec:
     """Parse ``ADAPTER`` or ``ADAPTER@VARIANT`` into a runtime spec.
 
-    The variant suffix is a display/provenance label only; it never
-    changes the adapter key. ``libsvtav1@svt-av1-hdr`` therefore still
-    routes through the ``libsvtav1`` adapter and FFmpeg's
-    ``-c:v libsvtav1`` encoder.
+    The variant suffix selects the registry row that describes it. Runtime
+    forks (``libsvtav1@svt-av1-hdr``) keep the base adapter key and only bind
+    a token-local FFmpeg binary; tuning profiles such as ``libx264@grain``
+    also contribute codec argv through ``codec_args``.
     """
     raw = token.strip()
     if not raw:
@@ -66,6 +111,7 @@ def parse_encoder_runtime_token(token: str, *, ffmpeg_bin: str = "ffmpeg") -> En
         adapter=adapter,
         variant=variant,
         ffmpeg_bin=ffmpeg_bin,
+        codec_args=_variant_codec_args(adapter, variant),
     )
 
 

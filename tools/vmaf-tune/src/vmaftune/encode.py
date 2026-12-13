@@ -55,6 +55,10 @@ class EncodeRequest:
     crf: int
     output: Path
     extra_params: tuple[str, ...] = ()
+    # ADAPTER@VARIANT argv contributed by a registry tuning profile
+    # (e.g. libx264@grain -> ("-tune", "grain")). Runtime forks leave it
+    # empty and only bind a token-local FFmpeg binary.
+    variant_codec_args: tuple[str, ...] = ()
     sample_clip_seconds: float = 0.0
     sample_clip_start_s: float = 0.0
     # Phase F (ADR-0333): 2-pass encoding control. ``pass_number`` is
@@ -173,6 +177,10 @@ def _resolve_codec_args(req: EncodeRequest) -> list[str]:
         args = list(fn(req.preset, req.crf, pass_number=req.pass_number))
     else:
         args = list(fn(req.preset, req.crf))
+    # Registry tuning profiles append their codec argv after the quality
+    # knob and before adapter extra_params, so -tune grain stays alongside
+    # -preset/-crf rather than replacing them.
+    args.extend(req.variant_codec_args)
     # Append adapter-level extra_params (codec-specific flags that are
     # orthogonal to quality/preset — e.g. -svtav1-params for SVT-AV1,
     # -row-mt for libaom-av1, -b:v 0 for VBR-mode encoders). Every

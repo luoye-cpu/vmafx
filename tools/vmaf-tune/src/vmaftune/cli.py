@@ -2331,8 +2331,9 @@ def _corpus_row_streams(
 def _check_cells(encoder: str, cells: Sequence[tuple[str, int]]) -> None:
     """Raise ``ValueError`` naming the encoder when its adapter refuses a cell."""
     from .codec_adapters import get_adapter
+    from .encoder_runtime import parse_encoder_runtime_token
 
-    adapter = get_adapter(encoder)
+    adapter = get_adapter(parse_encoder_runtime_token(encoder).adapter)
     for preset, crf in cells:
         try:
             adapter.validate(preset, crf)
@@ -3319,8 +3320,10 @@ def _saliency_output_paths(output: Path) -> tuple[Path, Path | None]:
 def _build_saliency_request(args: argparse.Namespace, output: Path) -> Any:
     """Build one saliency or plain encode request."""
     from .encode import EncodeRequest
+    from .encoder_runtime import parse_encoder_runtime_token
 
-    adapter = get_adapter(args.encoder)
+    spec = parse_encoder_runtime_token(args.encoder)
+    adapter = get_adapter(spec.adapter)
     crf = args.crf if args.crf is not None else adapter.quality_default
     return EncodeRequest(
         source=args.src,
@@ -3328,10 +3331,11 @@ def _build_saliency_request(args: argparse.Namespace, output: Path) -> Any:
         height=args.height,
         pix_fmt=args.pix_fmt,
         framerate=args.framerate,
-        encoder=args.encoder,
+        encoder=spec.adapter,
         preset=args.preset,
         crf=crf,
         output=output,
+        variant_codec_args=spec.codec_args,
     )
 
 
@@ -3845,7 +3849,7 @@ def _build_real_compare_dispatcher(
                 decode_semaphore=config.decode_semaphore,
                 nr_proxy_backend=config.nr_proxy,
             )
-        result = cache[key](spec.adapter, src, target)
+        result = cache[key](spec.token, src, target)
         return _annotate_compare_runtime(result, spec)
 
     return _dispatcher
