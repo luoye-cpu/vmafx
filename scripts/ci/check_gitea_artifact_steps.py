@@ -145,6 +145,15 @@ def check_steps(label: str, steps: list[Any]) -> list[str]:
         if base is None:
             findings.append(f"{where}: not guarded with {OFF_GITEA}")
             continue
+        if kind == "download":
+            inputs = step.get("with") or {}
+            for key in ("name", "pattern"):
+                if "github.run_attempt" in str(inputs.get(key, "")):
+                    findings.append(
+                        f"{where}: {key} uses github.run_attempt, so a re-run of the "
+                        "failed job cannot find the artifact uploaded by the first attempt"
+                    )
+                    break
         twin = steps[idx + 1] if idx + 1 < len(steps) else None
         problems = _check_twin(where, kind, step, twin, base)
         findings.extend(problems)

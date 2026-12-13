@@ -199,6 +199,10 @@ The Gitea twin keeps the step's condition and its `with:` inputs. A download
 that needs an input v3 does not have (`pattern`, `merge-multiple`) cannot run
 on Gitea; its twin is a `run:` step that prints a warning naming the missing
 inputs, so the skip shows in the job log. On github.com every twin is skipped.
+A download must not build its `name:` or `pattern:` from `github.run_attempt`:
+re-running only the failed jobs keeps the analysis job's artifact from the
+first attempt, so the download has to take the name from the producing job's
+output instead.
 
 `scripts/ci/check_gitea_artifact_steps.py` refuses an unguarded step, a
 missing or mismatched twin, a skip where v3 would do and a v3 pin outside a

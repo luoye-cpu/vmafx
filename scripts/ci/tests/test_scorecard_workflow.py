@@ -83,13 +83,16 @@ class ScorecardWorkflowTests(unittest.TestCase):
         self.assertIn("ref: ${{ github.sha }}", gate)
         self.assertIn("EXPECTED_SHA: ${{ github.sha }}", gate)
         self.assertIn("EXPECTED_REPOSITORY: ${{ github.repository }}", gate)
-        # Upload, its Gitea v3 twin (ADR-3368) and the download.
+        # Upload and its Gitea v3 twin (ADR-3368) name the artifact from this attempt;
+        # the download reads the producing job output so a gate re-run in a later
+        # attempt still finds the artifact uploaded by the first analysis attempt.
         self.assertEqual(
             workflow.count(
                 "name: scorecard-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}"
             ),
-            3,
+            2,
         )
+        self.assertIn("name: ${{ needs.analysis.outputs.artifact }}", gate)
         self.assertIn("scorecard_gate.py master", gate)
         self.assertIn("digest-mismatch: error", gate)
         self.assertIn("repos/$EXPECTED_REPOSITORY/git/ref/heads/master", gate)

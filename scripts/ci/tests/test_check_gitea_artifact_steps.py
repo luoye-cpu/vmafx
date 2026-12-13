@@ -73,6 +73,27 @@ jobs:
           merge-multiple: true
 """
 
+RUN_ATTEMPT_DOWNLOAD = f"""\
+name: Rerun
+on: push
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download analysis
+        if: ${{{{ env.GITEA_ACTIONS != 'true' }}}}
+        uses: {DL8}
+        with:
+          name: scorecard-${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}-${{{{ github.sha }}}}
+          path: out
+          digest-mismatch: error
+      - name: Download analysis (Gitea)
+        if: ${{{{ env.GITEA_ACTIONS == 'true' }}}}
+        shell: bash
+        run: |
+          echo '::warning::artifact download skipped on Gitea'
+"""
+
 
 class GiteaArtifactCheckTests(unittest.TestCase):
     """Run the checker against throw-away workflow files."""
@@ -126,6 +147,20 @@ class GiteaArtifactCheckTests(unittest.TestCase):
         result = self.run_check(text)
         self.assertEqual(result.returncode, 1)
         self.assertIn("v3 pin outside a Gitea twin", result.stdout)
+
+    def test_download_name_with_run_attempt_fails(self) -> None:
+        result = self.run_check(RUN_ATTEMPT_DOWNLOAD)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("github.run_attempt", result.stdout)
+        self.assertIn("re-run of the failed job", result.stdout)
+
+    def test_download_from_job_output_passes(self) -> None:
+        text = RUN_ATTEMPT_DOWNLOAD.replace(
+            "name: scorecard-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}",
+            "name: ${{ needs.analysis.outputs.artifact }}",
+        )
+        result = self.run_check(text)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_skip_without_marker_fails(self) -> None:
         text = (
