@@ -532,14 +532,15 @@ static inline wchar_t *unc_root_pattern(char drive)
 static inline int unc_share_unavailable(DWORD err)
 {
     switch (err) {
-    case ERROR_ACCESS_DENIED:       /* The requested operation was denied. */
-    case ERROR_LOGON_FAILURE:       /* The share rejected the logon. */
-    case ERROR_BAD_NETPATH:         /* The network path could not be found. */
-    case ERROR_BAD_NET_NAME:        /* The named share could not be found. */
-    case ERROR_NETNAME_DELETED:     /* The network connection was dropped. */
-    case ERROR_NO_NETWORK:          /* The network is unavailable. */
-    case ERROR_NETWORK_UNREACHABLE: /* The network cannot be reached. */
-    case ERROR_HOST_UNREACHABLE:    /* The host cannot be reached. */
+    case ERROR_ACCESS_DENIED:         /* The requested operation was denied. */
+    case ERROR_NETWORK_ACCESS_DENIED: /* The network refused access. */
+    case ERROR_LOGON_FAILURE:         /* The share rejected the logon. */
+    case ERROR_BAD_NETPATH:           /* The network path could not be found. */
+    case ERROR_BAD_NET_NAME:          /* The named share could not be found. */
+    case ERROR_NETNAME_DELETED:       /* The network connection was dropped. */
+    case ERROR_NO_NETWORK:            /* The network is unavailable. */
+    case ERROR_NETWORK_UNREACHABLE:   /* The network cannot be reached. */
+    case ERROR_HOST_UNREACHABLE:      /* The host cannot be reached. */
         return 1;
     default:
         return 0;
