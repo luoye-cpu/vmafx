@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+# Copyright 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+"""Planted-defect recall for the new-session leader-only kill Semgrep rule.
+
+`vmaf-py-new-session-leader-only-kill` in `.semgrep.yml` refuses `.kill()` and
+`.terminate()` on a child process started in its own session
+(`start_new_session=True`) or process group (`process_group=...`) unless the
+same function also signals the process group (`signal_process_group` or
+`os.killpg`). Signalling only the leader leaves detached descendants running
+and holding pipes open (PR 3745).
+
+Reuses `SemgrepRuleHarness` from `test_semgrep_cleanup_process_control` and
+`SemgrepVendoredScope` from `test_semgrep_vendored_scope`.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+import unittest
+from pathlib import Path
+
+import yaml  # type: ignore[import-untyped]
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from scripts.ci.tests import test_semgrep_cleanup_process_control as cleanup_harness
+from scripts.ci.tests import test_semgrep_vendored_scope as vendored_scope
+
+ROOT = Path(__file__).resolve().parents[3]
+RULE = "vmaf-py-new-session-leader-only-kill"
+HOOK_ID = "test-semgrep-new-session-leader-kill"
+PLANTED_PATHS = (
+    "scripts/ci/planted_leader_kill.py",
+    "tools/planted_leader_kill.py",
+)
+PLANTED_PY = """\
+import asyncio
+import contextlib
+import os
+import signal
+import subprocess
+from subprocess import Popen
+
+from scripts.lib import safe_subprocess
+from scripts.lib.safe_subprocess import signal_process_group
+
+
+def bad_popen_start_new_session(cmd):
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    try:
+        proc.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()  # reported
+        raise
+
+
+def bad_with_popen_start_new_session(cmd):
+    with Popen(cmd, start_new_session=True) as proc:
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.terminate()  # reported
+            raise
+
+
+async def bad_asyncio_start_new_session(cmd):
+    proc = await asyncio.create_subprocess_exec(*cmd, start_new_session=True)
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=5)
+    except TimeoutError:
+        proc.kill()  # reported
+        raise
+
+
+def bad_popen_process_group(cmd):
+    proc = subprocess.Popen(cmd, process_group=0)
+    try:
+        proc.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()  # reported
+        raise
+
+
+def bad_with_popen_process_group(cmd):
+    with subprocess.Popen(cmd, process_group=0) as proc:
+        proc.terminate()  # reported
+
+
+async def bad_asyncio_process_group(cmd):
+    proc = await asyncio.create_subprocess_exec(*cmd, process_group=0)
+    proc.terminate()  # reported
+
+
+def good_os_killpg(cmd):
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    try:
+        proc.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.kill()
+        raise
+
+
+def good_signal_process_group(cmd):
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    try:
+        proc.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(OSError):
+            signal_process_group(proc.pid, signal.SIGKILL)
+        with contextlib.suppress(OSError):
+            proc.kill()
+        raise
+
+
+def good_no_new_session(cmd):
+    proc = subprocess.Popen(cmd)
+    try:
+        proc.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        raise
+
+
+def good_spawn_only(cmd):
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    return proc
+
+
+def good_kill_in_different_function(proc):
+    proc.kill()
+"""
+
+NEGATIVE_PY = """\
+import asyncio
+import contextlib
+import os
+import signal
+import subprocess
+from subprocess import Popen
+
+from scripts.lib import safe_subprocess
+from scripts.lib.safe_subprocess import signal_process_group
+
+
+def clean_os_killpg_before_kill(cmd):
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    try:
+        proc.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.kill()
+
+
+def clean_with_popen_signal_process_group(cmd):
+    with Popen(cmd, start_new_session=True) as proc:
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            signal_process_group(proc.pid, signal.SIGKILL)
+            proc.terminate()
+
+
+async def clean_asyncio_qualified_signal_process_group(cmd):
+    proc = await asyncio.create_subprocess_exec(*cmd, start_new_session=True)
+    with contextlib.suppress(OSError):
+        safe_subprocess.signal_process_group(proc.pid, signal.SIGKILL)
+    proc.kill()
+
+
+def clean_process_group_with_killpg(cmd):
+    proc = subprocess.Popen(cmd, process_group=0)
+    os.killpg(proc.pid, signal.SIGKILL)
+    proc.kill()
+
+
+def clean_default_session(cmd):
+    proc = subprocess.Popen(cmd)
+    proc.kill()
+
+
+def clean_explicit_false_and_none(cmd):
+    first = subprocess.Popen(cmd, start_new_session=False)
+    first.kill()
+    second = subprocess.Popen(cmd, process_group=None)
+    second.terminate()
+
+
+def spawn_detached(cmd):
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    return proc
+
+
+def stop_elsewhere(proc):
+    proc.kill()
+"""
+
+BOUNDARY_PY = """\
+import signal
+import subprocess
+
+
+def send_signal_does_not_count_as_group_kill(cmd):
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    proc.send_signal(signal.SIGQUIT)
+    proc.kill()  # reported
+
+
+def send_signal_only_without_kill(cmd):
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    proc.send_signal(signal.SIGQUIT)
+
+
+def kill_of_non_detached_sibling_variable(cmd):
+    detached = subprocess.Popen(cmd, start_new_session=True)
+    attached = subprocess.Popen(cmd)
+    attached.kill()
+    return detached
+"""
+
+PLANTED_HITS = tuple(n for n, line in enumerate(PLANTED_PY.splitlines(), 1) if "# reported" in line)
+BOUNDARY_HITS = tuple(
+    n for n, line in enumerate(BOUNDARY_PY.splitlines(), 1) if "# reported" in line
+)
+
+
+class SemgrepNewSessionLeaderKill(cleanup_harness.SemgrepRuleHarness):
+    """Verify recall, negative exemptions, boundaries, and real-tree cleanliness."""
+
+    rule = RULE
+    planted_source = PLANTED_PY
+    temp_prefix = "vmafx-semgrep-nslk-"
+
+    def test_positive_planted_leader_only_kills_reported(self) -> None:
+        """Positive: leader-only kill or terminate on a detached child is reported."""
+        self.assertEqual(PLANTED_HITS, (17, 26, 35, 44, 50, 55))
+        project = self.planted_project(PLANTED_PATHS, copy_ignore=True)
+        explicit = self.scan(project, list(PLANTED_PATHS), extra_args=("--no-git-ignore",))
+        whole_tree = self.scan(project, ["."], extra_args=("--no-git-ignore",))
+        for mode, lines in (("explicit", explicit), ("whole-tree", whole_tree)):
+            for path in PLANTED_PATHS:
+                self.assertEqual(
+                    lines.get(path),
+                    list(PLANTED_HITS),
+                    f"{mode} scan on {path} must report all planted defects and no clean cases",
+                )
+            self.assertEqual(set(lines), set(PLANTED_PATHS))
+
+    def test_negative_group_signalled_and_non_detached_spawns_ignored(self) -> None:
+        """Negative: group-signalled kills, non-detached spawns, and split functions stay clean."""
+        target = "scripts/ci/clean_leader_kill.py"
+        project = self.planted_project((target,), source=NEGATIVE_PY)
+        lines = self.scan(project, [target], extra_args=("--no-git-ignore",))
+        self.assertEqual(lines, {}, f"clean process-group cases must not be reported: {lines}")
+
+    def test_boundary_send_signal_and_distinct_receiver_binding(self) -> None:
+        """Boundary: send_signal does not count as group kill; sibling non-detached var is clean."""
+        self.assertEqual(BOUNDARY_HITS, (8,))
+        target = "scripts/ci/boundary_leader_kill.py"
+        project = self.planted_project((target,), source=BOUNDARY_PY)
+        lines = self.scan(project, [target], extra_args=("--no-git-ignore",))
+        self.assertEqual(lines, {target: list(BOUNDARY_HITS)})
+
+    def test_boundary_rule_has_no_path_filter_and_hook_covers_python_trees(self) -> None:
+        """Boundary: the rule carries no paths filter and the hook selects every required input."""
+        self.assertIsInstance(self.launcher, vendored_scope.SemgrepVendoredScope)
+        rules = yaml.safe_load((ROOT / ".semgrep.yml").read_text(encoding="utf-8"))["rules"]
+        matched_rules = [entry for entry in rules if entry.get("id") == RULE]
+        self.assertEqual(len(matched_rules), 1)
+        self.assertNotIn("paths", matched_rules[0])
+        self.assertEqual(matched_rules[0]["languages"], ["python"])
+        self.assertEqual(matched_rules[0]["severity"], "ERROR")
+
+        pre_commit = yaml.safe_load((ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
+        hooks = [h for repo in pre_commit["repos"] for h in repo["hooks"] if h.get("id") == HOOK_ID]
+        self.assertEqual(len(hooks), 1)
+        selector = re.compile(str(hooks[0]["files"]))
+        for required in (
+            ".semgrep.yml",
+            ".pre-commit-config.yaml",
+            "scripts/ci/tests/test_semgrep_new_session_leader_kill.py",
+            "scripts/ci/tests/test_semgrep_vendored_scope.py",
+            "scripts/top.py",
+            "tools/rc1-tester/src/x.py",
+            ".config/lefthook/scripts/common.py",
+            "dev-llm/run.py",
+            "mcp-server/vmaf-mcp/server.py",
+            "testdata/bench.py",
+        ):
+            self.assertRegex(required, selector)
+        for excluded in ("core/src/libvmaf.c", "docs/index.md", "other/script.py"):
+            self.assertNotRegex(excluded, selector)
+
+    def test_positive_real_tree_zero_findings(self) -> None:
+        """Positive: scanning the real repository with .semgrep.yml reports zero findings."""
+        lines = self.scan(ROOT, ["."])
+        self.assertEqual(
+            lines,
+            {},
+            f"unexpected findings for rule {RULE} in real repository: {lines}",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

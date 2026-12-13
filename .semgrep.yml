@@ -452,3 +452,97 @@ rules:
       raise OSError and replace the exception being handled; catch OSError.
     languages: [python]
     severity: ERROR
+
+  - id: vmaf-py-new-session-leader-only-kill
+    # Leader-only `.kill()` or `.terminate()` on a child started in its own
+    # session (`start_new_session=True`) or process group (`process_group=...`)
+    # without signalling the process group in the same function: `.kill()` and
+    # `.terminate()` reach only the leader, so descendants keep running and can
+    # hold pipes open.
+    # Origin: PR 3745 (`signal_process_group` in `scripts/lib/safe_subprocess.py`).
+    #
+    # Filters:
+    # - pattern-either (call): $P.kill() or $P.terminate() ($P.send_signal(...)
+    #   reaches only the leader and does not count as a group kill).
+    # - pattern-either (spawn): pattern-inside a def / async def assigning $P
+    #   from $SPAWN (with or without await, and `with $SPAWN(...) as $P:`) with
+    #   start_new_session=True or process_group=$G ($G != None).
+    # - metavariable-regex ($SPAWN): Popen or create_subprocess_exec (bare or
+    #   module-qualified, e.g. subprocess.Popen, asyncio.create_subprocess_exec).
+    # - pattern-not-inside (group kill): excludes function bodies calling
+    #   os.killpg(...), killpg(...), signal_process_group(...), or
+    #   $MOD.signal_process_group(...).
+    # Scope: all repository Python files (no paths.include beyond .semgrepignore).
+    patterns:
+      - pattern-either:
+          - pattern: $P.kill()
+          - pattern: $P.terminate()
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  def $FUNC(...):
+                      ...
+                      $P = $SPAWN(..., start_new_session=True, ...)
+                      ...
+              - pattern-inside: |
+                  def $FUNC(...):
+                      ...
+                      with $SPAWN(..., start_new_session=True, ...) as $P:
+                          ...
+                      ...
+              - pattern-inside: |
+                  def $FUNC(...):
+                      ...
+                      $P = await $SPAWN(..., start_new_session=True, ...)
+                      ...
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          def $FUNC(...):
+                              ...
+                              $P = $SPAWN(..., process_group=$G, ...)
+                              ...
+                      - pattern-inside: |
+                          def $FUNC(...):
+                              ...
+                              with $SPAWN(..., process_group=$G, ...) as $P:
+                                  ...
+                              ...
+                      - pattern-inside: |
+                          def $FUNC(...):
+                              ...
+                              $P = await $SPAWN(..., process_group=$G, ...)
+                              ...
+                  - metavariable-regex:
+                      metavariable: $G
+                      regex: ^(?!None$).+
+          - metavariable-regex:
+              metavariable: $SPAWN
+              regex: ^(?:.*\.)?(?:Popen|create_subprocess_exec)$
+      - pattern-not-inside: |
+          def $KILL_FUNC(...):
+              ...
+              <... os.killpg(...) ...>
+              ...
+      - pattern-not-inside: |
+          def $KILL_FUNC(...):
+              ...
+              <... killpg(...) ...>
+              ...
+      - pattern-not-inside: |
+          def $KILL_FUNC(...):
+              ...
+              <... signal_process_group(...) ...>
+              ...
+      - pattern-not-inside: |
+          def $KILL_FUNC(...):
+              ...
+              <... $MOD.signal_process_group(...) ...>
+              ...
+    message: >-
+      leader-only kill of a child that has its own session or process group
+      leaves its descendants running; signal the group (`signal_process_group`
+      from `scripts/lib/safe_subprocess.py`, or `os.killpg`) or run the command
+      through `scripts/lib/safe_subprocess.run`.
+    languages: [python]
+    severity: ERROR
