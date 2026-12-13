@@ -217,6 +217,12 @@ def clean_explicit_false_and_none(cmd):
     second.terminate()
 
 
+def clean_negative_process_group(cmd):
+    # process_group=-1 makes no group: CPython calls setpgid only for values >= 0.
+    proc = subprocess.Popen(cmd, process_group=-1)
+    proc.kill()
+
+
 def spawn_detached(cmd):
     proc = subprocess.Popen(cmd, start_new_session=True)
     return proc
@@ -272,6 +278,14 @@ def kill_of_non_detached_sibling_variable(cmd):
     attached = subprocess.Popen(cmd)
     attached.kill()
     return detached
+
+
+def reassigned_group_alias_does_not_exempt(cmd, other_pid):
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    gid = proc.pid
+    gid = other_pid
+    os.killpg(gid, signal.SIGKILL)
+    proc.kill()  # reported
 """
 
 PLANTED_HITS = tuple(n for n, line in enumerate(PLANTED_PY.splitlines(), 1) if "# reported" in line)
@@ -311,7 +325,7 @@ class SemgrepNewSessionLeaderKill(cleanup_harness.SemgrepRuleHarness):
 
     def test_boundary_send_signal_and_distinct_receiver_binding(self) -> None:
         """Boundary: send_signal and unrelated group kills report; non-detached sibling stays clean."""
-        self.assertEqual(BOUNDARY_HITS, (10, 11, 16, 22, 30, 38))
+        self.assertEqual(BOUNDARY_HITS, (10, 11, 16, 22, 30, 38, 53))
         target = "scripts/ci/boundary_leader_kill.py"
         project = self.planted_project((target,), source=BOUNDARY_PY)
         lines = self.scan(project, [target], extra_args=("--no-git-ignore",))
@@ -333,6 +347,7 @@ class SemgrepNewSessionLeaderKill(cleanup_harness.SemgrepRuleHarness):
         selector = re.compile(str(hooks[0]["files"]))
         for required in (
             ".semgrep.yml",
+            ".semgrepignore",
             ".pre-commit-config.yaml",
             "scripts/ci/tests/test_semgrep_new_session_leader_kill.py",
             "scripts/ci/tests/test_semgrep_vendored_scope.py",
