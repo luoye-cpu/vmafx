@@ -722,10 +722,13 @@ def _reject_linked_source_path(root: Path, name: str) -> None:
     for index, part in enumerate(parts):
         path = path / part
         try:
-            mode = path.lstat().st_mode
+            st = path.lstat()
         except OSError as exc:
             raise ValueError(f"{name}: cannot inspect source: {exc}") from exc
-        if stat.S_ISLNK(mode):
+        mode = st.st_mode
+        if stat.S_ISLNK(mode) or (
+            getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        ):
             raise ValueError(f"{name}: source path traverses a symlink")
         if index < len(parts) - 1 and not stat.S_ISDIR(mode):
             raise ValueError(f"{name}: source path component is not a directory")
@@ -824,6 +827,26 @@ class GitDirectoryRemovalScan(unittest.TestCase):
             (root / "pkg").symlink_to(outside, target_is_directory=True)
             with self.assertRaisesRegex(ValueError, "source path traverses a symlink$"):
                 read_tracked_source(root, "pkg/tracked.py")
+
+    def test_tracked_source_rejects_a_junction_component(self) -> None:
+        """Negative: a Windows junction in a parent component cannot redirect the source."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "pkg").mkdir()
+            (root / "pkg" / "tracked.py").write_bytes(b"pass\n")
+            real_lstat = Path.lstat
+
+            def lstat_with_junction(path: Path) -> object:
+                if path == root / "pkg":
+                    return mock.Mock(
+                        st_mode=stat.S_IFDIR,
+                        st_file_attributes=getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400),
+                    )
+                return real_lstat(path)
+
+            with mock.patch.object(Path, "lstat", lstat_with_junction):
+                with self.assertRaisesRegex(ValueError, "source path traverses a symlink$"):
+                    read_tracked_source(root, "pkg/tracked.py")
 
     def test_tracked_source_refuses_paths_outside_the_tree(self) -> None:
         """Negative: escaping, missing and file-as-directory paths are refused by name."""
