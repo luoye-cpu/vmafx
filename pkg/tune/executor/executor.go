@@ -246,10 +246,11 @@ func ParseVMAFVersionText(text string) string {
 		}
 		switch {
 		case strings.EqualFold(fields[0], "VMAF"), strings.EqualFold(fields[0], "VMAFX"):
-			if len(fields) >= 3 && strings.EqualFold(fields[1], "version") {
+			if len(fields) >= 3 && strings.EqualFold(fields[1], "version") &&
+				isVersionToken(fields[2]) {
 				return fields[2]
 			}
-			if len(fields) >= 2 {
+			if len(fields) >= 2 && isVersionToken(fields[1]) {
 				return fields[1]
 			}
 		case len(fields) == 1 && isVersionToken(fields[0]):
@@ -368,7 +369,7 @@ func probeVMAFVersion(ctx context.Context, vmafBin string, run Runner, stat vmaf
 	probeCtx, cancel := context.WithTimeout(ctx, vmafProbeTimeout)
 	defer cancel()
 	version := ""
-	if res, err := run(probeCtx, []string{vmafBin, "--version"}); err == nil {
+	if res, err := run(probeCtx, []string{vmafBin, "--version"}); err == nil && res.ExitCode == 0 {
 		version = ParseVMAFVersionText(res.Stdout)
 		if version == "" {
 			version = ParseVMAFVersionText(res.Stderr)

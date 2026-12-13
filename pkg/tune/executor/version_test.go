@@ -214,6 +214,26 @@ func TestProbeVMAFVersionDoesNotCacheEmpty(t *testing.T) {
 	}
 }
 
+func TestProbeVMAFVersionIgnoresFailedProbeOutput(t *testing.T) {
+	t.Parallel()
+
+	var calls atomic.Int32
+	run := func(_ context.Context, _ []string) (CommandResult, error) {
+		calls.Add(1)
+		return CommandResult{ExitCode: 2, Stdout: "VMAFX error: could not initialize\n"}, nil
+	}
+	const bin = "vmaf-failed-probe-output-test"
+	if got := ProbeVMAFVersion(context.Background(), bin, run); got != "" {
+		t.Errorf("version = %q, want empty", got)
+	}
+	if got := ProbeVMAFVersion(context.Background(), bin, run); got != "" {
+		t.Errorf("second version = %q, want empty", got)
+	}
+	if calls.Load() != 2 {
+		t.Errorf("probe ran %d times, want 2 (failed output must not be cached)", calls.Load())
+	}
+}
+
 // TestProbeVMAFVersionReprobesReplacedBinary invalidates the cache when the
 // executable behind the same path changes.
 func TestProbeVMAFVersionReprobesReplacedBinary(t *testing.T) {
@@ -397,6 +417,9 @@ func TestParseVMAFVersionText(t *testing.T) {
 			want: "v1.0.0-rc.3-858-g7a1f53bbca"},
 		{name: "banner form", text: "VMAFX version 3.2.1\n", want: "3.2.1"},
 		{name: "leading noise", text: "warning: something\n3.1.0\n", want: "3.1.0"},
+		{name: "vmaf diagnostic", text: "VMAF error: cannot open model\n", want: ""},
+		{name: "vmafx diagnostic", text: "VMAFX error: could not initialize\n", want: ""},
+		{name: "banner without a version", text: "VMAF version notaversion\n", want: ""},
 		{name: "empty", text: "", want: ""},
 		{name: "no version", text: "usage: vmaf [options]\n", want: ""},
 	}

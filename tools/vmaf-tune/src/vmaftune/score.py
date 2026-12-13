@@ -139,12 +139,16 @@ def _version_probe_identity(vmaf_bin: str) -> tuple[str, tuple[int, int] | None]
     return path, (stat.st_size, stat.st_mtime_ns)
 
 
-def version_from_report(payload: dict[str, Any]) -> str:
+def version_from_report(payload: Any) -> str:
     """Return libvmaf's top-level ``version`` from its JSON report, or ``""``.
 
     This is the authoritative value for a run that produced a report: the
-    binary writes it itself, whether or not stderr is a terminal.
+    binary writes it itself, whether or not stderr is a terminal. A report
+    that is valid JSON but not an object (``null``, a list, a scalar) has no
+    version field and must not raise.
     """
+    if not isinstance(payload, dict):
+        return ""
     value = payload.get("version")
     if isinstance(value, str):
         return value.strip()
@@ -156,8 +160,9 @@ def parse_version_text(text: str) -> str:
 
     A stock build prints the bare version on stderr; VMAFx mode prints
     ``VMAFX <version> (auto-backend, precision=max)``. Unrelated lines are
-    skipped. The input and line count are bounded so a noisy probe cannot make
-    parsing unbounded.
+    skipped, and a diagnostic such as ``VMAF error: cannot open model`` is
+    not a version even though it starts with the program name. The input and
+    line count are bounded so a noisy probe cannot make parsing unbounded.
     """
     text = text[:_VERSION_OUTPUT_LIMIT]
     for line in text.splitlines()[:_VERSION_LINE_LIMIT]:
@@ -166,9 +171,13 @@ def parse_version_text(text: str) -> str:
             continue
         head = fields[0].lower()
         if head in ("vmaf", "vmafx"):
-            if len(fields) >= 3 and fields[1].lower() == "version":
+            if (
+                len(fields) >= 3
+                and fields[1].lower() == "version"
+                and _VERSION_TOKEN_RE.match(fields[2])
+            ):
                 return fields[2]
-            if len(fields) >= 2:
+            if len(fields) >= 2 and _VERSION_TOKEN_RE.match(fields[1]):
                 return fields[1]
         elif len(fields) == 1 and _VERSION_TOKEN_RE.match(fields[0]):
             return fields[0]
@@ -281,9 +290,11 @@ def probe_vmaf_version(vmaf_bin: str, runner_fn: Any) -> str:
                 check=False,
                 timeout=_VERSION_PROBE_TIMEOUT_S,
             )
-        version = parse_version_text(getattr(completed, "stdout", "") or "")
-        if not version:
-            version = parse_version_text(getattr(completed, "stderr", "") or "")
+        version = ""
+        if getattr(completed, "returncode", 1) == 0:
+            version = parse_version_text(getattr(completed, "stdout", "") or "")
+            if not version:
+                version = parse_version_text(getattr(completed, "stderr", "") or "")
     except Exception:  # the probe is best effort by contract
         version = ""
     finally:
@@ -632,6 +643,9 @@ def _read_score_payload(
         # vmaf exited 0 but wrote corrupt/partial JSON (e.g. killed
         # mid-write): NaN score and a non-zero status, not a crash. A
         # non-zero process status wins over the synthetic 65.
+        return (65 if rc == 0 else rc), score, {}, {}, ""
+    if not isinstance(payload, dict):
+        # Valid JSON that is not a report object: no version and no score.
         return (65 if rc == 0 else rc), score, {}, {}, ""
     report_version = version_from_report(payload)
     if rc != 0:

@@ -180,6 +180,50 @@ def test_parse_version_text_requires_a_version_shape() -> None:
         assert parse_version_text(text) == ""
 
 
+def test_parse_version_text_rejects_diagnostics() -> None:
+    for text in (
+        "VMAF error: cannot open model\n",
+        "VMAFX error: could not initialize\n",
+        "VMAF version notaversion\n",
+    ):
+        assert parse_version_text(text) == ""
+
+
+def test_probe_ignores_output_from_a_nonzero_exit(tmp_path: Path) -> None:
+    binary = tmp_path / "vmaf"
+    binary.write_text("one", encoding="utf-8")
+    calls = 0
+
+    def _runner(cmd: list[str], **kw: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return SimpleNamespace(
+            returncode=2,
+            stdout="VMAFX error: could not initialize\n",
+            stderr="",
+        )
+
+    assert probe_vmaf_version(str(binary), _runner) == ""
+    assert probe_vmaf_version(str(binary), _runner) == ""
+    assert calls == 2, "a failed probe must not be cached"
+
+
+def test_non_object_report_is_a_failed_run(tmp_path: Path) -> None:
+    def _runner(cmd: list[str], **kw: Any) -> Any:
+        if cmd[1:] == ["--version"]:
+            return SimpleNamespace(returncode=1, stdout="", stderr="")
+        out = Path(cmd[cmd.index("--output") + 1])
+        out.write_text("[]", encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    result = run_score(
+        _request(tmp_path), vmaf_bin="vmaf-list-report", runner=_runner, workdir=tmp_path
+    )
+    assert result.vmaf_binary_version == "unknown"
+    assert result.exit_status == 65
+    assert result.vmaf_score != result.vmaf_score  # NaN
+
+
 def test_probe_capture_is_bounded() -> None:
     script = (
         "import sys\n" f"sys.stdout.write('x' * {_VERSION_OUTPUT_LIMIT + 4096} + '\\n3.2.1\\n')\n"
@@ -303,6 +347,8 @@ def test_version_from_report_rejects_non_strings() -> None:
     assert version_from_report({"version": 3}) == ""
     assert version_from_report({"version": "  3.2.1  "}) == "3.2.1"
     assert version_from_report({}) == ""
+    assert version_from_report([]) == ""
+    assert version_from_report(None) == ""
 
 
 def test_probe_survives_a_failing_runner() -> None:
