@@ -197,11 +197,8 @@ def test_probe_ignores_output_from_a_nonzero_exit(tmp_path: Path) -> None:
     def _runner(cmd: list[str], **kw: Any) -> Any:
         nonlocal calls
         calls += 1
-        return SimpleNamespace(
-            returncode=2,
-            stdout="VMAFX error: could not initialize\n",
-            stderr="",
-        )
+        # A well-formed version, so only the exit status can reject it.
+        return SimpleNamespace(returncode=2, stdout="3.2.1\n", stderr="")
 
     assert probe_vmaf_version(str(binary), _runner) == ""
     assert probe_vmaf_version(str(binary), _runner) == ""

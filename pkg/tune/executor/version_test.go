@@ -217,12 +217,14 @@ func TestProbeVMAFVersionDoesNotCacheEmpty(t *testing.T) {
 func TestProbeVMAFVersionIgnoresFailedProbeOutput(t *testing.T) {
 	t.Parallel()
 
+	bin := filepath.Join(t.TempDir(), "vmaf")
+	execstub.Write(t, bin, []byte("one"))
 	var calls atomic.Int32
 	run := func(_ context.Context, _ []string) (CommandResult, error) {
 		calls.Add(1)
-		return CommandResult{ExitCode: 2, Stdout: "VMAFX error: could not initialize\n"}, nil
+		// A well-formed version, so only the exit status can reject it.
+		return CommandResult{ExitCode: 2, Stdout: "3.2.1\n"}, nil
 	}
-	const bin = "vmaf-failed-probe-output-test"
 	if got := ProbeVMAFVersion(context.Background(), bin, run); got != "" {
 		t.Errorf("version = %q, want empty", got)
 	}
