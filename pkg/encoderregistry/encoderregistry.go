@@ -138,6 +138,9 @@ func Lookup(id string) (Encoder, error) {
 
 // LookupVariant returns the ADAPTER@VARIANT row.
 func LookupVariant(adapter, variant string) (Variant, error) {
+	if adapter == "" || variant == "" {
+		return Variant{}, fmt.Errorf("encoderregistry: adapter and variant are required")
+	}
 	doc, err := load()
 	if err != nil {
 		return Variant{}, err

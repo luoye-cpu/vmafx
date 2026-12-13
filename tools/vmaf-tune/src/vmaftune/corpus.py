@@ -52,7 +52,7 @@ from .encode import (
     run_encode_with_stats,
     run_two_pass_encode,
 )
-from .encoder_runtime import parse_encoder_runtime_token
+from .encoder_runtime import parse_encoder_runtime_token, reject_unbound_runtime_fork
 from .encoder_stats import aggregate_stats
 from .hdr import HdrInfo, detect_hdr, hdr_codec_args, select_hdr_vmaf_model
 from .per_shot import ShotMetadata, _detect_shots_with_status, summarise_shots
@@ -834,6 +834,7 @@ def _prepare_sweep(
     reference decode all run here, before the first cell is evaluated.
     """
     spec = parse_encoder_runtime_token(opts.encoder)
+    reject_unbound_runtime_fork(spec, command="vmaf-tune corpus")
     adapter = get_adapter(spec.adapter)
     src_hash = _sha256_file(job.source) if (opts.src_sha256 and job.source.exists()) else ""
 

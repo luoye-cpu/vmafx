@@ -927,6 +927,7 @@ def _bisect_encode_request(
     cell: tuple[object, str, str, int, Path],
     geometry: tuple[int, int, str, float],
     clip: tuple[float, float, int, int],
+    variant_codec_args: tuple[str, ...] = (),
 ) -> EncodeRequest:
     """The :class:`EncodeRequest` for one bisect cell.
 
@@ -949,7 +950,7 @@ def _bisect_encode_request(
         preset=preset,
         crf=int(crf),
         output=out_path,
-        variant_codec_args=spec.codec_args,
+        variant_codec_args=(*spec.codec_args, *variant_codec_args),
         sample_clip_seconds=clip[1],
         sample_clip_start_s=clip[0],
         source_is_container=Path(src).suffix.lower() not in VMAF_RAW_SUFFIXES,
@@ -1173,6 +1174,7 @@ def _encode_and_score(
     decode_runner: object | None = None,
     nr_proxy_backend: NRProxyBackend | None = None,
     nr_target_vmaf: float | None = None,
+    variant_codec_args: tuple[str, ...] = (),
 ) -> BisectResult:
     """One encode+score round-trip — returns a sample-shaped BisectResult.
 
@@ -1187,7 +1189,11 @@ def _encode_and_score(
         duration_s=duration_s, sample_clip_seconds=sample_clip_seconds, framerate=framerate
     )
     enc_req = _bisect_encode_request(
-        src, (adapter, codec, preset, crf, out_path), (width, height, pix_fmt, framerate), clip
+        src,
+        (adapter, codec, preset, crf, out_path),
+        (width, height, pix_fmt, framerate),
+        clip,
+        variant_codec_args,
     )
     enc_res = run_encode(enc_req, ffmpeg_bin=ffmpeg_bin, runner=encode_runner)
     if enc_res.exit_status != 0:

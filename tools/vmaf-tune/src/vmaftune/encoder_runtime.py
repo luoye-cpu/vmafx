@@ -166,8 +166,34 @@ def resolve_encoder_runtime_specs(
     )
 
 
+def reject_unbound_runtime_fork(spec: EncoderRuntimeSpec, *, command: str) -> None:
+    """Reject a runtime-fork token in a command with no per-token FFmpeg binding.
+
+    ``compare`` binds ``ADAPTER@VARIANT`` to one FFmpeg binary via
+    ``--encoder-ffmpeg-bin``. Commands that only carry one global
+    ``--ffmpeg-bin`` cannot honour that binding; silently running the base
+    adapter would mislabel the output as the fork. Tuning-profile variants
+    carry argv and are accepted.
+    """
+    if not spec.variant or spec.codec_args:
+        return
+    from .codec_adapters import registry
+
+    try:
+        row = registry.variant(spec.adapter, spec.variant)
+    except KeyError:
+        return
+    if row["kind"] == "runtime-fork":
+        raise ValueError(
+            f"{command}: encoder token {spec.token!r} selects a runtime-fork variant, "
+            "but this command has no per-token --encoder-ffmpeg-bin binding; "
+            "use compare with --encoder-ffmpeg-bin or pass the base adapter"
+        )
+
+
 __all__ = [
     "EncoderRuntimeSpec",
     "parse_encoder_runtime_token",
+    "reject_unbound_runtime_fork",
     "resolve_encoder_runtime_specs",
 ]

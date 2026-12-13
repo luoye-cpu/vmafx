@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 from pathlib import Path
 
@@ -13,10 +14,16 @@ _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE.parent / "src"))
 
 from vmaftune.bisect import _bisect_encode_request, bisect_target_vmaf
+from vmaftune.cli import _registered_encoder_choices
 from vmaftune.codec_adapters import get_adapter
+from vmaftune.codec_strings import probe_argv
 from vmaftune.encode import EncodeRequest, build_ffmpeg_command
-from vmaftune.encoder_runtime import parse_encoder_runtime_token
+from vmaftune.encoder_runtime import (
+    parse_encoder_runtime_token,
+    reject_unbound_runtime_fork,
+)
 from vmaftune.ladder import _default_sampler_preset
+from vmaftune.per_shot import Shot, ShotRecommendation, merge_shots
 
 
 @pytest.mark.parametrize("adapter", ["libx264", "libx265"])
@@ -80,3 +87,50 @@ def test_runtime_fork_has_no_codec_args() -> None:
 @pytest.mark.parametrize("adapter", ["libx264", "libx265"])
 def test_ladder_default_preset_accepts_grain_token(adapter: str) -> None:
     assert _default_sampler_preset(f"{adapter}@grain") == "medium"
+
+
+def test_cli_choices_include_implemented_variants() -> None:
+    choices = _registered_encoder_choices()
+    assert "libx264@grain" in choices
+    assert "libx265@grain" in choices
+    assert "libx264@psy-rd" not in choices
+
+
+def test_per_shot_plan_carries_variant_args() -> None:
+    recs = [ShotRecommendation(shot=Shot(start_frame=0, end_frame=10), crf=28, predicted_vmaf=95.0)]
+    plan = merge_shots(
+        recs,
+        source=Path("in.mkv"),
+        output=Path("out.mp4"),
+        framerate=24.0,
+        encoder="libx264@grain",
+    )
+    argv = plan.segment_commands[0]
+    assert argv[argv.index("-c:v") + 1] == "libx264"
+    assert argv[argv.index("-tune") + 1] == "grain"
+
+
+def test_codec_string_probe_accepts_grain_token() -> None:
+    argv = probe_argv(
+        "libx265@grain",
+        "medium",
+        28,
+        640,
+        360,
+        24.0,
+        "yuv420p",
+        Path("probe.mp4"),
+    )
+    assert argv[argv.index("-c:v") + 1] == "libx265"
+    assert argv[argv.index("-tune") + 1] == "grain"
+
+
+def test_runtime_fork_token_rejected_without_binding() -> None:
+    spec = parse_encoder_runtime_token("libsvtav1@svt-av1-hdr")
+    with pytest.raises(ValueError, match="runtime-fork"):
+        reject_unbound_runtime_fork(spec, command="vmaf-tune corpus")
+
+
+def test_variant_args_are_last_encode_request_field() -> None:
+    fields = [field.name for field in dataclasses.fields(EncodeRequest)]
+    assert fields[-1] == "variant_codec_args"

@@ -26,8 +26,8 @@ func TestGrainVariantsEmitTuneGrain(t *testing.T) {
 			if err != nil {
 				t.Fatalf("New(%q): %v", tc.token, err)
 			}
-			if enc.Name() != tc.token {
-				t.Errorf("Name() = %q, want %q", enc.Name(), tc.token)
+			if enc.Name() != tc.codec {
+				t.Errorf("Name() = %q, want base codec %q", enc.Name(), tc.codec)
 			}
 			var argv []string
 			_, err = enc.Encode("in.mkv", EncodeParams{
@@ -84,6 +84,21 @@ func TestVariantRejectsUnknownPlannedAndUnsupported(t *testing.T) {
 	} {
 		if _, err := New(token); err == nil {
 			t.Errorf("New(%q) succeeded, want error", token)
+		}
+	}
+}
+
+func TestVariantRejectsMalformedTokens(t *testing.T) {
+	t.Parallel()
+	for _, token := range []string{
+		"",
+		"@",
+		"libx264@",
+		"@grain",
+		"libx264@grain@extra",
+	} {
+		if _, err := New(token); err == nil {
+			t.Errorf("New(%q) succeeded, want malformed-token error", token)
 		}
 	}
 }

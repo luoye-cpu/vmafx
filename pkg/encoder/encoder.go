@@ -465,7 +465,7 @@ type tunedEncoder struct {
 	extraArgs []string
 }
 
-func (e tunedEncoder) Name() string { return e.token }
+func (e tunedEncoder) Name() string { return e.base.Name() }
 
 func (e tunedEncoder) CRFRange() (int, int) { return e.base.CRFRange() }
 
@@ -473,6 +473,19 @@ func (e tunedEncoder) Encode(src string, params EncodeParams) (EncodeResult, err
 	codecArgs := []string{"-c:v", e.base.Name(), "-crf", strconv.Itoa(params.CRF)}
 	codecArgs = append(codecArgs, e.extraArgs...)
 	return runEncodeArgv(src, params, e.base.Name(), codecArgs)
+}
+
+func baseEncoder(codec string) (Encoder, error) {
+	switch codec {
+	case "libx264":
+		return LibX264Encoder{}, nil
+	case "libx265":
+		return LibX265Encoder{}, nil
+	default:
+		return nil, fmt.Errorf("unknown encoder %q (Stage-1 supports: %s); "+
+			"hardware encoders (NVENC, QSV, AMF) are Stage-2 scope",
+			codec, strings.Join(KnownEncoders(), ", "))
+	}
 }
 
 // New returns an Encoder for the given codec name or an error when the codec
@@ -496,20 +509,11 @@ func New(codec string) (Encoder, error) {
 		if !ok {
 			return nil, fmt.Errorf("encoder variant %q has no codec-argv mapping", codec)
 		}
-		base, err := New(adapter)
+		base, err := baseEncoder(adapter)
 		if err != nil {
 			return nil, err
 		}
 		return tunedEncoder{base: base, token: codec, extraArgs: extra}, nil
 	}
-	switch codec {
-	case "libx264":
-		return LibX264Encoder{}, nil
-	case "libx265":
-		return LibX265Encoder{}, nil
-	default:
-		return nil, fmt.Errorf("unknown encoder %q (Stage-1 supports: %s); "+
-			"hardware encoders (NVENC, QSV, AMF) are Stage-2 scope",
-			codec, strings.Join(KnownEncoders(), ", "))
-	}
+	return baseEncoder(codec)
 }

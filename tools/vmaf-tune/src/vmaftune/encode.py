@@ -55,10 +55,6 @@ class EncodeRequest:
     crf: int
     output: Path
     extra_params: tuple[str, ...] = ()
-    # ADAPTER@VARIANT argv contributed by a registry tuning profile
-    # (e.g. libx264@grain -> ("-tune", "grain")). Runtime forks leave it
-    # empty and only bind a token-local FFmpeg binary.
-    variant_codec_args: tuple[str, ...] = ()
     sample_clip_seconds: float = 0.0
     sample_clip_start_s: float = 0.0
     # Phase F (ADR-0333): 2-pass encoding control. ``pass_number`` is
@@ -102,6 +98,11 @@ class EncodeRequest:
     # bitstream instead of the null muxer, so that bitrate can be measured.
     abr_bitrate_kbps: float = 0.0
     pass1_output: Path | None = None
+    # ADAPTER@VARIANT argv contributed by a registry tuning profile
+    # (e.g. libx264@grain -> ("-tune", "grain")). Runtime forks leave it
+    # empty and only bind a token-local FFmpeg binary. Appended here so
+    # existing positional constructions keep their field order.
+    variant_codec_args: tuple[str, ...] = ()
 
 
 @dataclasses.dataclass(frozen=True)
