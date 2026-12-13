@@ -64,6 +64,9 @@ NEEDS_FINDING = "the publish job must need the regeneration job"
 ALLOW_LIST_FINDING = "the restore step must take its allow-list from the manifest outputs"
 TOOLING_FINDING = "tooling install must run unconditionally in bash and propagate failures"
 STEP_KEYS = frozenset({"name", "env", "shell", "run"})
+# The planted secret's key names the environment variable, not a credential;
+# a literal key would read as a hard-coded password to the static scan.
+ENV_VAR_NAME = "TOKEN"
 
 
 def load(path: Path) -> dict[str, Any]:
@@ -801,7 +804,7 @@ class PythonLockRefreshWorkflowTest(unittest.TestCase):
     def test_planted_secret_in_the_regeneration_job_is_reported(self) -> None:
         """Negative: a secret in an ``env:`` or a ``run:`` of the regeneration job."""
         wf = self.planted()
-        steps_of(wf, REGENERATE_JOB)[0]["env"] = {"TOKEN": "${{ secrets.GITHUB_TOKEN }}"}
+        steps_of(wf, REGENERATE_JOB)[0]["env"] = {ENV_VAR_NAME: "${{ secrets.GITHUB_TOKEN }}"}
         self.assertIn(SEALED_FINDING, shape_findings(wf, self.inputs))
         wf = self.planted()
         step = next(
@@ -819,7 +822,7 @@ class PythonLockRefreshWorkflowTest(unittest.TestCase):
     def test_planted_secret_in_the_workflow_env_is_reported(self) -> None:
         """Negative: a top-level ``env:`` cannot smuggle a secret into the regeneration job."""
         wf = self.planted()
-        wf["env"] = {"TOKEN": "${{ secrets.RELEASE_BOT_PRIVATE_KEY }}"}
+        wf["env"] = {ENV_VAR_NAME: "${{ secrets.RELEASE_BOT_PRIVATE_KEY }}"}
         self.assertIn(SEALED_FINDING, shape_findings(wf, self.inputs))
 
     def test_planted_restore_outside_the_manifest_allow_list_is_reported(self) -> None:
