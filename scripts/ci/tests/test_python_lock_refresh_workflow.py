@@ -41,12 +41,16 @@ FORCE_RE = re.compile(r"(?:^|\s)(?:--force\S*|-f|\+HEAD\S*)(?:\s|$)")
 GENERATOR_RE = re.compile(r"pip-compile|uv\s+pip\s+compile|uv\s+lock")
 MINT_ACTION = "actions/create-github-app-token@"
 STAGE_COMMAND = "python3 scripts/ci/lock_refresh_publish.py stage"
-RESTORE_COMMAND = "python3 scripts/ci/lock_refresh_publish.py restore"
+RESTORE_COMMAND = 'python3 "$TRUSTED_PUBLISHER/scripts/ci/lock_refresh_publish.py" restore'
 
 REGENERATE_JOB = "regenerate"
 PUBLISH_JOB = "publish-locks"
 
-PUBLISH_COMMAND = "python3 scripts/ci/lock_refresh_publish.py publish"
+PUBLISH_COMMAND = 'python3 "$TRUSTED_PUBLISHER/scripts/ci/lock_refresh_publish.py" publish'
+TRUSTED_FINDING = (
+    "the publish job must run the default-branch scripts and manifest, never the branch copies"
+)
+CHECKER_OUTPUTS_RE = re.compile(r'check_python_dependency_locks\.py"\s+outputs')
 ORDER_FINDING = (
     "guard, tooling install, bootstrap, bootstrap install, write, stage, restore "
     "and publish are missing or out of order"
@@ -171,6 +175,41 @@ def mint_findings(publish_steps: list[dict[str, Any]]) -> list[str]:
     return []
 
 
+def trusted_findings(workflow: dict[str, Any]) -> list[str]:
+    """The token-bearing job runs only code and an allow-list from the default branch."""
+    body = workflow["jobs"][PUBLISH_JOB]
+    env = body.get("env", {})
+    steps = steps_of(workflow, PUBLISH_JOB)
+    snapshot = next(
+        (
+            index
+            for index, step in enumerate(steps)
+            if "git archive refs/publisher-trusted" in step.get("run", "")
+        ),
+        None,
+    )
+    mint = next(
+        (
+            index
+            for index, step in enumerate(steps)
+            if str(step.get("uses", "")).startswith(MINT_ACTION)
+        ),
+        None,
+    )
+    text = steps[snapshot]["run"] if snapshot is not None else ""
+    ok = (
+        env.get("TRUSTED_PUBLISHER") == "${{ runner.temp }}/python-lock-trusted"
+        and env.get("DEFAULT_BRANCH") == "${{ github.event.repository.default_branch }}"
+        and snapshot is not None
+        and mint is not None
+        and snapshot < mint
+        and "git fetch" in text
+        and "refs/heads/${default_branch}:refs/publisher-trusted" in text
+        and not any("python3 scripts/ci/" in step.get("run", "") for step in steps)
+    )
+    return [] if ok else [TRUSTED_FINDING]
+
+
 def shape_findings(workflow: dict[str, Any], inputs: list[str]) -> list[str]:
     """Return what deviates from the required shape; an empty list is a pass."""
     found: list[str] = []
@@ -200,6 +239,7 @@ def shape_findings(workflow: dict[str, Any], inputs: list[str]) -> list[str]:
     found += ["second generator" for text in texts if GENERATOR_RE.search(text)]
     found += restore_findings(workflow)
     found += publish_findings(workflow)
+    found += trusted_findings(workflow)
     found += guard_order_findings(workflow)
     return found
 
@@ -217,7 +257,7 @@ def restore_findings(workflow: dict[str, Any]) -> list[str]:
     if step is None:
         return [ALLOW_LIST_FINDING]
     text = step["run"]
-    if "check_python_dependency_locks.py outputs" not in text or '-- "${outputs[@]}"' not in text:
+    if not CHECKER_OUTPUTS_RE.search(text) or '-- "${outputs[@]}"' not in text:
         return [ALLOW_LIST_FINDING]
     return []
 
@@ -235,7 +275,7 @@ def publish_findings(workflow: dict[str, Any]) -> list[str]:
     if not text:
         return ["the publish step is missing"]
     problems: list[str] = []
-    if "check_python_dependency_locks.py outputs" not in text or '-- "${outputs[@]}"' not in text:
+    if not CHECKER_OUTPUTS_RE.search(text) or '-- "${outputs[@]}"' not in text:
         problems.append("the publish step must push the checker's manifest outputs")
     if "--check-strays-when-unchanged" not in text:
         problems.append("the publish step must check strays when unchanged")
@@ -309,7 +349,7 @@ def guard_order_findings(workflow: dict[str, Any]) -> list[str]:
                 STAGE_COMMAND,
             ),
         ),
-        (PUBLISH_JOB, (RESTORE_COMMAND, "python3 scripts/ci/lock_refresh_publish.py publish")),
+        (PUBLISH_JOB, (RESTORE_COMMAND, PUBLISH_COMMAND)),
     )
     positions: dict[str, tuple[int, int, int]] = {}
     for rank, (job, markers) in enumerate(job_markers):
@@ -317,7 +357,7 @@ def guard_order_findings(workflow: dict[str, Any]) -> list[str]:
             for line, command in lock_checker.logical_lines(step.get("run", "")):
                 marker = (
                     command.partition(" --")[0]
-                    if command.startswith("python3 scripts/ci/")
+                    if command.startswith("python3 ") and "scripts/ci/" in command
                     else command
                 )
                 if marker in markers:
@@ -413,7 +453,7 @@ class PythonLockRefreshWorkflowTest(unittest.TestCase):
         publish["run"] = (
             publish["run"]
             .replace(
-                "python3 scripts/ci/check_python_dependency_locks.py outputs"
+                'python3 "$TRUSTED_PUBLISHER/scripts/ci/check_python_dependency_locks.py" outputs'
                 ' >"$outputs_file"\nmapfile -t outputs <"$outputs_file"\n',
                 "",
             )
@@ -438,7 +478,9 @@ class PythonLockRefreshWorkflowTest(unittest.TestCase):
             i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith(MINT_ACTION)
         )
         push = next(
-            i for i, s in enumerate(steps) if "lock_refresh_publish.py publish" in s.get("run", "")
+            i
+            for i, s in enumerate(steps)
+            if re.search(r'lock_refresh_publish\.py"?\s+publish', s.get("run", ""))
         )
         self.assertLess(restore, mint)
         self.assertLess(mint, push)
@@ -794,7 +836,8 @@ class PythonLockRefreshWorkflowTest(unittest.TestCase):
         for path in (PYTHON_WORKFLOW, NEO_WORKFLOW):
             with self.subTest(workflow=path.name):
                 text = "\n".join(run_texts(load(path)))
-                self.assertIn("lock_refresh_publish.py publish", text)
+                self.assertRegex(text, r'lock_refresh_publish\.py"?\s+publish')
+                self.assertIn("lock_refresh_publish.py", text)
                 self.assertIn("lock_refresh_publish.py refuse-non-renovate", text)
                 self.assertNotRegex(text, r"git\s+(?:-c\s+\S+\s+)*(?:commit|push)\b")
 

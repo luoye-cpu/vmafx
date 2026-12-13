@@ -1,8 +1,12 @@
 - **The Python lock refresh keeps the release-bot token out of the job that runs
-  the freshly compiled uv (#3702).** `.github/workflows/python-lock-refresh.yml`
-  now regenerates the manifest locks in a secret-free `regenerate` job that stages
-  the changed lock files as a workflow artifact, and a `publish-locks` job restores
-  them under the manifest-output allow-list before minting the installation token
-  and pushing; `lock_refresh_publish.py` gains `stage` and `restore` subcommands
-  that keep the stray-path refusal in the regeneration job and read no environment
-  variable (`StageRestoreTest`).
+  the freshly compiled uv (#3702).**
+  [python-lock-refresh.yml](../../.github/workflows/python-lock-refresh.yml) regenerates
+  the manifest locks in a secret-free `regenerate` job and stages them as an artifact;
+  a `publish-locks` job runs
+  [lock_refresh_publish.py](../../scripts/ci/lock_refresh_publish.py) `restore` and then,
+  alone, mints the installation token and pushes. Both the scripts and the
+  `requirements/locks/manifest.json` allow-list come from a default-branch snapshot
+  fetched into `$RUNNER_TEMP/python-lock-trusted`, so branch code cannot reach the token
+  and a branch-edited manifest cannot widen the allow-list; the carrier also refuses a
+  linked artifact `repo/` and oversized staged files or lists, which
+  [StageRestoreTest](../../scripts/ci/tests/test_lock_refresh_publish.py) covers.

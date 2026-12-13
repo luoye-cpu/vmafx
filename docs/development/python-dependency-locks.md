@@ -124,6 +124,14 @@ publish` to commit and push the outputs when they changed. The token exists
 only in `publish-locks`; `regenerate` and the artifact between the jobs carry
 no secret.
 
+The token-bearing job runs only a default-branch snapshot: it fetches the
+default branch into `$RUNNER_TEMP/python-lock-trusted` and takes both the
+scripts and the `requirements/locks/manifest.json` allow-list from there, so a
+Renovate branch can neither run code with the token nor widen the allow-list.
+The artifact `repo/` directory must be a real directory of the artifact; a
+link there is refused rather than used as the containment boundary, and the
+carrier refuses a staged file or list past its byte ceiling.
+
 A uv bump changes `tooling-tests.in` and the manifest's `uv_version` while
 `tooling-tests.txt` still pins the old uv. The job installs that old uv, then
 `check_python_dependency_locks.py bootstrap-uv` uses it to compile the

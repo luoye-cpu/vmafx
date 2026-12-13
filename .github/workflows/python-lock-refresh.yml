@@ -151,11 +151,27 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+    env:
+      # The scripts and the manifest that bound this job come from the default
+      # branch: the token must never reach code or an allow-list a Renovate
+      # branch can edit.
+      TRUSTED_PUBLISHER: ${{ runner.temp }}/python-lock-trusted
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ github.ref }}
           persist-credentials: false
+      - name: Snapshot the publisher from the default branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          default_branch="$DEFAULT_BRANCH"
+          mkdir -p "$TRUSTED_PUBLISHER"
+          git fetch --no-tags --depth=1 origin \
+            "+refs/heads/${default_branch}:refs/publisher-trusted"
+          git archive refs/publisher-trusted scripts requirements \
+            | tar -x -C "$TRUSTED_PUBLISHER"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.14.10"
@@ -176,13 +192,13 @@ jobs:
         run: |
           set -euo pipefail
           outputs_file="$RUNNER_TEMP/python-lock-outputs.txt"
-          python3 scripts/ci/check_python_dependency_locks.py outputs >"$outputs_file"
+          python3 "$TRUSTED_PUBLISHER/scripts/ci/check_python_dependency_locks.py" outputs >"$outputs_file"
           mapfile -t outputs <"$outputs_file"
           if [[ "${#outputs[@]}" -eq 0 ]]; then
             echo "::error::python-lock-refresh: the manifest names no lock output" >&2
             exit 1
           fi
-          python3 scripts/ci/lock_refresh_publish.py restore \
+          python3 "$TRUSTED_PUBLISHER/scripts/ci/lock_refresh_publish.py" restore \
             --label python-lock-refresh \
             --artifact-dir "$RUNNER_TEMP/python-lock-artifact" \
             -- "${outputs[@]}"
@@ -201,13 +217,13 @@ jobs:
         run: |
           set -euo pipefail
           outputs_file="$RUNNER_TEMP/python-lock-outputs.txt"
-          python3 scripts/ci/check_python_dependency_locks.py outputs >"$outputs_file"
+          python3 "$TRUSTED_PUBLISHER/scripts/ci/check_python_dependency_locks.py" outputs >"$outputs_file"
           mapfile -t outputs <"$outputs_file"
           if [[ "${#outputs[@]}" -eq 0 ]]; then
             echo "::error::python-lock-refresh: the manifest names no lock output" >&2
             exit 1
           fi
-          python3 scripts/ci/lock_refresh_publish.py publish \
+          python3 "$TRUSTED_PUBLISHER/scripts/ci/lock_refresh_publish.py" publish \
             --label python-lock-refresh \
             --check-strays-when-unchanged \
             --subject "chore(deps): refresh Python dependency locks" \

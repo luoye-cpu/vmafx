@@ -619,6 +619,38 @@ class StageRestoreTest(PublishTestCase):
         self.assertIn("resolves outside the artifact repo", res.stderr)
         self.assertEqual((self.repo.path / LOCK_A).read_text(encoding="utf-8"), "first\n")
 
+    def test_restore_refuses_a_symlinked_artifact_repo(self) -> None:
+        """Negative: repo/ as a link moves the containment boundary out of the artifact."""
+        links.skip_without_symlinks(self.repo.path)
+        self.stage_changed()
+        outside = self.base / "outside-repo"
+        shutil.copytree(self.artifact() / "repo", outside)
+        shutil.rmtree(self.artifact() / "repo")
+        (self.artifact() / "repo").symlink_to(outside)
+        res = self.restore()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("artifact repo", res.stderr)
+        self.assertEqual((self.repo.path / LOCK_A).read_text(encoding="utf-8"), "first\n")
+
+    def test_restore_refuses_an_oversized_changed_list(self) -> None:
+        """Negative: the staged list is bounded before it is parsed."""
+        self.stage_changed()
+        (self.artifact() / "changed.txt").write_text("x" * 300_000, encoding="utf-8")
+        res = self.restore()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("changed list exceeds", res.stderr)
+        self.assertEqual((self.repo.path / LOCK_A).read_text(encoding="utf-8"), "first\n")
+
+    def test_restore_refuses_an_oversized_staged_file(self) -> None:
+        """Negative: a staged copy past the byte ceiling is never copied."""
+        self.stage_changed()
+        staged_copy = self.artifact() / "repo" / LOCK_A
+        staged_copy.write_bytes(b"x" * (16 * 1024 * 1024 + 1))
+        res = self.restore()
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn("exceeds", res.stderr)
+        self.assertEqual((self.repo.path / LOCK_A).read_text(encoding="utf-8"), "first\n")
+
     def test_restore_refuses_to_restore_over_a_link(self) -> None:
         """Negative: a link in the work tree is not overwritten through dereference."""
         links.skip_without_symlinks(self.repo.path)
