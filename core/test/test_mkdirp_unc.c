@@ -49,15 +49,17 @@
  * already UNC directory (\\server\share..., \\?\UNC\server\share...) keeps
  * that share, so a temp directory that is itself UNC or extended-length
  * does not fail in setup. */
-static char *unc_path(const char *dir, const char *suffix, int *local_share)
+static char *unc_path(const char *dir, const char *suffix, int *local_share, char *drive_out)
 {
     const char *rest = NULL;
     char drive = '\0';
     *local_share = 0;
+    *drive_out = '\0';
     if (dir[0] != '\0' && dir[1] == ':' && mkdirp_is_separator(dir[2])) {
         drive = dir[0];
         rest = dir + 2;
         *local_share = 1;
+        *drive_out = drive;
     } else if (strncmp(dir, "\\\\?\\UNC\\", 8) == 0) {
         char *out = (char *)malloc(CASE_PATH_LEN);
         if (out == NULL)
@@ -72,6 +74,7 @@ static char *unc_path(const char *dir, const char *suffix, int *local_share)
         drive = dir[4];
         rest = dir + 6;
         *local_share = 1;
+        *drive_out = drive;
     } else if (strncmp(dir, "\\\\", 2) == 0 && strncmp(dir, "\\\\?\\", 4) != 0) {
         char *out = (char *)malloc(CASE_PATH_LEN);
         if (out == NULL)
@@ -113,11 +116,11 @@ static char *check_unc_root(char drive, const char *sep)
 
 /* Run the UNC checks on an open tree case whose directory the share reaches:
  * NULL, or the first failure message. */
-static char *check_unc_tree(const struct entry_case *c, const char *target)
+static char *check_unc_tree(const struct entry_case *c, char drive, const char *target)
 {
     mu_assert_msg(check_tree_mkdirp(c, target, "mkdirp on a plain UNC path must succeed"));
-    mu_assert_msg(check_unc_root(c->dir[0], ""));
-    return check_unc_root(c->dir[0], "\\");
+    mu_assert_msg(check_unc_root(drive, ""));
+    return check_unc_root(drive, "\\");
 }
 
 /* Probe the administrative share and the existing case directory below it. */
@@ -135,17 +138,18 @@ static char *probe_unc_dir(char drive, const char *probe, int *skip)
 
 /* The checks of the UNC case once its paths are spelled: NULL, or the first
  * failure message.  Sets mu_skipped when the share is unavailable. */
-static char *run_unc_case(const struct entry_case *c, const char *probe, const char *target)
+static char *run_unc_case(const struct entry_case *c, char drive, const char *probe,
+                          const char *target)
 {
     if (!dir_exists(c->dir))
         return "the temporary directory of the UNC case must exist locally";
     int skip = 0;
-    mu_assert_msg(probe_unc_dir(c->dir[0], probe, &skip));
+    mu_assert_msg(probe_unc_dir(drive, probe, &skip));
     if (skip) {
         mu_skipped = 1;
         return NULL;
     }
-    return check_unc_tree(c, target);
+    return check_unc_tree(c, drive, target);
 }
 
 /* The checks when the temporary directory is already UNC: the path is its
@@ -178,11 +182,12 @@ static char *test_mkdirp_unc_path(void)
     mu_assert("preparing the UNC case must succeed", open_tree_case(&c) == 0);
     int probe_local = 0;
     int target_local = 0;
-    char *probe = unc_path(c.dir, "", &probe_local);
-    char *target = unc_path(c.dir, MKDIRP_LEAF_SUB, &target_local);
+    char drive = '\0';
+    char *probe = unc_path(c.dir, "", &probe_local, &drive);
+    char *target = unc_path(c.dir, MKDIRP_LEAF_SUB, &target_local, &drive);
     char *msg = "the temporary directory must have a drive or UNC spelling";
     if (probe != NULL && target != NULL)
-        msg = probe_local && target_local ? run_unc_case(&c, probe, target) :
+        msg = probe_local && target_local ? run_unc_case(&c, drive, probe, target) :
                                             run_plain_unc_case(&c, probe, target);
     else if (strncmp(c.dir, "\\\\?\\Volume{", 11) == 0) {
         /* A volume-GUID temporary directory has no drive or UNC spelling;
