@@ -454,29 +454,30 @@ rules:
     severity: ERROR
 
   - id: vmaf-py-new-session-leader-only-kill
-    # Leader-only `.kill()` or `.terminate()` on a child started in its own
-    # session (`start_new_session=True`) or process group (`process_group=...`)
-    # without signalling the process group in the same function: `.kill()` and
-    # `.terminate()` reach only the leader, so descendants keep running and can
-    # hold pipes open.
+    # Leader-only `.kill()`, `.terminate()`, or `.send_signal(...)` on a child
+    # started in its own session (`start_new_session=True`) or process group
+    # (`process_group=...`) without signalling that child's process group in the
+    # same function: leader-only signals reach only the leader, so descendants
+    # keep running and can hold pipes open.
     # Origin: PR 3745 (`signal_process_group` in `scripts/lib/safe_subprocess.py`).
     #
     # Filters:
-    # - pattern-either (call): $P.kill() or $P.terminate() ($P.send_signal(...)
-    #   reaches only the leader and does not count as a group kill).
+    # - pattern-either (call): $P.kill(), $P.terminate(), or $P.send_signal(...).
     # - pattern-either (spawn): pattern-inside a def / async def assigning $P
     #   from $SPAWN (with or without await, and `with $SPAWN(...) as $P:`) with
     #   start_new_session=True or process_group=$G ($G != None).
     # - metavariable-regex ($SPAWN): Popen or create_subprocess_exec (bare or
     #   module-qualified, e.g. subprocess.Popen, asyncio.create_subprocess_exec).
-    # - pattern-not-inside (group kill): excludes function bodies calling
-    #   os.killpg(...), killpg(...), signal_process_group(...), or
-    #   $MOD.signal_process_group(...).
+    # - pattern-not-inside (group kill): excludes the spawning function $FUNC
+    #   when it calls os.killpg, killpg, signal_process_group, or
+    #   $MOD.signal_process_group with $P.pid, os.getpgid($P.pid),
+    #   getpgid($P.pid), or a local $ID assigned from one of those.
     # Scope: all repository Python files (no paths.include beyond .semgrepignore).
     patterns:
       - pattern-either:
           - pattern: $P.kill()
           - pattern: $P.terminate()
+          - pattern: $P.send_signal(...)
       - patterns:
           - pattern-either:
               - pattern-inside: |
@@ -519,26 +520,74 @@ rules:
           - metavariable-regex:
               metavariable: $SPAWN
               regex: ^(?:.*\.)?(?:Popen|create_subprocess_exec)$
-      - pattern-not-inside: |
-          def $KILL_FUNC(...):
-              ...
-              <... os.killpg(...) ...>
-              ...
-      - pattern-not-inside: |
-          def $KILL_FUNC(...):
-              ...
-              <... killpg(...) ...>
-              ...
-      - pattern-not-inside: |
-          def $KILL_FUNC(...):
-              ...
-              <... signal_process_group(...) ...>
-              ...
-      - pattern-not-inside: |
-          def $KILL_FUNC(...):
-              ...
-              <... $MOD.signal_process_group(...) ...>
-              ...
+      - pattern-not-inside:
+          patterns:
+            - pattern-either:
+                - pattern: |
+                    def $FUNC(...):
+                        ...
+                        <... os.killpg($GID, ...) ...>
+                        ...
+                - pattern: |
+                    def $FUNC(...):
+                        ...
+                        <... killpg($GID, ...) ...>
+                        ...
+                - pattern: |
+                    def $FUNC(...):
+                        ...
+                        <... signal_process_group($GID, ...) ...>
+                        ...
+                - pattern: |
+                    def $FUNC(...):
+                        ...
+                        <... $MOD.signal_process_group($GID, ...) ...>
+                        ...
+            - metavariable-pattern:
+                metavariable: $GID
+                patterns:
+                  - pattern-either:
+                      - pattern: $P.pid
+                      - pattern: os.getpgid($P.pid)
+                      - pattern: getpgid($P.pid)
+      - pattern-not-inside:
+          patterns:
+            - pattern-either:
+                - pattern: |
+                    def $FUNC(...):
+                        ...
+                        $ID = $GID
+                        ...
+                        <... os.killpg($ID, ...) ...>
+                        ...
+                - pattern: |
+                    def $FUNC(...):
+                        ...
+                        $ID = $GID
+                        ...
+                        <... killpg($ID, ...) ...>
+                        ...
+                - pattern: |
+                    def $FUNC(...):
+                        ...
+                        $ID = $GID
+                        ...
+                        <... signal_process_group($ID, ...) ...>
+                        ...
+                - pattern: |
+                    def $FUNC(...):
+                        ...
+                        $ID = $GID
+                        ...
+                        <... $MOD.signal_process_group($ID, ...) ...>
+                        ...
+            - metavariable-pattern:
+                metavariable: $GID
+                patterns:
+                  - pattern-either:
+                      - pattern: $P.pid
+                      - pattern: os.getpgid($P.pid)
+                      - pattern: getpgid($P.pid)
     message: >-
       leader-only kill of a child that has its own session or process group
       leaves its descendants running; signal the group (`signal_process_group`

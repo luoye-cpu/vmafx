@@ -3,12 +3,14 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Planted-defect recall for the new-session leader-only kill Semgrep rule.
 
-`vmaf-py-new-session-leader-only-kill` in `.semgrep.yml` refuses `.kill()` and
-`.terminate()` on a child process started in its own session
-(`start_new_session=True`) or process group (`process_group=...`) unless the
-same function also signals the process group (`signal_process_group` or
-`os.killpg`). Signalling only the leader leaves detached descendants running
-and holding pipes open (PR 3745).
+`vmaf-py-new-session-leader-only-kill` in `.semgrep.yml` refuses `.kill()`,
+`.terminate()`, and `.send_signal(...)` on a child process started in its own
+session (`start_new_session=True`) or process group (`process_group=...`)
+unless the same function also signals that child's process group
+(`signal_process_group` or `os.killpg` with `proc.pid`, `os.getpgid(proc.pid)`,
+or a local name assigned from either). Signalling only the leader, or an
+unrelated process group, leaves detached descendants running and holding pipes
+open (PR 3745).
 
 Reuses `SemgrepRuleHarness` from `test_semgrep_cleanup_process_control` and
 `SemgrepVendoredScope` from `test_semgrep_vendored_scope`.
@@ -93,6 +95,11 @@ async def bad_asyncio_process_group(cmd):
     proc.terminate()  # reported
 
 
+def bad_popen_process_group_send_signal(cmd):
+    proc = subprocess.Popen(cmd, process_group=0)
+    proc.send_signal(signal.SIGKILL)  # reported
+
+
 def good_os_killpg(cmd):
     proc = subprocess.Popen(cmd, start_new_session=True)
     try:
@@ -139,6 +146,7 @@ import contextlib
 import os
 import signal
 import subprocess
+from os import killpg
 from subprocess import Popen
 
 from scripts.lib import safe_subprocess
@@ -152,6 +160,27 @@ def clean_os_killpg_before_kill(cmd):
     except subprocess.TimeoutExpired:
         os.killpg(proc.pid, signal.SIGKILL)
         proc.kill()
+
+
+def clean_os_killpg_getpgid_before_kill(cmd):
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    proc.kill()
+
+
+def clean_local_pid_signal_process_group(cmd):
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    pid = proc.pid
+    signal_process_group(pid, signal.SIGKILL)
+    proc.kill()
+
+
+def clean_local_pgid_bare_killpg_and_send_signal(cmd):
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    proc.send_signal(signal.SIGQUIT)
+    pgid = os.getpgid(proc.pid)
+    killpg(pgid, signal.SIGKILL)
+    proc.kill()
 
 
 def clean_with_popen_signal_process_group(cmd):
@@ -198,19 +227,44 @@ def stop_elsewhere(proc):
 """
 
 BOUNDARY_PY = """\
+import os
 import signal
 import subprocess
+
+from scripts.lib.safe_subprocess import signal_process_group
 
 
 def send_signal_does_not_count_as_group_kill(cmd):
     proc = subprocess.Popen(cmd, start_new_session=True)
-    proc.send_signal(signal.SIGQUIT)
+    proc.send_signal(signal.SIGQUIT)  # reported
     proc.kill()  # reported
 
 
 def send_signal_only_without_kill(cmd):
     proc = subprocess.Popen(cmd, start_new_session=True)
-    proc.send_signal(signal.SIGQUIT)
+    proc.send_signal(signal.SIGQUIT)  # reported
+
+
+def killpg_other_pid_does_not_exempt_child(cmd, other_pid):
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    os.killpg(other_pid, signal.SIGKILL)
+    proc.kill()  # reported
+
+
+def signal_process_group_other_child_does_not_exempt(cmd):
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    other = subprocess.Popen(cmd, start_new_session=True)
+    signal_process_group(other.pid, signal.SIGKILL)
+    other.kill()
+    proc.kill()  # reported
+
+
+def local_pid_of_other_child_does_not_exempt(cmd):
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    other = subprocess.Popen(cmd, start_new_session=True)
+    pid = other.pid
+    signal_process_group(pid, signal.SIGKILL)
+    proc.kill()  # reported
 
 
 def kill_of_non_detached_sibling_variable(cmd):
@@ -234,8 +288,8 @@ class SemgrepNewSessionLeaderKill(cleanup_harness.SemgrepRuleHarness):
     temp_prefix = "vmafx-semgrep-nslk-"
 
     def test_positive_planted_leader_only_kills_reported(self) -> None:
-        """Positive: leader-only kill or terminate on a detached child is reported."""
-        self.assertEqual(PLANTED_HITS, (17, 26, 35, 44, 50, 55))
+        """Positive: leader-only kill, terminate, or send_signal on a detached child reports."""
+        self.assertEqual(PLANTED_HITS, (17, 26, 35, 44, 50, 55, 60))
         project = self.planted_project(PLANTED_PATHS, copy_ignore=True)
         explicit = self.scan(project, list(PLANTED_PATHS), extra_args=("--no-git-ignore",))
         whole_tree = self.scan(project, ["."], extra_args=("--no-git-ignore",))
@@ -249,15 +303,15 @@ class SemgrepNewSessionLeaderKill(cleanup_harness.SemgrepRuleHarness):
             self.assertEqual(set(lines), set(PLANTED_PATHS))
 
     def test_negative_group_signalled_and_non_detached_spawns_ignored(self) -> None:
-        """Negative: group-signalled kills, non-detached spawns, and split functions stay clean."""
+        """Negative: child-tied group kills (pid, getpgid, local alias) and non-detached stay clean."""
         target = "scripts/ci/clean_leader_kill.py"
         project = self.planted_project((target,), source=NEGATIVE_PY)
         lines = self.scan(project, [target], extra_args=("--no-git-ignore",))
         self.assertEqual(lines, {}, f"clean process-group cases must not be reported: {lines}")
 
     def test_boundary_send_signal_and_distinct_receiver_binding(self) -> None:
-        """Boundary: send_signal does not count as group kill; sibling non-detached var is clean."""
-        self.assertEqual(BOUNDARY_HITS, (8,))
+        """Boundary: send_signal and unrelated group kills report; non-detached sibling stays clean."""
+        self.assertEqual(BOUNDARY_HITS, (10, 11, 16, 22, 30, 38))
         target = "scripts/ci/boundary_leader_kill.py"
         project = self.planted_project((target,), source=BOUNDARY_PY)
         lines = self.scan(project, [target], extra_args=("--no-git-ignore",))
