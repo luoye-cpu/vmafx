@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -120,19 +121,18 @@ const stderrLimit = 4096
 
 // Stream is a running decode: ffmpeg's Y4M output. Read returns ffmpeg's
 // failure, or ErrNoFrame, in place of io.EOF; Close stops ffmpeg.
+// One reader may read while another goroutine calls Close.
 type Stream struct {
 	cmd       *exec.Cmd
 	out       io.ReadCloser
 	stderr    *limitedBuffer
 	src       string
-	total     int64
-	headerEnd int64 // offset of the header's newline, -1 until seen
-	readMu    sync.Mutex
-	stateMu   sync.Mutex
-	done      bool
-	err       error
+	closed    atomic.Bool
 	waitOnce  sync.Once
 	waitErr   error
+	total     int64
+	headerEnd int64 // offset of the header's newline, -1 until seen
+	readErr   error // terminal result, accessed only by the reader
 }
 
 // Open starts ffmpeg on src and returns its Y4M output. ctx bounds ffmpeg.
@@ -156,18 +156,14 @@ func Open(ctx context.Context, ffmpeg, src string, w Window) (*Stream, error) {
 	return &Stream{cmd: cmd, out: out, stderr: stderr, src: src, headerEnd: -1}, nil
 }
 
-// Read implements io.Reader. It holds readMu for the read itself so Close can
-// still kill ffmpeg while a read is blocked on the pipe.
+// Read implements io.Reader. Reads started after Close return io.ErrClosedPipe.
 func (s *Stream) Read(p []byte) (int, error) {
-	s.readMu.Lock()
-	defer s.readMu.Unlock()
-	s.stateMu.Lock()
-	if s.done {
-		err := s.err
-		s.stateMu.Unlock()
-		return 0, err
+	if s.closed.Load() {
+		return 0, io.ErrClosedPipe
 	}
-	s.stateMu.Unlock()
+	if s.readErr != nil {
+		return 0, s.readErr
+	}
 	n, err := s.out.Read(p)
 	if n > 0 && s.headerEnd < 0 {
 		if i := bytes.IndexByte(p[:n], '\n'); i >= 0 {
@@ -179,19 +175,22 @@ func (s *Stream) Read(p []byte) (int, error) {
 		return n, nil
 	}
 	result := s.finish(err)
-	s.stateMu.Lock()
-	if s.done {
-		result = s.err
-	} else {
-		s.done = true
-		s.err = result
+	if s.closed.Load() {
+		// Close interrupted this read. The decoder was killed, but callers
+		// must see the close contract rather than a decoder failure.
+		result = io.ErrClosedPipe
 	}
-	s.stateMu.Unlock()
-	return n, result
+	s.readErr = result
+	return n, s.readErr
 }
 
-// finish waits for ffmpeg once the output ended and names the outcome. The
-// process is reaped through wait so a concurrent Close cannot call Wait too.
+// wait reaps ffmpeg and shares the result with Read and Close.
+func (s *Stream) wait() error {
+	s.waitOnce.Do(func() { s.waitErr = s.cmd.Wait() })
+	return s.waitErr
+}
+
+// finish waits for ffmpeg once the output ended and names the outcome.
 func (s *Stream) finish(readErr error) error {
 	waitErr := s.wait()
 	if waitErr != nil {
@@ -207,35 +206,26 @@ func (s *Stream) finish(readErr error) error {
 	return io.EOF
 }
 
-// wait reaps ffmpeg exactly once, whichever of Read and Close gets there first.
-func (s *Stream) wait() error {
-	s.waitOnce.Do(func() {
-		s.waitErr = s.cmd.Wait()
-	})
-	return s.waitErr
-}
-
 // Close stops ffmpeg if it still runs and reaps it.
 func (s *Stream) Close() error {
-	s.stateMu.Lock()
-	if s.done {
-		s.stateMu.Unlock()
+	if s.closed.Swap(true) {
 		return nil
 	}
-	s.done = true
-	s.err = io.ErrClosedPipe
-	s.stateMu.Unlock()
-	var killErr error
+	var stopErr error
 	if err := s.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-		killErr = fmt.Errorf("y4mdecode: stop ffmpeg: %w", err)
+		stopErr = fmt.Errorf("y4mdecode: stop ffmpeg: %w", err)
+	}
+	// Interrupt a blocked pipe read before waiting for the process to be reaped.
+	if err := s.out.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+		stopErr = errors.Join(stopErr, fmt.Errorf("y4mdecode: close ffmpeg stdout: %w", err))
 	}
 	// ffmpeg killed above exits with a signal; only a failure to reap it is
 	// an error.
 	var exitErr *exec.ExitError
 	if err := s.wait(); err != nil && !errors.As(err, &exitErr) {
-		return errors.Join(killErr, fmt.Errorf("y4mdecode: reap ffmpeg: %w", err))
+		return errors.Join(stopErr, fmt.Errorf("y4mdecode: reap ffmpeg: %w", err))
 	}
-	return killErr
+	return stopErr
 }
 
 // limitedBuffer keeps the first limit bytes written to it.
