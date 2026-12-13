@@ -61,7 +61,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: python-lock-refresh-${{ github.ref }}
+  # Shared with intel-neo-lock-refresh.yml: both workflows push a lock file to
+  # the same renovate branch, and a per-workflow group would let their pushes
+  # interleave until one restore refuses a stale head (#3702).
+  group: lock-refresh-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:

@@ -834,6 +834,15 @@ class PythonLockRefreshWorkflowTest(unittest.TestCase):
         step["run"] = step["run"].replace('-- "${outputs[@]}"', "-- requirements/locks/build.txt")
         self.assertIn(ALLOW_LIST_FINDING, shape_findings(wf, self.inputs))
 
+    def test_lock_refresh_workflows_share_a_per_ref_concurrency_group(self) -> None:
+        """Positive: both refreshes serialise on the same branch before either pushes."""
+        for path in (PYTHON_WORKFLOW, NEO_WORKFLOW):
+            with self.subTest(workflow=path.name):
+                self.assertEqual(
+                    load(path)["concurrency"],
+                    {"group": "lock-refresh-${{ github.ref }}", "cancel-in-progress": False},
+                )
+
     def test_boundary_both_lock_workflows_publish_through_the_shared_script(self) -> None:
         """Boundary: neither workflow runs git commit or git push itself."""
         for path in (PYTHON_WORKFLOW, NEO_WORKFLOW):

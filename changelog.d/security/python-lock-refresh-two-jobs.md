@@ -10,3 +10,6 @@
   and a branch-edited manifest cannot widen the allow-list; the carrier also refuses a
   linked artifact `repo/` and oversized staged files or lists, which
   [StageRestoreTest](../../scripts/ci/tests/test_lock_refresh_publish.py) covers.
+  [intel-neo-lock-refresh.yml](../../.github/workflows/intel-neo-lock-refresh.yml) shares
+  the `lock-refresh-${{ github.ref }}` concurrency group, so the two refreshes that push
+  to the same Renovate branch serialise instead of leaving one set of locks stale.
