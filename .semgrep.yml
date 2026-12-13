@@ -470,8 +470,11 @@ rules:
     #   module-qualified, e.g. subprocess.Popen, asyncio.create_subprocess_exec).
     # - pattern-not-inside (group kill): excludes the spawning function $FUNC
     #   when it calls os.killpg, killpg, signal_process_group, or
-    #   $MOD.signal_process_group with $P.pid, os.getpgid($P.pid),
-    #   getpgid($P.pid), or a local $ID assigned from one of those.
+    #   $MOD.signal_process_group with $P.pid, os.getpgid($P.pid) or
+    #   getpgid($P.pid); symbolic_propagation resolves a local alias to its
+    #   value at each call, so only a call that names this child's group counts.
+    # - metavariable-regex ($G): None and negative non-zero integers make no
+    #   group; 0 and -0 do.
     # Scope: all repository Python files (no paths.include beyond .semgrepignore).
     patterns:
       - pattern-either:
@@ -516,115 +519,78 @@ rules:
                               ...
                   - metavariable-regex:
                       metavariable: $G
-                      regex: ^(?!None$|-[0-9]+$).+
+                      regex: ^(?!None$|-0*[1-9][0-9]*$).+
           - metavariable-regex:
               metavariable: $SPAWN
               regex: ^(?:.*\.)?(?:Popen|create_subprocess_exec)$
+      # The group signal must name this child's own group at the call: with
+      # symbolic_propagation a local alias (`gid = proc.pid`) stands for its value
+      # at each call site, so reusing the alias after a valid signal keeps the
+      # exemption and a reassignment before the only signal loses it (PR 3827).
       - pattern-not-inside:
-          patterns:
-            - pattern-either:
-                - pattern: |
-                    def $FUNC(...):
-                        ...
-                        <... os.killpg($GID, ...) ...>
-                        ...
-                - pattern: |
-                    def $FUNC(...):
-                        ...
-                        <... killpg($GID, ...) ...>
-                        ...
-                - pattern: |
-                    def $FUNC(...):
-                        ...
-                        <... signal_process_group($GID, ...) ...>
-                        ...
-                - pattern: |
-                    def $FUNC(...):
-                        ...
-                        <... $MOD.signal_process_group($GID, ...) ...>
-                        ...
-            - metavariable-pattern:
-                metavariable: $GID
-                patterns:
-                  - pattern-either:
-                      - pattern: $P.pid
-                      - pattern: os.getpgid($P.pid)
-                      - pattern: getpgid($P.pid)
-      - pattern-not-inside:
-          patterns:
-            - pattern-either:
-                - pattern: |
-                    def $FUNC(...):
-                        ...
-                        $ID = $GID
-                        ...
-                        <... os.killpg($ID, ...) ...>
-                        ...
-                - pattern: |
-                    def $FUNC(...):
-                        ...
-                        $ID = $GID
-                        ...
-                        <... killpg($ID, ...) ...>
-                        ...
-                - pattern: |
-                    def $FUNC(...):
-                        ...
-                        $ID = $GID
-                        ...
-                        <... signal_process_group($ID, ...) ...>
-                        ...
-                - pattern: |
-                    def $FUNC(...):
-                        ...
-                        $ID = $GID
-                        ...
-                        <... $MOD.signal_process_group($ID, ...) ...>
-                        ...
-            # A reassignment of the alias before the group kill ends the exemption (PR 3827 review).
-            - pattern-not: |
+          pattern-either:
+            - pattern: |
                 def $FUNC(...):
                     ...
-                    $ID = $GID
+                    <... os.killpg($P.pid, ...) ...>
                     ...
-                    $ID = $OTHER
-                    ...
-                    <... os.killpg($ID, ...) ...>
-                    ...
-            - pattern-not: |
+            - pattern: |
                 def $FUNC(...):
                     ...
-                    $ID = $GID
+                    <... os.killpg(os.getpgid($P.pid), ...) ...>
                     ...
-                    $ID = $OTHER
-                    ...
-                    <... killpg($ID, ...) ...>
-                    ...
-            - pattern-not: |
+            - pattern: |
                 def $FUNC(...):
                     ...
-                    $ID = $GID
+                    <... os.killpg(getpgid($P.pid), ...) ...>
                     ...
-                    $ID = $OTHER
-                    ...
-                    <... signal_process_group($ID, ...) ...>
-                    ...
-            - pattern-not: |
+            - pattern: |
                 def $FUNC(...):
                     ...
-                    $ID = $GID
+                    <... killpg($P.pid, ...) ...>
                     ...
-                    $ID = $OTHER
+            - pattern: |
+                def $FUNC(...):
                     ...
-                    <... $MOD.signal_process_group($ID, ...) ...>
+                    <... killpg(os.getpgid($P.pid), ...) ...>
                     ...
-            - metavariable-pattern:
-                metavariable: $GID
-                patterns:
-                  - pattern-either:
-                      - pattern: $P.pid
-                      - pattern: os.getpgid($P.pid)
-                      - pattern: getpgid($P.pid)
+            - pattern: |
+                def $FUNC(...):
+                    ...
+                    <... killpg(getpgid($P.pid), ...) ...>
+                    ...
+            - pattern: |
+                def $FUNC(...):
+                    ...
+                    <... signal_process_group($P.pid, ...) ...>
+                    ...
+            - pattern: |
+                def $FUNC(...):
+                    ...
+                    <... signal_process_group(os.getpgid($P.pid), ...) ...>
+                    ...
+            - pattern: |
+                def $FUNC(...):
+                    ...
+                    <... signal_process_group(getpgid($P.pid), ...) ...>
+                    ...
+            - pattern: |
+                def $FUNC(...):
+                    ...
+                    <... $MOD.signal_process_group($P.pid, ...) ...>
+                    ...
+            - pattern: |
+                def $FUNC(...):
+                    ...
+                    <... $MOD.signal_process_group(os.getpgid($P.pid), ...) ...>
+                    ...
+            - pattern: |
+                def $FUNC(...):
+                    ...
+                    <... $MOD.signal_process_group(getpgid($P.pid), ...) ...>
+                    ...
+    options:
+      symbolic_propagation: true
     message: >-
       leader-only kill of a child that has its own session or process group
       leaves its descendants running; signal the group (`signal_process_group`

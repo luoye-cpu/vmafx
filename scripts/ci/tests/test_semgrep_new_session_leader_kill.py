@@ -223,6 +223,16 @@ def clean_negative_process_group(cmd):
     proc.kill()
 
 
+def clean_alias_reused_after_group_signal(cmd, other_pid):
+    # The first killpg names this child's group; reusing the alias later keeps that.
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    gid = proc.pid
+    os.killpg(gid, signal.SIGKILL)
+    gid = other_pid
+    os.killpg(gid, signal.SIGKILL)
+    proc.kill()
+
+
 def spawn_detached(cmd):
     proc = subprocess.Popen(cmd, start_new_session=True)
     return proc
@@ -286,6 +296,12 @@ def reassigned_group_alias_does_not_exempt(cmd, other_pid):
     gid = other_pid
     os.killpg(gid, signal.SIGKILL)
     proc.kill()  # reported
+
+
+def negative_zero_process_group_makes_a_group(cmd):
+    # -0 == 0: setpgid(0, 0) puts the child in a new group.
+    proc = subprocess.Popen(cmd, process_group=-0)
+    proc.kill()  # reported
 """
 
 PLANTED_HITS = tuple(n for n, line in enumerate(PLANTED_PY.splitlines(), 1) if "# reported" in line)
@@ -324,8 +340,8 @@ class SemgrepNewSessionLeaderKill(cleanup_harness.SemgrepRuleHarness):
         self.assertEqual(lines, {}, f"clean process-group cases must not be reported: {lines}")
 
     def test_boundary_send_signal_and_distinct_receiver_binding(self) -> None:
-        """Boundary: send_signal and unrelated group kills report; non-detached sibling stays clean."""
-        self.assertEqual(BOUNDARY_HITS, (10, 11, 16, 22, 30, 38, 53))
+        """Boundary: send_signal, unrelated group kills and process_group=-0 report."""
+        self.assertEqual(BOUNDARY_HITS, (10, 11, 16, 22, 30, 38, 53, 59))
         target = "scripts/ci/boundary_leader_kill.py"
         project = self.planted_project((target,), source=BOUNDARY_PY)
         lines = self.scan(project, [target], extra_args=("--no-git-ignore",))
