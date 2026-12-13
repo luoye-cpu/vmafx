@@ -216,7 +216,7 @@ static const struct lookup_case lookup_cases[] = {
     {"C:\\", "C:\\", FAKE_FILE, -1, ENOTDIR, 1, 0, NULL, NULL},
     {"C:\\leaf", "C:\\", FAKE_DIR, 0, 0, 2, 1, "C:\\leaf", NULL},
     {"C:\\leaf\\", "C:\\", FAKE_DIR, 0, 0, 2, 1, "C:\\leaf", NULL},
-    {"C:\\retry", "C:\\", FAKE_DIR, 0, 0, 3, 1, "C:\\retry", "C:\\retry", NULL},
+    {"C:\\retry", "C:\\", FAKE_DIR, 0, 0, 3, 1, "C:\\retry", "C:\\retry"},
     {"\\\\server\\share", "\\\\server\\share", FAKE_DIR, 0, 0, 1, 0, NULL, NULL},
     {"\\\\server\\share\\", "\\\\server\\share", FAKE_DIR, 0, 0, 1, 0, NULL, NULL},
     {"\\\\server\\\\share", "\\\\server\\share", FAKE_DIR, 0, 0, 1, 0, NULL, NULL},
