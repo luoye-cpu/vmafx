@@ -9,4 +9,5 @@
   compares it with the one expected source package in
   `tools/rc1-tester/image/zimg-source-rpm.txt`, and fails the build when the two differ; the
   record test reads the same file. A rebuild becomes a red build instead of a wrong
-  `THIRD_PARTY_NOTICES.txt`.
+  `THIRD_PARTY_NOTICES.txt`
+  ([`test-build-native-release-artifacts.sh`](scripts/release/tests/test-build-native-release-artifacts.sh)).
