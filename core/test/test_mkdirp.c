@@ -1179,15 +1179,11 @@ static char *check_strerror_cut(const char *full, char *cut)
 {
     fill_bytes(cut, 8, 'x');
     const char *short_text = vmaf_strerror_portable(ENOENT, cut, 4);
-    const int cut_ok = short_text == cut && strncmp(cut, full, 3) == 0 && cut[3] == '\0';
-#if defined(_MSC_VER)
-    const int fallback_ok = strcmp(short_text, "unknown error") == 0;
-#else
-    const int fallback_ok = 0;
-#endif
+    const int cut_ok = strncmp(cut, full, 3) == 0 && cut[3] == '\0';
+    const int pointer_ok = short_text == cut || strcmp(short_text, "unknown error") == 0;
     const int tail_untouched = memcmp(cut + 4, "xxxx", 4) == 0;
-    mu_assert("a short buffer must receive a NUL-terminated cut of the errno text",
-              cut_ok || fallback_ok);
+    mu_assert("a short buffer must receive a NUL-terminated cut of the errno text", cut_ok);
+    mu_assert("a short buffer must return its buffer or the fallback text", pointer_ok);
     mu_assert("a short buffer must not be written past its length", tail_untouched);
     return NULL;
 }
@@ -1196,8 +1192,8 @@ static char *test_strerror_portable_text_and_cut(void)
 {
     /* A large buffer receives the errno text; a four-byte buffer receives
    * the first three bytes of that text and a NUL, and nothing past its
-   * length.  strerror_s documents the cut but not its return value, so
-   * under MSVC the fallback text also passes. */
+   * length.  The cut is checked on every platform; only the returned
+   * pointer may be the fallback text. */
     char *full = (char *)malloc(MKDIRP_ERRTEXT_LEN);
     mu_assert("allocating the errno text buffer must succeed", full != NULL);
     char *cut = (char *)malloc(8);
@@ -1205,9 +1201,12 @@ static char *test_strerror_portable_text_and_cut(void)
         free(full);
         return "allocating the short errno text buffer must succeed";
     }
+    fill_bytes(full, MKDIRP_ERRTEXT_LEN, 'x');
     const char *text = vmaf_strerror_portable(ENOENT, full, MKDIRP_ERRTEXT_LEN);
-    char *msg = text == full && full[0] != '\0' ? check_strerror_cut(full, cut) :
-                                                  "a large buffer must receive the errno text";
+    const int terminated = memchr(full, '\0', MKDIRP_ERRTEXT_LEN) != NULL;
+    char *msg = text == full && terminated
+                    ? check_strerror_cut(full, cut)
+                    : "a large buffer must receive a NUL-terminated errno text";
     free(cut);
     free(full);
     return msg;
