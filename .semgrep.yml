@@ -462,7 +462,9 @@ rules:
     # Origin: PR 3745 (`signal_process_group` in `scripts/lib/safe_subprocess.py`).
     #
     # Filters:
-    # - pattern-either (call): $P.kill(), $P.terminate(), or $P.send_signal(...).
+    # - pattern-either (call): $P.kill(), $P.terminate(), or $P.send_signal($LSIG)
+    #   (positional or signal=) with $LSIG not 0, literal or propagated: signal 0
+    #   only probes that the child exists and delivers nothing.
     # - pattern-either (spawn): pattern-inside a def / async def assigning $P
     #   from $SPAWN (with or without await, and `with $SPAWN(...) as $P:`) with
     #   start_new_session=True or process_group=$G ($G != None).
@@ -480,7 +482,16 @@ rules:
       - pattern-either:
           - pattern: $P.kill()
           - pattern: $P.terminate()
-          - pattern: $P.send_signal(...)
+          # $LSIG, not $SIG: the killpg exemption below binds $SIG, and a shared
+          # name would demand the same signal in both calls (PR 3827).
+          - patterns:
+              - pattern-either:
+                  - pattern: $P.send_signal($LSIG)
+                  - pattern: $P.send_signal(signal=$LSIG)
+              - metavariable-pattern:
+                  metavariable: $LSIG
+                  patterns:
+                    - pattern-not: '0'
       - patterns:
           - pattern-either:
               - pattern-inside: |

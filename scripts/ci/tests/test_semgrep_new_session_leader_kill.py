@@ -247,6 +247,25 @@ def clean_zero_probe_then_group_signal(cmd):
     os.killpg(proc.pid, 0)
     os.killpg(proc.pid, signal.SIGTERM)
     proc.kill()
+
+
+def clean_send_signal_zero_probe(cmd):
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    proc.send_signal(0)
+    return proc
+
+
+def clean_send_signal_zero_constant_probe(cmd):
+    probe = 0
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    proc.send_signal(probe)
+    return proc
+
+
+def clean_send_signal_zero_keyword_probe(cmd):
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    proc.send_signal(signal=0)
+    return proc
 """
 
 BOUNDARY_PY = """\
@@ -322,6 +341,17 @@ def signal_zero_constant_does_not_exempt(cmd):
     proc = subprocess.Popen(cmd, start_new_session=True)
     os.killpg(proc.pid, probe)
     proc.kill()  # reported
+
+
+def send_signal_after_zero_probe_is_reported(cmd):
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    proc.send_signal(0)
+    proc.send_signal(signal.SIGTERM)  # reported
+
+
+def send_signal_keyword_is_reported(cmd):
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    proc.send_signal(signal=signal.SIGTERM)  # reported
 """
 
 # Known gap (issue 3838): the exemption binds the variable name for the whole function, so a
@@ -369,7 +399,7 @@ class SemgrepNewSessionLeaderKill(cleanup_harness.SemgrepRuleHarness):
             self.assertEqual(set(lines), set(PLANTED_PATHS))
 
     def test_negative_group_signalled_and_non_detached_spawns_ignored(self) -> None:
-        """Negative: child-tied group kills (pid, getpgid, local alias) and non-detached stay clean."""
+        """Negative: child-tied group kills, non-detached spawns and signal 0 probes are clean."""
         target = "scripts/ci/clean_leader_kill.py"
         project = self.planted_project((target,), source=NEGATIVE_PY)
         lines = self.scan(project, [target], extra_args=("--no-git-ignore",))
@@ -377,7 +407,7 @@ class SemgrepNewSessionLeaderKill(cleanup_harness.SemgrepRuleHarness):
 
     def test_boundary_send_signal_and_distinct_receiver_binding(self) -> None:
         """Boundary: send_signal, other or signal-zero group kills, process_group=-0 report."""
-        self.assertEqual(BOUNDARY_HITS, (10, 11, 16, 22, 30, 38, 53, 59, 65, 72))
+        self.assertEqual(BOUNDARY_HITS, (10, 11, 16, 22, 30, 38, 53, 59, 65, 72, 78, 83))
         target = "scripts/ci/boundary_leader_kill.py"
         project = self.planted_project((target,), source=BOUNDARY_PY)
         lines = self.scan(project, [target], extra_args=("--no-git-ignore",))
