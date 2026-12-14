@@ -18,7 +18,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Self
 
 import pytest
 
@@ -278,13 +278,95 @@ def test_probe_single_flight_python(tmp_path: Path) -> None:
     assert results == ["3.2.1"] * 8
 
 
+class _CountingLock:
+    """Wraps the probe lock; every release is counted, so a test knows when a caller has
+    passed the cache check and seen the in-flight entry."""
+
+    def __init__(self) -> None:
+        self.inner = threading.Lock()
+        self.releases = threading.Semaphore(0)
+
+    def __enter__(self) -> Self:
+        self.inner.acquire()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.inner.release()
+        self.releases.release()
+
+
+def _two_concurrent_callers(
+    binary: Path, monkeypatch: pytest.MonkeyPatch, stdout: str, returncode: int
+) -> tuple[list[str], list[int]]:
+    """Run two callers at once: the second enters while the first's runner blocks."""
+    lock = _CountingLock()
+    monkeypatch.setattr(score_module, "_VERSION_PROBE_LOCK", lock)
+    entered = threading.Event()
+    release = threading.Event()
+    calls = [0]
+
+    def _runner(cmd: list[str], **kw: Any) -> Any:
+        calls[0] += 1
+        entered.set()
+        assert release.wait(5.0)
+        return SimpleNamespace(returncode=returncode, stdout=stdout, stderr="")
+
+    results: list[str] = []
+
+    def _worker() -> None:
+        results.append(probe_vmaf_version(str(binary), _runner))
+
+    first = threading.Thread(target=_worker)
+    first.start()
+    assert entered.wait(5.0)
+    assert lock.releases.acquire(timeout=5.0)  # the first caller left the lock
+    second = threading.Thread(target=_worker)
+    second.start()
+    assert lock.releases.acquire(timeout=5.0)  # the second saw the in-flight entry
+    release.set()
+    for worker in (first, second):
+        worker.join(timeout=10.0)
+    return results, calls
+
+
+def test_concurrent_callers_share_an_empty_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    binary = tmp_path / "vmaf"
+    binary.write_text("one", encoding="utf-8")
+    results, calls = _two_concurrent_callers(binary, monkeypatch, "", 1)
+    assert calls == [1], "a waiter must take the winner's empty result, not probe again"
+    assert results == ["", ""]
+
+
+def test_concurrent_callers_share_a_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    binary = tmp_path / "vmaf"
+    binary.write_text("one", encoding="utf-8")
+    results, calls = _two_concurrent_callers(binary, monkeypatch, "3.2.1\n", 0)
+    assert calls == [1]
+    assert results == ["3.2.1", "3.2.1"]
+
+
+def test_a_shared_empty_result_is_not_cached_for_later_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    binary = tmp_path / "vmaf"
+    binary.write_text("one", encoding="utf-8")
+    _, calls = _two_concurrent_callers(binary, monkeypatch, "", 1)
+    later = SimpleNamespace(returncode=0, stdout="3.2.1\n", stderr="")
+    assert probe_vmaf_version(str(binary), lambda cmd, **kw: later) == "3.2.1"
+    assert calls == [1]
+
+
 def test_probe_wait_is_bounded_when_publisher_never_sets_event(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     binary = tmp_path / "vmaf"
     binary.write_text("one", encoding="utf-8")
     key, _ = score_module._version_probe_identity(str(binary))
-    stuck = threading.Event()
+    stuck = score_module._VersionProbeCall()
     with score_module._VERSION_PROBE_LOCK:
         score_module._VERSION_PROBE_INFLIGHT[key] = stuck
     monkeypatch.setattr(score_module, "_VERSION_PROBE_WAIT_S", 0.1)

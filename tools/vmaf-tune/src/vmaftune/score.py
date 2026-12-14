@@ -120,7 +120,19 @@ _VERSION_PROBE_DRAIN_S = 1.0
 _VERSION_PROBE_WAIT_S = _VERSION_PROBE_TIMEOUT_S + _VERSION_PROBE_DRAIN_S
 _VERSION_LINE_LIMIT = 200
 _VERSION_PROBE_CACHE: dict[str, tuple[str, tuple[int, int] | None]] = {}
-_VERSION_PROBE_INFLIGHT: dict[str, threading.Event] = {}
+
+
+class _VersionProbeCall:
+    """One in-flight ``vmaf --version`` probe; waiters read ``version`` once ``done`` is set."""
+
+    __slots__ = ("done", "version")
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.version = ""
+
+
+_VERSION_PROBE_INFLIGHT: dict[str, _VersionProbeCall] = {}
 _VERSION_PROBE_LOCK = threading.Lock()
 
 
@@ -255,30 +267,45 @@ def probe_vmaf_version(vmaf_bin: str, runner_fn: Any) -> str:
 
     Used for rows whose scoring failed before a JSON report existed, where
     knowing which binary produced the failure is the whole point. Concurrent
-    callers share one subprocess; a timeout or any other failure degrades to
-    ``""`` so the caller keeps ``unknown``. Empty results are not cached so a
-    later row can retry a transient miss.
+    callers share one subprocess and its result, empty included, like the Go
+    twin's ``vmafProbeCall``; a timeout or any other failure degrades to
+    ``""`` so the caller keeps ``unknown``. Empty results are not cached, so a
+    later call can retry a transient miss.
     """
     key, identity = _version_probe_identity(vmaf_bin or "vmaf")
-    # HISS-02: a probe that never publishes its event must not spin forever;
-    # bound the wait by time, then degrade to an unknown version like any
-    # other miss. A losing waiter may retry once the winner clears the event.
-    deadline = time.monotonic() + _VERSION_PROBE_WAIT_S
-    while time.monotonic() < deadline:
-        with _VERSION_PROBE_LOCK:
-            cached = _VERSION_PROBE_CACHE.get(key)
-            if identity is not None and cached is not None and cached[1] == identity:
-                return cached[0]
-            wait = _VERSION_PROBE_INFLIGHT.get(key)
-            if wait is None:
-                wait = threading.Event()
-                _VERSION_PROBE_INFLIGHT[key] = wait
-                break
-        wait.wait(timeout=max(0.0, deadline - time.monotonic()))
-    else:
-        return ""
+    with _VERSION_PROBE_LOCK:
+        cached = _VERSION_PROBE_CACHE.get(key)
+        if identity is not None and cached is not None and cached[1] == identity:
+            return cached[0]
+        call = _VERSION_PROBE_INFLIGHT.get(key)
+        owner = call is None
+        if call is None:
+            call = _VersionProbeCall()
+            _VERSION_PROBE_INFLIGHT[key] = call
+    if not owner:
+        # HISS-02: a winner that never publishes must not hold a waiter forever;
+        # past the bound the waiter degrades to an unknown version like any miss.
+        if not call.done.wait(timeout=_VERSION_PROBE_WAIT_S):
+            return ""
+        return call.version
 
     version = ""
+    try:
+        version = _probe_version_once(key, runner_fn)
+    finally:
+        with _VERSION_PROBE_LOCK:
+            if version and identity is not None:
+                _VERSION_PROBE_CACHE[key] = (version, identity)
+            else:
+                _VERSION_PROBE_CACHE.pop(key, None)
+            _VERSION_PROBE_INFLIGHT.pop(key, None)
+            call.version = version
+            call.done.set()
+    return version
+
+
+def _probe_version_once(key: str, runner_fn: Any) -> str:
+    """Run ``<key> --version`` once and return the parsed version, ``""`` on any failure."""
     try:
         if runner_fn is subprocess.run:
             completed = _run_probe_process([key, "--version"], _VERSION_PROBE_TIMEOUT_S)
@@ -290,22 +317,12 @@ def probe_vmaf_version(vmaf_bin: str, runner_fn: Any) -> str:
                 check=False,
                 timeout=_VERSION_PROBE_TIMEOUT_S,
             )
-        version = ""
-        if getattr(completed, "returncode", 1) == 0:
-            version = parse_version_text(getattr(completed, "stdout", "") or "")
-            if not version:
-                version = parse_version_text(getattr(completed, "stderr", "") or "")
+        if getattr(completed, "returncode", 1) != 0:
+            return ""
+        version = parse_version_text(getattr(completed, "stdout", "") or "")
+        return version or parse_version_text(getattr(completed, "stderr", "") or "")
     except Exception:  # the probe is best effort by contract
-        version = ""
-    finally:
-        with _VERSION_PROBE_LOCK:
-            if version and identity is not None:
-                _VERSION_PROBE_CACHE[key] = (version, identity)
-            else:
-                _VERSION_PROBE_CACHE.pop(key, None)
-            _VERSION_PROBE_INFLIGHT.pop(key, None)
-            wait.set()
-    return version
+        return ""
 
 
 def build_vmaf_command(

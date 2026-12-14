@@ -196,6 +196,10 @@ func TestProbeVMAFVersionHonorsContextTimeout(t *testing.T) {
 func TestProbeVMAFVersionDoesNotCacheEmpty(t *testing.T) {
 	t.Parallel()
 
+	// A real file, so the binary identity resolves and only the empty-version
+	// guard keeps the failed probe out of the cache.
+	bin := filepath.Join(t.TempDir(), "vmaf")
+	execstub.Write(t, bin, []byte("one"))
 	var calls atomic.Int32
 	run := func(_ context.Context, _ []string) (CommandResult, error) {
 		if calls.Add(1) == 1 {
@@ -203,10 +207,10 @@ func TestProbeVMAFVersionDoesNotCacheEmpty(t *testing.T) {
 		}
 		return CommandResult{Stdout: "3.2.1\n"}, nil
 	}
-	if got := ProbeVMAFVersion(context.Background(), "vmaf-transient-test", run); got != "" {
+	if got := ProbeVMAFVersion(context.Background(), bin, run); got != "" {
 		t.Errorf("first version = %q, want empty", got)
 	}
-	if got := ProbeVMAFVersion(context.Background(), "vmaf-transient-test", run); got != "3.2.1" {
+	if got := ProbeVMAFVersion(context.Background(), bin, run); got != "3.2.1" {
 		t.Errorf("second version = %q, want 3.2.1", got)
 	}
 	if calls.Load() != 2 {
