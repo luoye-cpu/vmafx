@@ -14,7 +14,10 @@
 // It compares the exported API of every public Go module between a base revision and the
 // commit checked out (HEAD) with the pinned checker (checkerPackage), run once per module from
 // that module's directory against the repository root, so a nested module is compared as
-// itself and never skipped by a root-only run.
+// itself and never skipped by a root-only run. On a merge ref (the pull_request checkout, a
+// two-parent HEAD), an explicit -base is only the merge-base and can lag behind the base
+// branch, so the gate compares from HEAD's first parent instead: the base tip GitHub merged
+// the head into, whose range holds only the pull request's own changes.
 //
 // A module is a go.mod git tracks at the revision, outside the directories the go command
 // skips in ./... patterns (testdata, vendor, and names starting with "." or "_"), whose module
@@ -578,6 +581,26 @@ func resolveRepository(ctx context.Context, opts options) (repository, error) {
 	case opts.base != "":
 		repo.baseName = opts.base
 		repo.base, err = commitOf(ctx, repo.root, opts.base)
+		if err != nil {
+			return repository{}, err
+		}
+		// The base revision a pull_request run passes is the event's base.sha, the
+		// merge-base, and it lags behind the base branch once master moves on: the range
+		// from it to the merge ref then also holds master's own commits, so the gate
+		// charges the pull request with changes it did not make — an API removal that
+		// landed on master reads as the pull request's removal, and findBreakingCommit
+		// finds master's breaking commit. On a merge ref, HEAD's first parent is the base
+		// tip GitHub merged the head into, so the range from it holds only the pull
+		// request's own changes. A merge ref is a two-parent HEAD; a single-parent HEAD
+		// (an up-to-date merge ref, a push, a local run) keeps the revision given.
+		first, isMergeRef, parentErr := firstParentOfMergeRef(ctx, repo.root)
+		if parentErr != nil {
+			return repository{}, parentErr
+		}
+		if isMergeRef && first != repo.base {
+			repo.baseName = "HEAD^1 (" + short(first) + ")"
+			repo.base = first
+		}
 	case newest.found:
 		repo.baseName = newest.name
 		repo.base, err = commitOf(ctx, repo.root, "refs/tags/"+newest.name)
@@ -592,6 +615,21 @@ func commitOf(ctx context.Context, root, revision string) (string, error) {
 		return "", fmt.Errorf("revision %q does not name a commit: %w", revision, err)
 	}
 	return commit, nil
+}
+
+// firstParentOfMergeRef returns the first parent of HEAD and true when HEAD is a merge commit
+// (a second parent resolves), and false for a single-parent HEAD. It is how the gate finds the
+// base tip of a pull_request checkout, which is the merge ref refs/pull/<n>/merge.
+func firstParentOfMergeRef(ctx context.Context, root string) (first string, isMergeRef bool, err error) {
+	line, err := gitOutput(ctx, root, "rev-list", "--parents", "-n", "1", "HEAD")
+	if err != nil {
+		return "", false, fmt.Errorf("rev-list --parents -n 1 HEAD: %w", err)
+	}
+	fields := strings.Fields(line)
+	if len(fields) < 3 {
+		return "", false, nil
+	}
+	return fields[1], true, nil
 }
 
 // newestReleaseTag returns the highest root release tag merged into head.
