@@ -240,6 +240,13 @@ def spawn_detached(cmd):
 
 def stop_elsewhere(proc):
     proc.kill()
+
+
+def clean_zero_probe_then_group_signal(cmd):
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    os.killpg(proc.pid, 0)
+    os.killpg(proc.pid, signal.SIGTERM)
+    proc.kill()
 """
 
 BOUNDARY_PY = """\
@@ -302,6 +309,35 @@ def negative_zero_process_group_makes_a_group(cmd):
     # -0 == 0: setpgid(0, 0) puts the child in a new group.
     proc = subprocess.Popen(cmd, process_group=-0)
     proc.kill()  # reported
+
+
+def signal_zero_probe_does_not_exempt(cmd):
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    os.killpg(proc.pid, 0)
+    proc.kill()  # reported
+
+
+def signal_zero_constant_does_not_exempt(cmd):
+    probe = 0
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    os.killpg(proc.pid, probe)
+    proc.kill()  # reported
+"""
+
+# Known gap (issue 3838): the exemption binds the variable name for the whole function, so a
+# group signal to the first child also exempts a leader-only kill after the name is rebound.
+KNOWN_GAP_PY = """\
+import os
+import signal
+import subprocess
+
+
+def rebinding_after_group_signal(cmd):
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    os.killpg(proc.pid, signal.SIGKILL)
+    proc.wait()
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    proc.kill()
 """
 
 PLANTED_HITS = tuple(n for n, line in enumerate(PLANTED_PY.splitlines(), 1) if "# reported" in line)
@@ -340,12 +376,23 @@ class SemgrepNewSessionLeaderKill(cleanup_harness.SemgrepRuleHarness):
         self.assertEqual(lines, {}, f"clean process-group cases must not be reported: {lines}")
 
     def test_boundary_send_signal_and_distinct_receiver_binding(self) -> None:
-        """Boundary: send_signal, unrelated group kills and process_group=-0 report."""
-        self.assertEqual(BOUNDARY_HITS, (10, 11, 16, 22, 30, 38, 53, 59))
+        """Boundary: send_signal, other or signal-zero group kills, process_group=-0 report."""
+        self.assertEqual(BOUNDARY_HITS, (10, 11, 16, 22, 30, 38, 53, 59, 65, 72))
         target = "scripts/ci/boundary_leader_kill.py"
         project = self.planted_project((target,), source=BOUNDARY_PY)
         lines = self.scan(project, [target], extra_args=("--no-git-ignore",))
         self.assertEqual(lines, {target: list(BOUNDARY_HITS)})
+
+    def test_known_gap_rebinding_after_group_signal_is_unreported(self) -> None:
+        """Known gap (issue 3838): a group signal also exempts a kill after the name is rebound.
+
+        This fails once the rule reports the case: move it to BOUNDARY_PY with a `# reported`
+        marker then and close issue 3838.
+        """
+        target = "scripts/ci/known_gap_leader_kill.py"
+        project = self.planted_project((target,), source=KNOWN_GAP_PY)
+        lines = self.scan(project, [target], extra_args=("--no-git-ignore",))
+        self.assertEqual(lines, {}, f"known gap closed; move the case to BOUNDARY_PY: {lines}")
 
     def test_boundary_rule_has_no_path_filter_and_hook_covers_python_trees(self) -> None:
         """Boundary: the rule carries no paths filter and the hook selects every required input."""
