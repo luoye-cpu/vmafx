@@ -7,4 +7,5 @@
   read the JSON report's top-level `version`, fall back to the banner, then to a
   memoised `vmaf --version` probe for rows whose scoring failed before a report
   existed, so a crash row names the binary that produced it
-  ([#3733](https://github.com/vidiko/vmafx/issues/3733)).
+  ([#3733](https://github.com/vidiko/vmafx/issues/3733))
+  ([`test_score_version.py`](tools/vmaf-tune/tests/test_score_version.py)).
