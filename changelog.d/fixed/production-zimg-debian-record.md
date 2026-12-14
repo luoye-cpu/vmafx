@@ -9,4 +9,5 @@
   eight production records that inherit the component follow. The image's source offer names
   `libzimg2`'s Debian source package instead of upstream zimg 3.0.6, and
   `tools/rc1-tester/tests/test_dockerfile_runtime_libs.py` holds all six builders and the nine
-  published runtime stages to it.
+  published runtime stages to it
+  ([`test_dockerfile_runtime_libs.py`](tools/rc1-tester/tests/test_dockerfile_runtime_libs.py)).
