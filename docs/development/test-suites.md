@@ -98,7 +98,11 @@ The `core` suite's Meson tests carry Meson suite labels of their own.
 nothing else runs on the host. Today that is the live window harness's
 latency budget: a window whose frames are final per frame completes within
 two frame periods (33 ms at 60 fps) of the submit of its last frame
-(`test_vmafx_window_live_timing`).
+(`test_vmafx_window_live_timing`). The budget is held for the harness's
+paced cases; the unpaced case — the backpressure case — records and prints
+its latencies without holding the budget, because an unpaced producer runs
+arbitrarily far ahead of the workers, so its latency is the engine's queue
+backlog, which measures the host's load rather than the library (#3839).
 
 - **`fast` stays exact on any host load.** It runs the same harness with
   `VMAFX_TEST_TIMING=0`: every window still equals an offline session bit

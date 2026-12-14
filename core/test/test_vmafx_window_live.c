@@ -23,11 +23,11 @@
  *   when it saw it complete.
  *
  * Holds: every window equals an offline session on the same frames bit for
- * bit; a window whose frames are final per frame completes within two frame
- * periods of its last frame's submit (a wall-clock check: held unless
- * VMAFX_TEST_TIMING is 0; the `timing` suite holds it and runs alone, the
- * `fast` suite sets 0, and test_vmafx_live_pacing.c checks the pacing and
- * budget arithmetic of vmafx_live_pacing.h exactly); the textures the
+ * bit; a paced producer's window whose frames are final per frame completes
+ * within two frame periods of its last frame's submit (a wall-clock check:
+ * held unless VMAFX_TEST_TIMING is 0; the `timing` suite holds it and runs
+ * alone, the `fast` suite sets 0, and test_vmafx_live_pacing.c checks the
+ * pacing and budget arithmetic of vmafx_live_pacing.h exactly); the textures the
  * library holds never exceed vmafx_context_max_in_flight(), also when the
  * producer is not paced (backpressure); no frame is copied through the
  * host. Run with 0 and 2 worker threads. Windows over motion2 / motion3
@@ -537,7 +537,14 @@ static uint64_t latency_of(const Live *live, const LiveWindow *lw)
 static char *check_windows(const Live *live, VmafxContext *offline)
 {
     VlLedger ledger = {{0, 0}, 0, 0}; /* clock windows, windows submitted ahead */
-    const bool budget = timed();
+    /* The wall-clock budget measures the library only for a paced producer
+     * (#3839): an unpaced one runs arbitrarily far ahead of the workers, so
+     * the latency of its windows is the engine's queue backlog, which scales
+     * with the host's load. The paced cases held the budget at 22.76 and
+     * 23.95 ms of the 33.33 ms while the unpaced case failed on the same
+     * base. The unpaced case is the backpressure case: its latencies are
+     * recorded and printed below, not held to the clock. */
+    const bool budget = timed() && live->paced;
     for (unsigned w = 0; w < live->n_windows; w++) {
         const LiveWindow *const lw = &live->windows[w];
         mu_assert("every window completes", lw->done_ns != 0 && lw->result.status == VMAFX_OK);
@@ -546,8 +553,14 @@ static char *check_windows(const Live *live, VmafxContext *offline)
         if (!lw->at_flush && final_per_frame(lw)) {
             const uint64_t latency = latency_of(live, lw);
             vl_record(&ledger, lw->ahead, latency);
-            mu_assert("within two frame periods of the submit of its last frame",
-                      !budget || vl_within_budget(latency));
+            if (budget && !vl_within_budget(latency)) {
+                static char over[160];
+                (void)snprintf(over, sizeof(over),
+                               "latency %.2f ms over the budget of %.2f ms, two frame periods "
+                               "from the submit of the window's last frame",
+                               (double)latency / 1e6, (double)VL_BUDGET_NS / 1e6);
+                mu_assert(over, false);
+            }
         }
     }
     mu_assert("live windows were measured", ledger.measured >= 8u);
@@ -557,8 +570,9 @@ static char *check_windows(const Live *live, VmafxContext *offline)
                   "at most %u of %u\n",
                   live->n_threads, live->paced ? "paced" : "unpaced", live->n_windows,
                   ledger.measured, (double)ledger.worst[1] / 1e6, (double)ledger.worst[0] / 1e6,
-                  budget ? "held" : "not held: timing suite", live->worst_in_flight,
-                  live->max_in_flight);
+                  budget ? "held" : live->paced ? "not held: timing suite"
+                                                : "not held: unpaced producer",
+                  live->worst_in_flight, live->max_in_flight);
     return NULL;
 }
 

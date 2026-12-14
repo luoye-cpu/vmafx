@@ -1984,7 +1984,10 @@ test('test_vmafx_live_pacing', test_vmafx_live_pacing, suite : ['fast'])
 # threads: Linux only; the 576x324 fixture pair or exit 77.
 #
 # The latency budget (two frame periods, 33 ms) is a wall-clock check: it
-# holds only on an idle host. The `fast` suite runs the harness with
+# holds only on an idle host, and only for the harness's paced cases: an
+# unpaced producer runs arbitrarily far ahead of the workers, so its latency
+# is the engine's queue backlog, which measures the host's load, not the
+# library (#3839). The `fast` suite runs the harness with
 # VMAFX_TEST_TIMING=0 (every other check, the budget not held); the
 # `timing` suite runs it with the budget held, alone (`make test-timing`,
 # docs/development/test-suites.md; maintainer decision Q-325).
