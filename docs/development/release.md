@@ -1035,14 +1035,29 @@ the final manifest and version-marker updates.
 1. Label the release PR `autorelease: cut` so release-please leaves the
    branch alone (see
    [Freezing the release PR while you cut it](#freezing-the-release-pr-while-you-cut-it)).
-2. Render the final notes:
+2. On minor and major cuts, run the upgrade check and the dogfood pass before
+   the render and rollover commits. Both print one line per check and exit
+   non-zero on any mismatch:
+
+    ``ash
+    scripts/release/upgrade_check.py --previous <previous-tag> --image <new-image-ref>
+    scripts/release/dogfood_check.py --image <new-image-ref>
+    ``
+
+   `upgrade_check.py` fetches the previous release's verified assets and
+   scores the reference pairs with both releases, checks the previous client
+   binary on the new `libvmaf.so.3`, and the previous model files with the
+   new CLI. `dogfood_check.py` starts the production server image, drives
+   MCP over stdio and the HTTP transport (including the no-token rejection)
+   and compares their scores with the CLI in the same image.
+3. Render the final notes:
 
     ```bash
     make docs-render
     git commit -am 'docs(release): render final 0.1.0 notes'  # skip if nothing changed
     ```
 
-3. Roll the fragments over into the versioned section. Replace the example
+4. Roll the fragments over into the versioned section. Replace the example
    version and UTC date for other releases:
 
     ```bash
@@ -1053,7 +1068,7 @@ the final manifest and version-marker updates.
     git commit -m 'chore(release): cut 0.1.0 changelog'
     ```
 
-4. Push both commits, merge the release PR and publish the draft release.
+5. Push both commits, merge the release PR and publish the draft release.
 
 The rollover requires:
 
