@@ -556,11 +556,16 @@ static char *check_windows(const Live *live, VmafxContext *offline)
             vl_record(&ledger, lw->ahead, latency);
             if (budget && !vl_within_budget(latency)) {
                 static char over[160];
-                (void)snprintf(over, sizeof(over),
-                               "latency %.2f ms over the budget of %.2f ms, two frame periods "
-                               "from the submit of the window's last frame",
-                               (double)latency / 1e6, (double)VL_BUDGET_NS / 1e6);
-                mu_assert(over, false);
+                const int n =
+                    snprintf(over, sizeof(over),
+                             "latency %.2f ms over the budget of %.2f ms, two frame periods "
+                             "from the submit of the window's last frame",
+                             (double)latency / 1e6, (double)VL_BUDGET_NS / 1e6);
+                mu_assert((n > 0 && (size_t)n < sizeof(over)) ?
+                              over :
+                              "latency over the budget (diagnostic "
+                              "truncated)",
+                          false);
             }
         }
     }
