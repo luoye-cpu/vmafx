@@ -962,17 +962,19 @@ class RunTests(unittest.TestCase):
         ]
         self.assertEqual(handed, [6.0])
 
-    def test_load_scaled_cap_alone_decides_a_child_slower_than_the_base_cap(self) -> None:
-        """The scaled cap relaxes the base cap without racing a real sleep."""
-        self.build({"pkg/tests/test_slow.py": "import time\ndef test_slow():\n    time.sleep(5)\n"})
-        original = runner._run
-        handed: list[float] = []
+    @staticmethod
+    def _cap_child(handed: list[float], original) -> TextCommandResult:
+        """A child that passes only when the handed cap leaves it room (>= 5 s)."""
 
-        def passing_child(
+        child_pass_timeout_s = 5.0
+
+        def cap_child(
             argv: Sequence[str], root: Path, timeout: float, env: dict[str, str] | None = None
         ) -> TextCommandResult:
             if {"-m", "pytest"} <= set(argv):
                 handed.append(timeout)
+                if timeout < child_pass_timeout_s:
+                    raise CommandTimedOut(tuple(argv), timeout, "", "")
                 junit = Path(next(a for a in argv if a.startswith("--junitxml=")).split("=", 1)[1])
                 junit.write_text(
                     "<testsuites><testsuite>"
@@ -983,11 +985,19 @@ class RunTests(unittest.TestCase):
                 return TextCommandResult(tuple(argv), 0, "", "")
             return original(argv, root, timeout, env)
 
+        return cap_child
+
+    def test_load_scaled_cap_alone_decides_a_child_slower_than_the_base_cap(self) -> None:
+        """The scaled cap relaxes the base cap without racing a real sleep."""
+        self.build({"pkg/tests/test_slow.py": "import time\ndef test_slow():\n    time.sleep(5)\n"})
+        original = runner._run
+        handed: list[float] = []
+
         output = io.StringIO()
         with (
             patch.object(runner, "read_host_load", return_value=(32.0, 32.0, 16), create=True),
             patch.object(runner, "_suite_timeout", return_value=2.0),
-            patch.object(runner, "_run", side_effect=passing_child),
+            patch.object(runner, "_run", side_effect=self._cap_child(handed, original)),
             contextlib.redirect_stdout(output),
             contextlib.redirect_stderr(output),
         ):
@@ -1012,18 +1022,11 @@ class RunTests(unittest.TestCase):
         self.build({"pkg/tests/test_slow.py": "import time\ndef test_slow():\n    time.sleep(5)\n"})
         original = runner._run
 
-        def slow_child(
-            argv: Sequence[str], root: Path, timeout: float, env: dict[str, str] | None = None
-        ) -> TextCommandResult:
-            if {"-m", "pytest"} <= set(argv):
-                raise CommandTimedOut(tuple(argv), timeout, "", "")
-            return original(argv, root, timeout, env)
-
         output = io.StringIO()
         with (
             patch.object(runner, "read_host_load", return_value=None, create=True),
             patch.object(runner, "_suite_timeout", return_value=2.0),
-            patch.object(runner, "_run", side_effect=slow_child),
+            patch.object(runner, "_run", side_effect=self._cap_child([], original)),
             contextlib.redirect_stdout(output),
             contextlib.redirect_stderr(output),
         ):
