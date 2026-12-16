@@ -5,4 +5,5 @@
   files, Xiph, Daala, the IQA library, cJSON, libsvm, dav1d) are exempted by exact path through
   `scripts/ci/assertion-density-exempt-paths.txt`, loaded with the shared `load_manifest()` loader (new
   `pelorus_mirror.py load-manifest` command) that refuses unsorted or duplicate lists, and the gate fails when a
-  listed path no longer exists so the manifest cannot go stale.
+  listed path no longer exists so the manifest cannot go stale. Evidence:
+  [`test-assertion-density.sh`](scripts/ci/tests/test-assertion-density.sh).
