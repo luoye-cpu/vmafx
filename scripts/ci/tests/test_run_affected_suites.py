@@ -963,7 +963,9 @@ class RunTests(unittest.TestCase):
         self.assertEqual(handed, [6.0])
 
     @staticmethod
-    def _cap_child(handed: list[float], original) -> TextCommandResult:
+    def _cap_child(
+        handed: list[float], original: Callable[..., TextCommandResult]
+    ) -> Callable[..., TextCommandResult]:
         """A child that passes only when the handed cap leaves it room (>= 5 s)."""
 
         child_pass_timeout_s = 5.0
