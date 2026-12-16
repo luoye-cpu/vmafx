@@ -1187,7 +1187,7 @@ static char *test_model_conversion_target_rejects_bad_resolution(void)
     const char *colorspace = "\"colorspace\": {\"range\": \"limited\", \"primaries\": \"bt2020\", "
                              "\"trc\": \"smpte2084\", \"matrix\": \"ictcp\"}";
     const char *extra[] = {
-        "\"resolution\": {\"display\": 720}",
+        "\"resolution\": {\"display\": 1440}",
         "\"resolution\": {\"display\": \"1080\"}",
         "\"resolution\": {\"display\": 1080.5}",
         "\"resolution\": {}",
