@@ -538,12 +538,13 @@ static char *check_windows(const Live *live, VmafxContext *offline)
 {
     VlLedger ledger = {{0, 0}, 0, 0}; /* clock windows, windows submitted ahead */
     /* The wall-clock budget measures the library only for a paced producer
-     * (#3839): an unpaced one runs arbitrarily far ahead of the workers, so
-     * the latency of its windows is the engine's queue backlog, which scales
-     * with the host's load. The paced cases held the budget at 22.76 and
-     * 23.95 ms of the 33.33 ms while the unpaced case failed on the same
-     * base. The unpaced case is the backpressure case: its latencies are
-     * recorded and printed below, not held to the clock. */
+     * (#3839): an unpaced one fills the engine's queue up to the in-flight
+     * bound the test already asserts — the held textures never exceed
+     * vmafx_context_max_in_flight() — so the latency of its windows follows
+     * the CPU share the runner gives the workers. The paced cases held the
+     * budget at 22.76 and 23.95 ms of the 33.33 ms while the unpaced case
+     * failed on the same base. The unpaced case is the backpressure case:
+     * its latencies are recorded and printed below, not held to the clock. */
     const bool budget = timed() && live->paced;
     for (unsigned w = 0; w < live->n_windows; w++) {
         const LiveWindow *const lw = &live->windows[w];
@@ -570,8 +571,9 @@ static char *check_windows(const Live *live, VmafxContext *offline)
                   "at most %u of %u\n",
                   live->n_threads, live->paced ? "paced" : "unpaced", live->n_windows,
                   ledger.measured, (double)ledger.worst[1] / 1e6, (double)ledger.worst[0] / 1e6,
-                  budget ? "held" : live->paced ? "not held: timing suite"
-                                                : "not held: unpaced producer",
+                  budget      ? "held" :
+                  live->paced ? "not held: timing suite" :
+                                "not held: unpaced producer",
                   live->worst_in_flight, live->max_in_flight);
     return NULL;
 }

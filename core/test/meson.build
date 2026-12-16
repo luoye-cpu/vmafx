@@ -1985,8 +1985,10 @@ test('test_vmafx_live_pacing', test_vmafx_live_pacing, suite : ['fast'])
 #
 # The latency budget (two frame periods, 33 ms) is a wall-clock check: it
 # holds only on an idle host, and only for the harness's paced cases: an
-# unpaced producer runs arbitrarily far ahead of the workers, so its latency
-# is the engine's queue backlog, which measures the host's load, not the
+# unpaced producer fills the engine's queue up to the in-flight bound the
+# test already asserts — held textures never exceed
+# vmafx_context_max_in_flight() — so its latency follows the CPU share the
+# runner gives the workers, which measures the host's load, not the
 # library (#3839). The `fast` suite runs the harness with
 # VMAFX_TEST_TIMING=0 (every other check, the budget not held); the
 # `timing` suite runs it with the budget held, alone (`make test-timing`,

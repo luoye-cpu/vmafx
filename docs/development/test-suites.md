@@ -100,9 +100,11 @@ latency budget: a window whose frames are final per frame completes within
 two frame periods (33 ms at 60 fps) of the submit of its last frame
 (`test_vmafx_window_live_timing`). The budget is held for the harness's
 paced cases; the unpaced case — the backpressure case — records and prints
-its latencies without holding the budget, because an unpaced producer runs
-arbitrarily far ahead of the workers, so its latency is the engine's queue
-backlog, which measures the host's load rather than the library (#3839).
+its latencies without holding the budget, because an unpaced producer fills
+the engine's queue up to the in-flight bound the harness already asserts
+(held textures never exceed `vmafx_context_max_in_flight()`), so its
+latency follows the CPU share the runner gives the workers, which measures
+the host's load rather than the library (#3839).
 
 - **`fast` stays exact on any host load.** It runs the same harness with
   `VMAFX_TEST_TIMING=0`: every window still equals an offline session bit
@@ -143,12 +145,22 @@ backlog, which measures the host's load rather than the library (#3839).
   `test_vmafx_window_live_timing`. The condition is `vmafx_timing_build` in
   `core/test/meson.build`.
 
-Nothing is loosened: the budget is the same 33 ms, held in the `timing`
-suite; the `fast` suite drops only the one assertion that depends on the
-host being idle (maintainer decision Q-325,
+Nothing is loosened for the paced cases: the budget is the same 33 ms,
+held in the `timing` suite; the `fast` suite drops only the one assertion
+that depends on the host being idle (maintainer decision Q-325,
 `T-WINDOW-LIVE-LATENCY-UNDER-LOAD-2026-10-09`). A new check of a wall-clock
 bound goes to `timing` the same way, with its arithmetic tested on a virtual
 clock in `fast`.
+
+Issue 3839 supersedes the budget for the unpaced case of
+`test_vmafx_window_live` alone. Measured at that fix's head (release build,
+budget 33.33 ms, worst latency over all runs): paced windows held the
+budget under every load, the unpaced window left it only when the CPUs
+were oversubscribed — 4 CPUs with 0 busy loops on the same CPUs: paced
+21.00 ms, unpaced 9.42 ms; 4 CPUs with 8 busy loops: paced 20.47 ms,
+unpaced 38.86 ms; 2 CPUs with 4 busy loops: paced 22.97 ms, unpaced
+63.29 ms. The unpaced number measures the runner, so its latencies are
+recorded and printed, not held to the clock.
 
 ## How a test finds the `vmaf` binary
 
