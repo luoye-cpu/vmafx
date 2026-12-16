@@ -63,6 +63,47 @@ constexpr char kPathSep = '/';
 }
 #endif
 
+#ifdef _WIN32
+/*
+ * Return the length of the structural root prefix of a normalized path —
+ * the part that already exists by construction and must never be passed
+ * to mkdir:
+ *
+ *   - UNC paths ("\\\\server\\share\\...") and extended-length paths
+ *     ("\\\\?\\C:\\..."): the leading "\\\\server\\share" (or "\\\\?\\C:\\")
+ *     section is the volume root. Creating "\\\\server" as a directory fails
+ *     with a bad network path error, so the walk must start after the share.
+ *     A path that consists of the root alone ("\\\\server\\share", "\\\\?\\C:\\")
+ *     has nothing below it to create.
+ *   - Drive paths ("X:\\dir\\..."): the drive root "X:\\" already exists, so
+ *     the walk starts after it instead of trying to mkdir the drive itself.
+ *
+ * Any other normalized (non-empty) path returns 1: every component including
+ * the first is creatable.
+ */
+[[nodiscard]] static std::size_t root_component_end(std::string_view path) noexcept
+{
+    if (starts_unc_prefix(path, 0)) {
+        std::size_t pos = 2;
+        while (pos < path.size() && !is_path_separator(path[pos]))
+            ++pos;
+        if (pos == path.size())
+            return pos; /* "\\\\server" (or "\\\\") alone: no share, nothing creatable. */
+        ++pos;          /* step past the separator closing the server component. */
+        while (pos < path.size() && !is_path_separator(path[pos]))
+            ++pos;
+        if (pos == path.size())
+            return pos; /* exactly "\\\\server\\share": the root already exists. */
+        return pos + 1; /* include the separator closing the share. */
+    }
+    if (path.size() == 2 && path[1] == ':')
+        return path.size(); /* bare drive "X:" — nothing below to create. */
+    if (path.size() >= 3 && path[1] == ':' && is_path_separator(path[2]))
+        return 3; /* "X:\\dir" — skip the existing drive root "X:\\". */
+    return 1;
+}
+#endif
+
 /*
  * Collapse consecutive path separators to a single separator.
  * Returns the normalized path, or an empty string on allocation failure.
@@ -114,7 +155,18 @@ extern "C" int mkdirp(const char *path, mode_t mode)
      * before attempting the final directory.  Bounded by the number of '/'
      * separators, which is at most strlen(path) — statically verifiable
      * upper bound (adversarial review 2026-05-28 finding #11). */
-    for (std::size_t pos = 1; pos <= pathname.size(); ++pos) {
+#ifdef _WIN32
+    /* Skip the structural root (drive or UNC server\share): it already
+     * exists or must never be mkdir'ed (issue 3741). */
+    const std::size_t start = root_component_end(pathname);
+    if (start >= pathname.size()) {
+        /* The path is a structural root alone; nothing to create. */
+        return 0;
+    }
+#else
+    const std::size_t start = 1;
+#endif
+    for (std::size_t pos = start; pos <= pathname.size(); ++pos) {
         if (pos < pathname.size() && pathname[pos] != kPathSep)
             continue;
         /* Create the prefix [0, pos). */

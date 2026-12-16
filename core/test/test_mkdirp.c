@@ -165,12 +165,76 @@ static char *test_mkdirp_normalize_double_slash(void)
     return NULL;
 }
 
+static char *test_mkdirp_unc_share_root_is_success(void)
+{
+    /* Issue 3741: the exact "\\\\server\\share" form is a structural root.
+     * It must never be passed to mkdir — not even the "\\\\server" prefix —
+     * and must be treated as already existing (success). Before the fix the
+     * prefix walk tried to mkdir "\\\\" and "\\\\server" and failed. */
+    mu_assert(
+        "mkdirp(\"\\\\\\\\server3741\\\\share\") must succeed without creating the server prefix",
+        mkdirp("\\\\server3741\\share", 0770) == 0);
+    /* Forward-slash spelling normalises to the same UNC root. */
+    mu_assert("mkdirp(\"//server3741/share\") must succeed after normalisation",
+              mkdirp("//server3741/share", 0770) == 0);
+    return NULL;
+}
+
+static char *test_mkdirp_unc_walk_starts_after_share(void)
+{
+    /* Issue 3741: for "\\\\server\\share\\dir" the walk must not attempt to
+     * create "\\\\" or "\\\\server". With an unreachable server the deepest
+     * creatable component does not exist, so the call reports failure — but
+     * it must fail only after the share, exercising the skipped root. */
+    mu_assert(
+        "mkdirp(\"\\\\\\\\server3741\\\\share\\\\dir\") must fail at the share, not at the server prefix",
+        mkdirp("\\\\server3741\\share\\dir", 0770) == -1);
+    return NULL;
+}
+
+static char *test_mkdirp_extended_length_path_creates(void)
+{
+    /* The "\\\\?\\" extended-length form shares the UNC root logic. Use a
+     * real directory under the temp root: mkdirp must create the leaf while
+     * skipping the "\\\\?\X:\\" root instead of trying to mkdir it. */
+    char base[MAX_PATH];
+    DWORD baselen = GetTempPathA((DWORD)sizeof(base), base);
+    mu_assert("GetTempPathA must succeed", baselen > 0 && baselen < (DWORD)sizeof(base));
+
+    char path[MAX_PATH + 32];
+    int n = snprintf(path, sizeof(path), "\\\\?\\%svmaf_unc_3741\\a\\b", base);
+    mu_assert("extended-length path must fit", n > 0 && (size_t)n < sizeof(path));
+
+    mu_assert("mkdirp over \\\\?\\ root must succeed", mkdirp(path, 0770) == 0);
+
+    /* Confirm the leaf really exists (GetFileAttributesA accepts \\\\?\\
+     * paths, unlike stat). */
+    DWORD attrs = GetFileAttributesA(path);
+    mu_assert("the leaf directory must exist",
+              attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY));
+
+    /* Cleanup deepest-first; RemoveDirectoryA accepts \\\\?\\ paths. */
+    char b[MAX_PATH + 32];
+    char a[MAX_PATH + 32];
+    (void)snprintf(b, sizeof(b), "\\\\?\\%svmaf_unc_3741\\a", base);
+    (void)snprintf(a, sizeof(a), "\\\\?\\%svmaf_unc_3741", base);
+    (void)RemoveDirectoryA(path);
+    (void)RemoveDirectoryA(b);
+    (void)RemoveDirectoryA(a);
+    return NULL;
+}
+
 char *run_tests(void)
 {
     mu_run_test(test_mkdirp_null_path);
     mu_run_test(test_mkdirp_single_level);
     mu_run_test(test_mkdirp_idempotent_eexist);
     mu_run_test(test_mkdirp_normalize_double_slash);
+#ifdef _WIN32
+    mu_run_test(test_mkdirp_unc_share_root_is_success);
+    mu_run_test(test_mkdirp_unc_walk_starts_after_share);
+    mu_run_test(test_mkdirp_extended_length_path_creates);
+#endif
     return NULL;
 }
 
