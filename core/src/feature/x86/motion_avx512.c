@@ -273,6 +273,46 @@ static inline void mirror_pad16(int16_t *y, unsigned w)
         y[w + k] = 0;
 }
 
+/* Run the 16-bit-lane fast path for one row of pipeline 16. Returns true when
+ * the row is consumed (the fast path held, or the row adds nothing); false
+ * when a y leaves int16 and the row takes the 64-bit code. */
+static inline bool fast_row_16_avx512(const uint16_t *const pp[5], const uint16_t *const cp[5],
+                                      int32_t *y_row, unsigned w, unsigned bpc, uint64_t *sad)
+{
+    int16_t *y16 = (int16_t *)y_row + FAST_Y_OFFSET;
+    __m512i ovf = _mm512_setzero_si512();
+    __m512i nz = _mm512_setzero_si512();
+    unsigned j = 0;
+    for (; j + 32 <= w; j += 32) {
+        __m512i d[5];
+        for (int k = 0; k < 5; k++)
+            d[k] = _mm512_sub_epi16(_mm512_loadu_si512((const void *)(pp[k] + j)),
+                                    _mm512_loadu_si512((const void *)(cp[k] + j)));
+        const __m512i y = vertical_y32(d, bpc, &ovf);
+        _mm512_storeu_si512((void *)(y16 + j), y);
+        nz = _mm512_or_si512(nz, y);
+    }
+    bool wide = _mm512_test_epi32_mask(ovf, ovf) != 0;
+    int32_t nz_tail = 0;
+    for (; j < w && !wide; j++) {
+        int32_t accum = 0;
+        for (int k = 0; k < 5; k++)
+            accum += (int32_t)filter[k] * ((int32_t)pp[k][j] - (int32_t)cp[k][j]);
+        const int32_t v = (accum + (1 << (bpc - 1))) >> bpc;
+        if (v < -32768 || v > 32767)
+            wide = true;
+        y16[j] = (int16_t)v;
+        nz_tail |= v;
+    }
+    if (wide)
+        return false;
+    if (_mm512_test_epi32_mask(nz, nz) == 0 && !nz_tail)
+        return true;
+    mirror_pad16(y16, w);
+    *sad += horizontal_sad16_avx512(y16, w);
+    return true;
+}
+
 uint64_t motion_score_pipeline_16_avx512(const uint8_t *prev_u8, ptrdiff_t prev_stride,
                                          const uint8_t *cur_u8, ptrdiff_t cur_stride,
                                          int32_t *y_row, unsigned w, unsigned h, unsigned bpc)
@@ -295,38 +335,8 @@ uint64_t motion_score_pipeline_16_avx512(const uint8_t *prev_u8, ptrdiff_t prev_
         }
 
         if (fast) {
-            int16_t *y16 = (int16_t *)y_row + FAST_Y_OFFSET;
-            __m512i ovf = _mm512_setzero_si512();
-            __m512i nz = _mm512_setzero_si512();
-            unsigned j = 0;
-            for (; j + 32 <= w; j += 32) {
-                __m512i d[5];
-                for (int k = 0; k < 5; k++)
-                    d[k] = _mm512_sub_epi16(_mm512_loadu_si512((const void *)(pp[k] + j)),
-                                            _mm512_loadu_si512((const void *)(cp[k] + j)));
-                const __m512i y = vertical_y32(d, bpc, &ovf);
-                _mm512_storeu_si512((void *)(y16 + j), y);
-                nz = _mm512_or_si512(nz, y);
-            }
-            bool wide = _mm512_test_epi32_mask(ovf, ovf) != 0;
-            int32_t nz_tail = 0;
-            for (; j < w && !wide; j++) {
-                int32_t accum = 0;
-                for (int k = 0; k < 5; k++)
-                    accum += (int32_t)filter[k] * ((int32_t)pp[k][j] - (int32_t)cp[k][j]);
-                const int32_t v = (accum + (1 << (bpc - 1))) >> bpc;
-                if (v < -32768 || v > 32767)
-                    wide = true;
-                y16[j] = (int16_t)v;
-                nz_tail |= v;
-            }
-            if (!wide) {
-                if (_mm512_test_epi32_mask(nz, nz) == 0 && !nz_tail)
-                    continue;
-                mirror_pad16(y16, w);
-                sad += horizontal_sad16_avx512(y16, w);
+            if (fast_row_16_avx512(pp, cp, y_row, w, bpc, &sad))
                 continue;
-            }
             /* a y outside int16: this row takes the 64 bit code below */
         }
         // Phase 1: diff + y_conv -> y_row; an all-zero row adds nothing.
@@ -432,6 +442,47 @@ static inline int y_conv_row_8_avx512(const uint8_t *const p[5], const uint8_t *
     return _mm512_test_epi32_mask(nz_acc, nz_acc) != 0 || nz_tail;
 }
 
+/* Run the 16-bit-lane fast path for one row of pipeline 8. Returns true when
+ * the row is consumed (the fast path held, or the row adds nothing); false
+ * when a y leaves int16 and the row takes the 64-bit code. */
+static inline bool fast_row_8_avx512(const uint8_t *const p[5], const uint8_t *const c[5],
+                                     int32_t *y_row, unsigned w, uint64_t *sad)
+{
+    int16_t *y16 = (int16_t *)y_row + FAST_Y_OFFSET;
+    __m512i ovf = _mm512_setzero_si512();
+    __m512i nz = _mm512_setzero_si512();
+    unsigned j = 0;
+    for (; j + 32 <= w; j += 32) {
+        __m512i d[5];
+        for (int k = 0; k < 5; k++)
+            d[k] = _mm512_sub_epi16(
+                _mm512_cvtepu8_epi16(_mm256_loadu_si256((const __m256i *)(p[k] + j))),
+                _mm512_cvtepu8_epi16(_mm256_loadu_si256((const __m256i *)(c[k] + j))));
+        const __m512i y = vertical_y32(d, 8, &ovf);
+        _mm512_storeu_si512((void *)(y16 + j), y);
+        nz = _mm512_or_si512(nz, y);
+    }
+    bool wide = _mm512_test_epi32_mask(ovf, ovf) != 0;
+    int32_t nz_tail = 0;
+    for (; j < w && !wide; j++) {
+        int32_t accum = 0;
+        for (int k = 0; k < 5; k++)
+            accum += (int32_t)filter[k] * ((int32_t)p[k][j] - (int32_t)c[k][j]);
+        const int32_t v = (accum + (1 << 7)) >> 8;
+        if (v < -32768 || v > 32767)
+            wide = true;
+        y16[j] = (int16_t)v;
+        nz_tail |= v;
+    }
+    if (wide)
+        return false;
+    if (_mm512_test_epi32_mask(nz, nz) == 0 && !nz_tail)
+        return true;
+    mirror_pad16(y16, w);
+    *sad += horizontal_sad16_avx512(y16, w);
+    return true;
+}
+
 uint64_t motion_score_pipeline_8_avx512(const uint8_t *prev, ptrdiff_t prev_stride,
                                         const uint8_t *cur, ptrdiff_t cur_stride, int32_t *y_row,
                                         unsigned w, unsigned h, unsigned bpc)
@@ -450,39 +501,8 @@ uint64_t motion_score_pipeline_8_avx512(const uint8_t *prev, ptrdiff_t prev_stri
         }
 
         if (fast) {
-            int16_t *y16 = (int16_t *)y_row + FAST_Y_OFFSET;
-            __m512i ovf = _mm512_setzero_si512();
-            __m512i nz = _mm512_setzero_si512();
-            unsigned j = 0;
-            for (; j + 32 <= w; j += 32) {
-                __m512i d[5];
-                for (int k = 0; k < 5; k++)
-                    d[k] = _mm512_sub_epi16(
-                        _mm512_cvtepu8_epi16(_mm256_loadu_si256((const __m256i *)(p[k] + j))),
-                        _mm512_cvtepu8_epi16(_mm256_loadu_si256((const __m256i *)(c[k] + j))));
-                const __m512i y = vertical_y32(d, 8, &ovf);
-                _mm512_storeu_si512((void *)(y16 + j), y);
-                nz = _mm512_or_si512(nz, y);
-            }
-            bool wide = _mm512_test_epi32_mask(ovf, ovf) != 0;
-            int32_t nz_tail = 0;
-            for (; j < w && !wide; j++) {
-                int32_t accum = 0;
-                for (int k = 0; k < 5; k++)
-                    accum += (int32_t)filter[k] * ((int32_t)p[k][j] - (int32_t)c[k][j]);
-                const int32_t v = (accum + (1 << 7)) >> 8;
-                if (v < -32768 || v > 32767)
-                    wide = true;
-                y16[j] = (int16_t)v;
-                nz_tail |= v;
-            }
-            if (!wide) {
-                if (_mm512_test_epi32_mask(nz, nz) == 0 && !nz_tail)
-                    continue;
-                mirror_pad16(y16, w);
-                sad += horizontal_sad16_avx512(y16, w);
+            if (fast_row_8_avx512(p, c, y_row, w, &sad))
                 continue;
-            }
         }
         // Phase 1: diff + y_conv -> y_row; an all-zero row adds nothing.
         if (!y_conv_row_8_avx512(p, c, y_row, w)) {

@@ -842,9 +842,11 @@ static const unsigned bound_sizes[][2] = {
     {32u, 12u}, {64u, 12u}, {66u, 8u}, {97u, 20u}, {130u, 9u}, {80u, 12u},
 };
 
-static char *check_pipeline_16_kinds(unsigned seed_val, const char *label)
+/* Run one kind/size/bpc case of the pipeline-16 boundary matrix: allocate,
+ * fill, run the scalar and both SIMD pipelines, free on every path. Returns
+ * NULL when all three agree, else the failure message. */
+static char *check_pipeline_16_case(unsigned w, unsigned h, unsigned bpc, int kind, uint32_t seed)
 {
-    (void)label;
     uint16_t *prev = (uint16_t *)simd_test_aligned_malloc(
         sizeof(uint16_t) * BOUND_MAX_W * BOUND_MAX_H, ALIGN_BYTES);
     uint16_t *cur = (uint16_t *)simd_test_aligned_malloc(
@@ -862,50 +864,58 @@ static char *check_pipeline_16_kinds(unsigned seed_val, const char *label)
         simd_test_aligned_free(y_v2);
         return "allocation failure (pipeline_16 kinds)";
     }
+    fill_motion_pair((unsigned)kind, bpc, prev, cur, w, h, seed);
+    const uint64_t sad_s = pipeline_16_scalar((const uint8_t *)prev,
+                                              (ptrdiff_t)w * sizeof(uint16_t), (const uint8_t *)cur,
+                                              (ptrdiff_t)w * sizeof(uint16_t), y_scalar, w, h, bpc);
+    const uint64_t sad_512 = motion_score_pipeline_16_avx512(
+        (const uint8_t *)prev, (ptrdiff_t)w * sizeof(uint16_t), (const uint8_t *)cur,
+        (ptrdiff_t)w * sizeof(uint16_t), y_v512, w, h, bpc);
+    const uint64_t sad_2 = motion_score_pipeline_16_avx2(
+        (const uint8_t *)prev, (ptrdiff_t)w * sizeof(uint16_t), (const uint8_t *)cur,
+        (ptrdiff_t)w * sizeof(uint16_t), y_v2, w, h, bpc);
+    const bool same = sad_s == sad_512 && sad_s == sad_2;
+    int written = -1;
+    if (!same)
+        written = fprintf(stderr, "%ux%u @%ubpc kind %d: scalar %llu, avx512 %llu, avx2 %llu\n", w,
+                          h, bpc, kind, (unsigned long long)sad_s, (unsigned long long)sad_512,
+                          (unsigned long long)sad_2);
+    simd_test_aligned_free(prev);
+    simd_test_aligned_free(cur);
+    simd_test_aligned_free(y_scalar);
+    simd_test_aligned_free(y_v512);
+    simd_test_aligned_free(y_v2);
+    if (same)
+        return NULL;
+    if (written < 0)
+        return "motion 16-bit pipeline diverges (diagnostic write failed)";
+    return "motion 16-bit pipeline diverges from scalar on the fast-path boundary cases";
+}
+
+static char *check_pipeline_16_kinds(unsigned seed_val, const char *label)
+{
+    (void)label;
     static const unsigned bpcs[] = {10u, 12u, 14u};
     for (unsigned bpc_i = 0; bpc_i < 3u; bpc_i++) {
         const unsigned bpc = bpcs[bpc_i];
         for (int kind = 0; kind < 6; kind++) {
             for (size_t s = 0; s < sizeof(bound_sizes) / sizeof(bound_sizes[0]); s++) {
                 const unsigned w = bound_sizes[s][0], h = bound_sizes[s][1];
-                fill_motion_pair(kind, bpc, prev, cur, w, h, seed_val + (uint32_t)kind * 7919u);
-                const uint64_t sad_s = pipeline_16_scalar(
-                    (const uint8_t *)prev, (ptrdiff_t)w * sizeof(uint16_t), (const uint8_t *)cur,
-                    (ptrdiff_t)w * sizeof(uint16_t), y_scalar, w, h, bpc);
-                const uint64_t sad_512 = motion_score_pipeline_16_avx512(
-                    (const uint8_t *)prev, (ptrdiff_t)w * sizeof(uint16_t), (const uint8_t *)cur,
-                    (ptrdiff_t)w * sizeof(uint16_t), y_v512, w, h, bpc);
-                const uint64_t sad_2 = motion_score_pipeline_16_avx2(
-                    (const uint8_t *)prev, (ptrdiff_t)w * sizeof(uint16_t), (const uint8_t *)cur,
-                    (ptrdiff_t)w * sizeof(uint16_t), y_v2, w, h, bpc);
-                if (sad_s != sad_512 || sad_s != sad_2) {
-                    (void)fprintf(stderr,
-                                  "%ux%u @%ubpc kind %d: scalar %llu, avx512 %llu, avx2 %llu\n", w,
-                                  h, bpc, kind, (unsigned long long)sad_s,
-                                  (unsigned long long)sad_512, (unsigned long long)sad_2);
-                    goto fail;
-                }
+                char *fail =
+                    check_pipeline_16_case(w, h, bpc, kind, seed_val + (uint32_t)kind * 7919u);
+                if (fail)
+                    return fail;
             }
         }
     }
-    simd_test_aligned_free(prev);
-    simd_test_aligned_free(cur);
-    simd_test_aligned_free(y_scalar);
-    simd_test_aligned_free(y_v512);
-    simd_test_aligned_free(y_v2);
     return NULL;
-fail:
-    simd_test_aligned_free(prev);
-    simd_test_aligned_free(cur);
-    simd_test_aligned_free(y_scalar);
-    simd_test_aligned_free(y_v512);
-    simd_test_aligned_free(y_v2);
-    return "motion 16-bit pipeline diverges from scalar on the fast-path boundary cases";
 }
 
-static char *check_pipeline_8_kinds(unsigned seed_val, const char *label)
+/* Run one kind/size case of the pipeline-8 boundary matrix: allocate, fill,
+ * run the scalar and both SIMD pipelines, free on every path. Returns NULL
+ * when all three agree, else the failure message. */
+static char *check_pipeline_8_case(unsigned w, unsigned h, int kind, uint32_t seed)
 {
-    (void)label;
     uint16_t *wprev = (uint16_t *)simd_test_aligned_malloc(
         sizeof(uint16_t) * BOUND_MAX_W * BOUND_MAX_H, ALIGN_BYTES);
     uint16_t *wcur = (uint16_t *)simd_test_aligned_malloc(
@@ -918,45 +928,55 @@ static char *check_pipeline_8_kinds(unsigned seed_val, const char *label)
         (int32_t *)simd_test_aligned_malloc(sizeof(int32_t) * BOUND_MAX_W, ALIGN_BYTES);
     int32_t *y_v2 = (int32_t *)simd_test_aligned_malloc(sizeof(int32_t) * BOUND_MAX_W, ALIGN_BYTES);
     if (!wprev || !wcur || !prev || !cur || !y_scalar || !y_v512 || !y_v2) {
-        goto fail8;
+        simd_test_aligned_free(wprev);
+        simd_test_aligned_free(wcur);
+        simd_test_aligned_free(prev);
+        simd_test_aligned_free(cur);
+        simd_test_aligned_free(y_scalar);
+        simd_test_aligned_free(y_v512);
+        simd_test_aligned_free(y_v2);
+        return "allocation failure (pipeline_8 kinds)";
     }
+    fill_motion_pair((unsigned)kind, 8, wprev, wcur, w, h, seed);
+    for (unsigned n = 0; n < w * h; n++) {
+        prev[n] = (uint8_t)wprev[n];
+        cur[n] = (uint8_t)wcur[n];
+    }
+    const uint64_t sad_s = pipeline_8_scalar(prev, w, cur, w, y_scalar, w, h, 8);
+    const uint64_t sad_512 = motion_score_pipeline_8_avx512(prev, w, cur, w, y_v512, w, h, 8);
+    const uint64_t sad_2 = motion_score_pipeline_8_avx2(prev, w, cur, w, y_v2, w, h, 8);
+    const bool same = sad_s == sad_512 && sad_s == sad_2;
+    int written = -1;
+    if (!same)
+        written = fprintf(stderr, "%ux%u 8bpc kind %d: scalar %llu, avx512 %llu, avx2 %llu\n", w, h,
+                          kind, (unsigned long long)sad_s, (unsigned long long)sad_512,
+                          (unsigned long long)sad_2);
+    simd_test_aligned_free(wprev);
+    simd_test_aligned_free(wcur);
+    simd_test_aligned_free(prev);
+    simd_test_aligned_free(cur);
+    simd_test_aligned_free(y_scalar);
+    simd_test_aligned_free(y_v512);
+    simd_test_aligned_free(y_v2);
+    if (same)
+        return NULL;
+    if (written < 0)
+        return "motion 8-bit pipeline diverges (diagnostic write failed)";
+    return "motion 8-bit pipeline diverges from scalar on the fast-path boundary cases";
+}
+
+static char *check_pipeline_8_kinds(unsigned seed_val, const char *label)
+{
+    (void)label;
     for (int kind = 0; kind < 6; kind++) {
         for (size_t s = 0; s < sizeof(bound_sizes) / sizeof(bound_sizes[0]); s++) {
             const unsigned w = bound_sizes[s][0], h = bound_sizes[s][1];
-            fill_motion_pair(kind, 8, wprev, wcur, w, h, seed_val + (uint32_t)kind * 7919u);
-            for (unsigned n = 0; n < w * h; n++) {
-                prev[n] = (uint8_t)wprev[n];
-                cur[n] = (uint8_t)wcur[n];
-            }
-            const uint64_t sad_s = pipeline_8_scalar(prev, w, cur, w, y_scalar, w, h, 8);
-            const uint64_t sad_512 =
-                motion_score_pipeline_8_avx512(prev, w, cur, w, y_v512, w, h, 8);
-            const uint64_t sad_2 = motion_score_pipeline_8_avx2(prev, w, cur, w, y_v2, w, h, 8);
-            if (sad_s != sad_512 || sad_s != sad_2) {
-                (void)fprintf(stderr, "%ux%u 8bpc kind %d: scalar %llu, avx512 %llu, avx2 %llu\n",
-                              w, h, kind, (unsigned long long)sad_s, (unsigned long long)sad_512,
-                              (unsigned long long)sad_2);
-                goto fail8;
-            }
+            char *fail = check_pipeline_8_case(w, h, kind, seed_val + (uint32_t)kind * 7919u);
+            if (fail)
+                return fail;
         }
     }
-    simd_test_aligned_free(wprev);
-    simd_test_aligned_free(wcur);
-    simd_test_aligned_free(prev);
-    simd_test_aligned_free(cur);
-    simd_test_aligned_free(y_scalar);
-    simd_test_aligned_free(y_v512);
-    simd_test_aligned_free(y_v2);
     return NULL;
-fail8:
-    simd_test_aligned_free(wprev);
-    simd_test_aligned_free(wcur);
-    simd_test_aligned_free(prev);
-    simd_test_aligned_free(cur);
-    simd_test_aligned_free(y_scalar);
-    simd_test_aligned_free(y_v512);
-    simd_test_aligned_free(y_v2);
-    return "motion 8-bit pipeline diverges from scalar on the fast-path boundary cases";
 }
 
 static char *test_pipeline_16_boundary_kinds(void)

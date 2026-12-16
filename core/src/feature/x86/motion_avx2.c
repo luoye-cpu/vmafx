@@ -294,6 +294,46 @@ static inline void mirror_pad16(int16_t *y, unsigned w)
         y[w + k] = 0;
 }
 
+/* Run the 16-bit-lane fast path for one row of pipeline 16. Returns true when
+ * the row is consumed (the fast path held, or the row adds nothing); false
+ * when a y leaves int16 and the row takes the 64-bit code. */
+static inline bool fast_row_16_avx2(const uint16_t *const pp[5], const uint16_t *const cp[5],
+                                    int32_t *y_row, unsigned w, unsigned bpc, uint64_t *sad)
+{
+    int16_t *y16 = (int16_t *)y_row + FAST_Y_OFFSET;
+    __m256i ovf = _mm256_setzero_si256();
+    __m256i nz = _mm256_setzero_si256();
+    unsigned j = 0;
+    for (; j + 16 <= w; j += 16) {
+        __m256i d[5];
+        for (int k = 0; k < 5; k++)
+            d[k] = _mm256_sub_epi16(_mm256_loadu_si256((const __m256i *)(pp[k] + j)),
+                                    _mm256_loadu_si256((const __m256i *)(cp[k] + j)));
+        const __m256i y = vertical_y16(d, bpc, &ovf);
+        _mm256_storeu_si256((__m256i *)(y16 + j), y);
+        nz = _mm256_or_si256(nz, y);
+    }
+    bool wide = !_mm256_testz_si256(ovf, ovf);
+    int32_t nz_tail = 0;
+    for (; j < w && !wide; j++) {
+        int32_t accum = 0;
+        for (int k = 0; k < 5; k++)
+            accum += (int32_t)filter[k] * ((int32_t)pp[k][j] - (int32_t)cp[k][j]);
+        const int32_t v = (accum + (1 << (bpc - 1))) >> bpc;
+        if (v < -32768 || v > 32767)
+            wide = true;
+        y16[j] = (int16_t)v;
+        nz_tail |= v;
+    }
+    if (wide)
+        return false;
+    if (_mm256_testz_si256(nz, nz) && !nz_tail)
+        return true;
+    mirror_pad16(y16, w);
+    *sad += horizontal_sad16_avx2(y16, w);
+    return true;
+}
+
 uint64_t motion_score_pipeline_16_avx2(const uint8_t *prev_u8, ptrdiff_t prev_stride,
                                        const uint8_t *cur_u8, ptrdiff_t cur_stride, int32_t *y_row,
                                        unsigned w, unsigned h, unsigned bpc)
@@ -316,38 +356,8 @@ uint64_t motion_score_pipeline_16_avx2(const uint8_t *prev_u8, ptrdiff_t prev_st
         }
 
         if (fast) {
-            int16_t *y16 = (int16_t *)y_row + FAST_Y_OFFSET;
-            __m256i ovf = _mm256_setzero_si256();
-            __m256i nz = _mm256_setzero_si256();
-            unsigned j = 0;
-            for (; j + 16 <= w; j += 16) {
-                __m256i d[5];
-                for (int k = 0; k < 5; k++)
-                    d[k] = _mm256_sub_epi16(_mm256_loadu_si256((const __m256i *)(pp[k] + j)),
-                                            _mm256_loadu_si256((const __m256i *)(cp[k] + j)));
-                const __m256i y = vertical_y16(d, bpc, &ovf);
-                _mm256_storeu_si256((__m256i *)(y16 + j), y);
-                nz = _mm256_or_si256(nz, y);
-            }
-            bool wide = !_mm256_testz_si256(ovf, ovf);
-            int32_t nz_tail = 0;
-            for (; j < w && !wide; j++) {
-                int32_t accum = 0;
-                for (int k = 0; k < 5; k++)
-                    accum += (int32_t)filter[k] * ((int32_t)pp[k][j] - (int32_t)cp[k][j]);
-                const int32_t v = (accum + (1 << (bpc - 1))) >> bpc;
-                if (v < -32768 || v > 32767)
-                    wide = true;
-                y16[j] = (int16_t)v;
-                nz_tail |= v;
-            }
-            if (!wide) {
-                if (_mm256_testz_si256(nz, nz) && !nz_tail)
-                    continue;
-                mirror_pad16(y16, w);
-                sad += horizontal_sad16_avx2(y16, w);
+            if (fast_row_16_avx2(pp, cp, y_row, w, bpc, &sad))
                 continue;
-            }
             /* a y outside int16: this row takes the 64 bit code below */
         }
         // Phase 1: diff + y_conv -> y_row; an all-zero row adds nothing.
@@ -432,6 +442,47 @@ static inline int y_conv_row_8_avx2(const uint8_t *const p[5], const uint8_t *co
     return !_mm256_testz_si256(nz_acc, nz_acc) || nz_tail;
 }
 
+/* Run the 16-bit-lane fast path for one row of pipeline 8. Returns true when
+ * the row is consumed (the fast path held, or the row adds nothing); false
+ * when a y leaves int16 and the row takes the 64-bit code. */
+static inline bool fast_row_8_avx2(const uint8_t *const p[5], const uint8_t *const c[5],
+                                   int32_t *y_row, unsigned w, uint64_t *sad)
+{
+    int16_t *y16 = (int16_t *)y_row + FAST_Y_OFFSET;
+    __m256i ovf = _mm256_setzero_si256();
+    __m256i nz = _mm256_setzero_si256();
+    unsigned j = 0;
+    for (; j + 16 <= w; j += 16) {
+        __m256i d[5];
+        for (int k = 0; k < 5; k++)
+            d[k] = _mm256_sub_epi16(
+                _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(p[k] + j))),
+                _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(c[k] + j))));
+        const __m256i y = vertical_y16(d, 8, &ovf);
+        _mm256_storeu_si256((__m256i *)(y16 + j), y);
+        nz = _mm256_or_si256(nz, y);
+    }
+    bool wide = !_mm256_testz_si256(ovf, ovf);
+    int32_t nz_tail = 0;
+    for (; j < w && !wide; j++) {
+        int32_t accum = 0;
+        for (int k = 0; k < 5; k++)
+            accum += (int32_t)filter[k] * ((int32_t)p[k][j] - (int32_t)c[k][j]);
+        const int32_t v = (accum + (1 << 7)) >> 8;
+        if (v < -32768 || v > 32767)
+            wide = true;
+        y16[j] = (int16_t)v;
+        nz_tail |= v;
+    }
+    if (wide)
+        return false;
+    if (_mm256_testz_si256(nz, nz) && !nz_tail)
+        return true;
+    mirror_pad16(y16, w);
+    *sad += horizontal_sad16_avx2(y16, w);
+    return true;
+}
+
 uint64_t motion_score_pipeline_8_avx2(const uint8_t *prev, ptrdiff_t prev_stride,
                                       const uint8_t *cur, ptrdiff_t cur_stride, int32_t *y_row,
                                       unsigned w, unsigned h, unsigned bpc)
@@ -450,39 +501,8 @@ uint64_t motion_score_pipeline_8_avx2(const uint8_t *prev, ptrdiff_t prev_stride
         }
 
         if (fast) {
-            int16_t *y16 = (int16_t *)y_row + FAST_Y_OFFSET;
-            __m256i ovf = _mm256_setzero_si256();
-            __m256i nz = _mm256_setzero_si256();
-            unsigned j = 0;
-            for (; j + 16 <= w; j += 16) {
-                __m256i d[5];
-                for (int k = 0; k < 5; k++)
-                    d[k] = _mm256_sub_epi16(
-                        _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(p[k] + j))),
-                        _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(c[k] + j))));
-                const __m256i y = vertical_y16(d, 8, &ovf);
-                _mm256_storeu_si256((__m256i *)(y16 + j), y);
-                nz = _mm256_or_si256(nz, y);
-            }
-            bool wide = !_mm256_testz_si256(ovf, ovf);
-            int32_t nz_tail = 0;
-            for (; j < w && !wide; j++) {
-                int32_t accum = 0;
-                for (int k = 0; k < 5; k++)
-                    accum += (int32_t)filter[k] * ((int32_t)p[k][j] - (int32_t)c[k][j]);
-                const int32_t v = (accum + (1 << 7)) >> 8;
-                if (v < -32768 || v > 32767)
-                    wide = true;
-                y16[j] = (int16_t)v;
-                nz_tail |= v;
-            }
-            if (!wide) {
-                if (_mm256_testz_si256(nz, nz) && !nz_tail)
-                    continue;
-                mirror_pad16(y16, w);
-                sad += horizontal_sad16_avx2(y16, w);
+            if (fast_row_8_avx2(p, c, y_row, w, &sad))
                 continue;
-            }
         }
         // Phase 1: diff + y_conv -> y_row; an all-zero row adds nothing.
         if (!y_conv_row_8_avx2(p, c, y_row, w))
