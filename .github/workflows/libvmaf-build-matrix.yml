@@ -54,7 +54,7 @@ jobs:
         id: impact
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           python3 scripts/ci/plan-ci-impact.py --event "$EVENT_NAME" \
@@ -290,7 +290,7 @@ jobs:
         if: steps.leg.outputs.run == 'true'
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           python3 scripts/ci/plan-ci-impact.py --event "$EVENT_NAME" \
@@ -530,10 +530,11 @@ jobs:
           cat "$PWD/install/lib/pkgconfig/libvmaf.pc" || cat "$PWD/install/lib/x86_64-linux-gnu/pkgconfig/libvmaf.pc"
           echo ""
           echo "=== pkg-config --static --libs libvmaf ==="
-          pkg-config --static --libs libvmaf
-          pkg-config --static --libs libvmaf | grep -q '\-lpthread\|\-pthread'
-          pkg-config --static --libs libvmaf | grep -q '\-lm'
-          pkg-config --static --libs libvmaf | grep -q '\-lstdc++\|\-lc++'
+          static_libs=$(pkg-config --static --libs libvmaf)
+          echo "$static_libs"
+          grep -q '\-lpthread\|\-pthread' <<<"$static_libs"
+          grep -q '\-lm' <<<"$static_libs"
+          grep -q '\-lstdc++\|\-lc++' <<<"$static_libs"
           echo "=== static link smoke ==="
           cat > /tmp/pc_static_smoke.c <<'SMOKE'
           #include <libvmaf/libvmaf.h>
@@ -705,7 +706,7 @@ jobs:
         id: impact
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           python3 scripts/ci/plan-ci-impact.py --event "$EVENT_NAME" \
@@ -1016,7 +1017,7 @@ jobs:
           headers="$(cygpath -u "$RUNNER_TEMP")/nv-codec-headers"
           bash scripts/ci/fetch-nv-codec-headers.sh "$headers"
           mkdir -p nvcodec-prefix/include
-          cp -r "$headers/include/ffnvcodec" nvcodec-prefix/include/
+          cp -R "$headers/include/ffnvcodec" nvcodec-prefix/include/
           echo "INCLUDE=$(cygpath -w "$PWD/nvcodec-prefix/include");${INCLUDE-}" >> "$GITHUB_ENV"
 
       - name: Disable ccache wrap (windows)
