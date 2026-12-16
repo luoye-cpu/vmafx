@@ -701,14 +701,29 @@ before you run anything from it.
 The checksum in step 2 comes from the same place as the zip, so it detects a broken
 download, not a forged one. Two independent checks tie the zip to the repository's
 hosted build. Either needs a tool you may not have; neither is needed to run the zip.
+To also tie the zip to the VMAFx GitHub account and not only its name, the
+`gh attestation verify` commands below pass `--format json` and check with
+`ConvertFrom-Json` that every verified certificate's `sourceRepositoryOwnerIdentifier`
+is `340303765`, the account's numeric ID; a name alone can change hands after a rename.
+The extra `@(( ... ))` around the pipeline matters on Windows PowerShell 5.1, where
+`ConvertFrom-Json` emits a JSON array as one object: there it makes an empty `[]`
+result have `Count` 0, so the check throws instead of passing silently.
 
 ```powershell
-# GitHub build provenance (needs the GitHub CLI, gh):
-gh attestation verify vmafx-tester-windows-<ARCH>-<VERSION>.zip -R VMAFx/vmafx
+# GitHub build provenance and owner-ID check (needs the GitHub CLI, gh):
+$att = @((gh attestation verify vmafx-tester-windows-<ARCH>-<VERSION>.zip -R VMAFx/vmafx `
+  --signer-workflow VMAFx/vmafx/.github/workflows/windows-tester-bundle.yml --format json | ConvertFrom-Json))
+if ($LASTEXITCODE -ne 0 -or $att.Count -eq 0 -or ($att | Where-Object {
+    $_.verificationResult.signature.certificate.sourceRepositoryOwnerIdentifier -ne '340303765'
+  })) { throw 'Attestation owner-ID verification failed.' }
 
 # Or verify against the attached in-toto provenance bundle (.intoto.jsonl):
-gh attestation verify vmafx-tester-windows-<ARCH>-<VERSION>.zip `
-  --bundle vmafx-tester-windows-provenance.intoto.jsonl --repo VMAFx/vmafx
+$att = @((gh attestation verify vmafx-tester-windows-<ARCH>-<VERSION>.zip `
+  --bundle vmafx-tester-windows-provenance.intoto.jsonl --repo VMAFx/vmafx `
+  --signer-workflow VMAFx/vmafx/.github/workflows/windows-tester-bundle.yml --format json | ConvertFrom-Json))
+if ($LASTEXITCODE -ne 0 -or $att.Count -eq 0 -or ($att | Where-Object {
+    $_.verificationResult.signature.certificate.sourceRepositoryOwnerIdentifier -ne '340303765'
+  })) { throw 'Attestation owner-ID verification failed.' }
 
 # Sigstore keyless signature (needs cosign; the .sigstore.json file is next to the zip):
 cosign verify-blob --bundle vmafx-tester-windows-<ARCH>-<VERSION>.zip.sigstore.json `

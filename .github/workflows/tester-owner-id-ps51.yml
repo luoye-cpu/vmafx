@@ -1,0 +1,47 @@
+---
+# tester-owner-id-ps51 -- run the tester owner-ID PowerShell check of
+# docs/usage/tester-image.md under Windows PowerShell 5.1 (issue 3636).
+#
+# Triggers:
+#   - every pull request that touches docs/usage/tester-image.md: the job runs
+#     scripts/ci/tests/test-tester-owner-id-check.ps1 under `shell: powershell`
+#     (Windows PowerShell 5.1). The script extracts the two
+#     `$att = @(( ... ))` statements from the page, replaces `gh` with a stub
+#     that prints fixed JSON and sets the exit code, and requires: an empty `[]`
+#     result with exit 0 to throw, an owner ID of 340303765 to pass, an owner ID
+#     of 288567244 to throw and a non-zero gh exit to throw. A planted statement
+#     without the inner parentheses must silently pass the [] case, which is
+#     what makes the [] assertion catch a regressed page. A change to the check
+#     that breaks Windows PowerShell 5.1 turns this job red.
+#   - every push to master that touches the page, same job
+name: tester-owner-id-ps51
+'on':
+  pull_request:
+    paths:
+      - 'docs/usage/tester-image.md'
+  push:
+    branches: ['master']
+    paths:
+      - 'docs/usage/tester-image.md'
+permissions:
+  contents: read
+# A newer push to a pull request supersedes the older run (ADR-1673 pattern).
+concurrency:
+  group: tester-owner-id-ps51-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  owner-id-check-ps51:
+    name: tester owner-ID check under Windows PowerShell 5.1
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Run the owner-ID check under Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $PSVersionTable.PSVersion
+          if ($PSVersionTable.PSVersion.Major -ge 6) {
+            throw 'the powershell shell must be Windows PowerShell 5.1'
+          }
+          & "$env:GITHUB_WORKSPACE\scripts\ci\tests\test-tester-owner-id-check.ps1"
