@@ -437,6 +437,7 @@ static char *test_neon_mixed_diff_bpc12(void)
 
 #endif /* ARCH_AARCH64 */
 
+#if ARCH_X86
 /* -----------------------------------------------------------------------
  * 16-bit-lane fast-path boundary cases (upstream 300d98af79af port).
  *
@@ -532,6 +533,7 @@ static char *test_avx2_boundary_kinds(void)
     simd_test_aligned_free(y_avx2);
     return NULL;
 }
+#endif /* ARCH_X86 */
 
 char *run_tests(void)
 {
