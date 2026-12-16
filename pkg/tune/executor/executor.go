@@ -346,6 +346,13 @@ func ProbeVMAFVersion(ctx context.Context, vmafBin string, run Runner) string {
 func probeVMAFVersion(ctx context.Context, vmafBin string, run Runner, stat vmafStatFunc) string {
 	key, size, modTime, statOK := vmafProbeIdentity(vmafBin, stat)
 
+	// The in-flight map keys on the full binary identity: a caller that sees
+	// the replacement binary must not join the running probe of the old one.
+	flightKey := key
+	if statOK {
+		flightKey = fmt.Sprintf("%s\x00%d\x00%d", key, size, modTime.UnixNano())
+	}
+
 	probeVMAFCacheMu.Lock()
 	if entry, hit := probeVMAFCache[key]; hit &&
 		statOK && entry.size == size && entry.modTime.Equal(modTime) {
@@ -353,7 +360,7 @@ func probeVMAFVersion(ctx context.Context, vmafBin string, run Runner, stat vmaf
 		probeVMAFCacheMu.Unlock()
 		return version
 	}
-	if call, running := probeVMAFInflight[key]; running {
+	if call, running := probeVMAFInflight[flightKey]; running {
 		probeVMAFCacheMu.Unlock()
 		select {
 		case <-call.done:
@@ -363,7 +370,7 @@ func probeVMAFVersion(ctx context.Context, vmafBin string, run Runner, stat vmaf
 		}
 	}
 	call := &vmafProbeCall{done: make(chan struct{})}
-	probeVMAFInflight[key] = call
+	probeVMAFInflight[flightKey] = call
 	probeVMAFCacheMu.Unlock()
 
 	probeCtx, cancel := context.WithTimeout(ctx, vmafProbeTimeout)
@@ -384,7 +391,7 @@ func probeVMAFVersion(ctx context.Context, vmafBin string, run Runner, stat vmaf
 	}
 	call.version = version
 	close(call.done)
-	delete(probeVMAFInflight, key)
+	delete(probeVMAFInflight, flightKey)
 	probeVMAFCacheMu.Unlock()
 	return version
 }

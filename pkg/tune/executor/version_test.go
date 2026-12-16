@@ -307,6 +307,58 @@ func TestProbeVMAFVersionSingleFlight(t *testing.T) {
 	}
 }
 
+type fakeVmafFileInfo struct {
+	name string
+	size int64
+	mod  time.Time
+}
+
+func (f *fakeVmafFileInfo) Name() string       { return f.name }
+func (f *fakeVmafFileInfo) Size() int64        { return f.size }
+func (f *fakeVmafFileInfo) Mode() os.FileMode  { return 0o755 }
+func (f *fakeVmafFileInfo) ModTime() time.Time { return f.mod }
+func (f *fakeVmafFileInfo) IsDir() bool        { return false }
+func (f *fakeVmafFileInfo) Sys() any           { return nil }
+
+// TestProbeVMAFVersionInflightKeysByBinaryIdentity keeps a caller that sees a
+// replaced binary from joining the still-running probe of the old binary.
+func TestProbeVMAFVersionInflightKeysByBinaryIdentity(t *testing.T) {
+	t.Parallel()
+
+	bin := filepath.Join(t.TempDir(), "vmaf")
+	execstub.Write(t, bin, []byte("one"))
+	base := time.Now()
+	var statCalls atomic.Int32
+	stat := func(string) (os.FileInfo, error) {
+		if statCalls.Add(1) == 1 {
+			return &fakeVmafFileInfo{name: "vmaf", size: 3, mod: base}, nil
+		}
+		return &fakeVmafFileInfo{name: "vmaf", size: 7, mod: base.Add(time.Second)}, nil
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	run := func(_ context.Context, _ []string) (CommandResult, error) {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-release
+			return CommandResult{Stdout: "3.0.1\n"}, nil
+		}
+		return CommandResult{Stdout: "3.0.2\n"}, nil
+	}
+
+	a := make(chan string, 1)
+	go func() { a <- probeVMAFVersion(context.Background(), bin, run, stat) }()
+	<-entered
+	if got := probeVMAFVersion(context.Background(), bin, run, stat); got != "3.0.2" {
+		t.Errorf("identity B version = %q, want 3.0.2 from its own probe", got)
+	}
+	close(release)
+	if got := <-a; got != "3.0.1" {
+		t.Errorf("identity A version = %q, want 3.0.1", got)
+	}
+}
+
 // TestParseVMAFVersionTextBoundsNoise keeps a pathological probe from making
 // parsing walk an unbounded blob before finding (or not finding) a version.
 func TestParseVMAFVersionTextBoundsNoise(t *testing.T) {
