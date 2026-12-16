@@ -54,3 +54,10 @@ f023d6e6d9c41b2b359c0bd1c820ab18cea887b9	not-applicable	compat/msvc/stdatomic.h 
 684e10087ec03d780fefe9119afaf9dc577b6d30	in-fork	core/tools/cli_parse.cpp passes the ARG_* long-opt ids; core/test/test_cli_parse_long_only_args.c
 3d253a40f2264fdc1dee6a1db2c858e002b0a0a0	in-fork	core/test/test_cli_parse_long_only_args.c invalid-optarg cases (threads/subsample/cpumask)
 a599b2b8630b742dd52e577ab7f039b3c87114c6	in-fork	same coverage as 3d253a40f226; upstream shrank its own patch to this test set
+0fd3081cb0a7c7bd637ecef7dca9e2e3fd63367d	in-fork	core/src/feature/x86/adm_avx512.c vectorized adm_angle_flag (L357-375), same rounding order
+dae0d43e4e16e0253ffe33314dc6368cec3056c2	in-fork	core/test/test_integer_adm_simd.c gain fixture (L1210-1284) covers the angle-flag patterns beyond upstream's set
+5e57ae014f859a6b04bd1b2a1cfc44ab26fc6c35	in-fork	ADR-1413: cvttpd truncation in every decouple gain path (avx512.c L459, avx2.c L224)
+1cdb171abf132660445e10108437985abaf62c2a	in-fork	avx512 dwt2_16 boundary arithmetic (L720) never reaches the mirrored last column; test_adm_dwt2_x86.c scans the widths; the masked-remainder shape is deliberately fork-local (0ed57f9f1)
+a63e77cc229b4e0c0a7910d25b8ebe2a14468775	in-fork	loop-start bounds in all four dwt2 kernels (avx512 tail_mod 32/64, avx2 %16 L675, i4 %4 L854)
+69c81c9f5d21a2dbc272d80bb0ddbe3dc6b94a06	in-fork	core/src/feature/arm64/adm_neon.c L119-130 scalar tail after the strided vertical loops
+5c15b0f12740e5e7324e8bcf13b60065f861e415	in-fork	core/src/output.cpp uses >= at the feature-vector capacity guard (ADR-0606)
