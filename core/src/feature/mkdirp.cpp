@@ -36,6 +36,7 @@
 
 #include "compat/path_utf8.h"
 #include "mkdirp.h"
+#include "mkdirp_root.h"
 
 namespace
 {
@@ -61,7 +62,6 @@ static_assert(starts_unc_prefix("\\\\server\\share", 0));
     return prefix.size() == 2 && prefix[1] == ':' &&
            ((prefix[0] >= 'A' && prefix[0] <= 'Z') || (prefix[0] >= 'a' && prefix[0] <= 'z'));
 }
-
 static_assert(is_drive_designator("C:"));
 static_assert(is_drive_designator("z:"));
 static_assert(!is_drive_designator("C:\\"));
@@ -77,47 +77,6 @@ constexpr char kPathSep = '/';
 [[nodiscard]] constexpr bool is_path_separator(char ch) noexcept
 {
     return ch == '/';
-}
-#endif
-
-#ifdef _WIN32
-/*
- * Return the length of the structural root prefix of a normalized path —
- * the part that already exists by construction and must never be passed
- * to mkdir:
- *
- *   - UNC paths ("\\\\server\\share\\...") and extended-length paths
- *     ("\\\\?\\C:\\..."): the leading "\\\\server\\share" (or "\\\\?\\C:\\")
- *     section is the volume root. Creating "\\\\server" as a directory fails
- *     with a bad network path error, so the walk must start after the share.
- *     A path that consists of the root alone ("\\\\server\\share", "\\\\?\\C:\\")
- *     has nothing below it to create.
- *   - Drive paths ("X:\\dir\\..."): the drive root "X:\\" already exists, so
- *     the walk starts after it instead of trying to mkdir the drive itself.
- *
- * Any other normalized (non-empty) path returns 1: every component including
- * the first is creatable.
- */
-[[nodiscard]] static std::size_t root_component_end(std::string_view path) noexcept
-{
-    if (starts_unc_prefix(path, 0)) {
-        std::size_t pos = 2;
-        while (pos < path.size() && !is_path_separator(path[pos]))
-            ++pos;
-        if (pos == path.size())
-            return pos; /* "\\\\server" (or "\\\\") alone: no share, nothing creatable. */
-        ++pos;          /* step past the separator closing the server component. */
-        while (pos < path.size() && !is_path_separator(path[pos]))
-            ++pos;
-        if (pos == path.size())
-            return pos; /* exactly "\\\\server\\share": the root already exists. */
-        return pos + 1; /* include the separator closing the share. */
-    }
-    if (path.size() == 2 && path[1] == ':')
-        return path.size(); /* bare drive "X:" — nothing below to create. */
-    if (path.size() >= 3 && path[1] == ':' && is_path_separator(path[2]))
-        return 3; /* "X:\\dir" — skip the existing drive root "X:\\". */
-    return 1;
 }
 #endif
 
@@ -173,13 +132,28 @@ extern "C" int mkdirp(const char *path, mode_t mode)
      * separators, which is at most strlen(path) — statically verifiable
      * upper bound (adversarial review 2026-05-28 finding #11). */
 #ifdef _WIN32
-    /* Skip the structural root (drive or UNC server\share): it already
-     * exists or must never be mkdir'ed (issue 3741). */
-    const std::size_t start = root_component_end(pathname);
-    if (start >= pathname.size()) {
-        /* The path is a structural root alone; nothing to create. */
+    /* Skip the structural root (drive, device or UNC server\share): it
+     * already exists or must never be mkdir'ed (issue 3741). */
+    const std::size_t root_end = vmaf_mkdirp::root_component_end(pathname);
+    if (root_end == vmaf_mkdirp::kInvalidRoot) {
+        /* "\\\\server", "\\\\server\\", "\\\\?\\UNC\\server" and unknown
+         * "\\\\?\\" device forms name no usable directory: the walk must
+         * never mkdir a server prefix (issue 3741, PR 3868 review). */
+        return -1;
+    }
+    if (root_end >= pathname.size()) {
+        /* The path is a structural root alone. A drive root ("X:\\",
+         * "\\\\?\\C:\\") exists by construction; for the exact share root
+         * ("\\\\server\\\\share") mkdir is not a valid operation, and any
+         * existence probe would initiate the same SMB network access the
+         * root skip exists to avoid. The caller owns the share, so the
+         * walk reports success without touching the root. */
         return 0;
     }
+    /* kNoRoot (0) means an ordinary relative path: the first component is
+     * creatable, so the walk starts at 1 like on POSIX (a one-character
+     * relative path must still reach the creation walk). */
+    const std::size_t start = root_end == vmaf_mkdirp::kNoRoot ? 1 : root_end;
 #else
     const std::size_t start = 1;
 #endif
