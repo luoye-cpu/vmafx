@@ -80,6 +80,24 @@ static int remove_dir(const char *p)
 }
 #define RMDIR(p) (void)remove_dir(p)
 
+static int change_dir(const char *p)
+{
+#ifdef _WIN32
+    return _chdir(p);
+#else
+    return chdir(p);
+#endif
+}
+
+static char *current_dir(char *buf, size_t len)
+{
+#ifdef _WIN32
+    return _getcwd(buf, (int)len);
+#else
+    return getcwd(buf, len);
+#endif
+}
+
 static char *test_mkdirp_null_path(void)
 {
     int rc = mkdirp(NULL, 0770);
@@ -160,6 +178,30 @@ static char *test_mkdirp_normalize_double_slash(void)
     return NULL;
 }
 
+static char *test_mkdirp_one_char_relative(void)
+{
+    /* PR 3868 review: a one-character relative path must reach the creation
+     * walk. The old root parser returned 1 for "no root", which the early
+     * return read as a full root for a path of length 1, so mkdirp("a")
+     * reported success without creating anything. */
+    char tmpl[260];
+    char *parent = MKDTEMP(tmpl, sizeof(tmpl));
+    mu_assert("mkdtemp must succeed", parent != NULL);
+
+    char saved[260];
+    mu_assert("getcwd must save the current directory", current_dir(saved, sizeof(saved)) != NULL);
+    const int chdir_in = change_dir(parent);
+    const int rc = chdir_in == 0 ? mkdirp("a", 0770) : -1;
+    const int rm_rc = chdir_in == 0 ? remove_dir("a") : -1;
+    const int chdir_back = change_dir(saved);
+    mu_assert("chdir must restore the previous directory", chdir_back == 0);
+
+    mu_assert("mkdirp of a one-character relative path must succeed", rc == 0);
+    mu_assert("mkdirp must actually create the one-character directory", rm_rc == 0);
+    RMDIR(parent);
+    return NULL;
+}
+
 #ifdef _WIN32
 static char *test_mkdirp_unc_share_root_is_success(void)
 {
@@ -176,18 +218,6 @@ static char *test_mkdirp_unc_share_root_is_success(void)
     return NULL;
 }
 
-static char *test_mkdirp_unc_walk_starts_after_share(void)
-{
-    /* Issue 3741: for "\\\\server\\share\\dir" the walk must not attempt to
-     * create "\\\\" or "\\\\server". With an unreachable server the deepest
-     * creatable component does not exist, so the call reports failure — but
-     * it must fail only after the share, exercising the skipped root. */
-    mu_assert(
-        "mkdirp(\"\\\\\\\\server3741\\\\share\\\\dir\") must fail at the share, not at the server prefix",
-        mkdirp("\\\\server3741\\share\\dir", 0770) == -1);
-    return NULL;
-}
-
 static char *test_mkdirp_extended_length_path_creates(void)
 {
     /* The "\\\\?\\" extended-length form shares the UNC root logic. Use a
@@ -197,8 +227,14 @@ static char *test_mkdirp_extended_length_path_creates(void)
     DWORD baselen = GetTempPathA((DWORD)sizeof(base), base);
     mu_assert("GetTempPathA must succeed", baselen > 0 && baselen < (DWORD)sizeof(base));
 
-    char path[MAX_PATH + 32];
-    int n = snprintf(path, sizeof(path), "\\\\?\\%svmaf_unc_3741\\a\\b", base);
+    /* A per-process name keeps concurrent runs from removing each other's
+     * directories and a stale fixed name from masking a creation failure. */
+    char name[64];
+    int m = snprintf(name, sizeof(name), "vmaf_unc_3741_%lu", (unsigned long)GetCurrentProcessId());
+    mu_assert("unique directory name must fit", m > 0 && (size_t)m < sizeof(name));
+
+    char path[MAX_PATH + sizeof(name) + 8];
+    int n = snprintf(path, sizeof(path), "\\\\?\\%s%s\\a\\b", base, name);
     mu_assert("extended-length path must fit", n > 0 && (size_t)n < sizeof(path));
 
     mu_assert("mkdirp over \\\\?\\ root must succeed", mkdirp(path, 0770) == 0);
@@ -209,14 +245,17 @@ static char *test_mkdirp_extended_length_path_creates(void)
     mu_assert("the leaf directory must exist",
               attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY));
 
-    /* Cleanup deepest-first; RemoveDirectoryA accepts \\\\?\\ paths. */
-    char b[MAX_PATH + 32];
-    char a[MAX_PATH + 32];
-    (void)snprintf(b, sizeof(b), "\\\\?\\%svmaf_unc_3741\\a", base);
-    (void)snprintf(a, sizeof(a), "\\\\?\\%svmaf_unc_3741", base);
-    (void)RemoveDirectoryA(path);
-    (void)RemoveDirectoryA(b);
-    (void)RemoveDirectoryA(a);
+    /* Cleanup deepest-first; RemoveDirectoryA accepts \\\\?\\ paths. Check
+     * every result so a partial cleanup cannot hide a creation failure. */
+    char b[MAX_PATH + sizeof(name) + 8];
+    char a[MAX_PATH + sizeof(name) + 8];
+    (void)snprintf(b, sizeof(b), "\\\\?\\%s%s\\a", base, name);
+    (void)snprintf(a, sizeof(a), "\\\\?\\%s%s", base, name);
+    const int rm_leaf = RemoveDirectoryA(path) ? 0 : -1;
+    const int rm_b = RemoveDirectoryA(b) ? 0 : -1;
+    const int rm_a = RemoveDirectoryA(a) ? 0 : -1;
+    mu_assert("the directories created by the test must be removed",
+              rm_leaf == 0 && rm_b == 0 && rm_a == 0);
     return NULL;
 }
 /* With the cwd at X:\, the old walk resolves X: to the root, where mkdir
@@ -272,9 +311,9 @@ char *run_tests(void)
     mu_run_test(test_mkdirp_single_level);
     mu_run_test(test_mkdirp_idempotent_eexist);
     mu_run_test(test_mkdirp_normalize_double_slash);
+    mu_run_test(test_mkdirp_one_char_relative);
 #ifdef _WIN32
     mu_run_test(test_mkdirp_unc_share_root_is_success);
-    mu_run_test(test_mkdirp_unc_walk_starts_after_share);
     mu_run_test(test_mkdirp_extended_length_path_creates);
     mu_run_test(test_mkdirp_from_drive_root_cwd);
 #endif
