@@ -534,6 +534,19 @@ static uint64_t latency_of(const Live *live, const LiveWindow *lw)
     return vl_latency(live->submitted_ns[lw->last], lw->done_ns);
 }
 
+/* Whether the latency is within the budget; prints both when it is not. */
+static bool within_budget_or_print(uint64_t latency)
+{
+    if (vl_within_budget(latency)) {
+        return true;
+    }
+    (void)fprintf(stderr,
+                  "  latency %.2f ms over the budget of %.2f ms, two frame periods from the "
+                  "submit of the window's last frame\n",
+                  (double)latency / 1e6, (double)VL_BUDGET_NS / 1e6);
+    return false;
+}
+
 static char *check_windows(const Live *live, VmafxContext *offline)
 {
     VlLedger ledger = {{0, 0}, 0, 0}; /* clock windows, windows submitted ahead */
@@ -554,19 +567,8 @@ static char *check_windows(const Live *live, VmafxContext *offline)
         if (!lw->at_flush && final_per_frame(lw)) {
             const uint64_t latency = latency_of(live, lw);
             vl_record(&ledger, lw->ahead, latency);
-            if (budget && !vl_within_budget(latency)) {
-                static char over[160];
-                const int n =
-                    snprintf(over, sizeof(over),
-                             "latency %.2f ms over the budget of %.2f ms, two frame periods "
-                             "from the submit of the window's last frame",
-                             (double)latency / 1e6, (double)VL_BUDGET_NS / 1e6);
-                mu_assert((n > 0 && (size_t)n < sizeof(over)) ?
-                              over :
-                              "latency over the budget (diagnostic "
-                              "truncated)",
-                          false);
-            }
+            mu_assert("within two frame periods of the submit of its last frame",
+                      !budget || within_budget_or_print(latency));
         }
     }
     mu_assert("live windows were measured", ledger.measured >= 8u);
