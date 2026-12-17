@@ -278,6 +278,43 @@ def test_probe_single_flight_python(tmp_path: Path) -> None:
     assert results == ["3.2.1"] * 8
 
 
+def test_inflight_probe_is_keyed_by_binary_identity(tmp_path: Path) -> None:
+    """A caller that sees a replaced binary runs its own probe (Go twin:
+    ``TestProbeVMAFVersionInflightKeysByBinaryIdentity``); it must not join
+    the still-running probe of the old binary and inherit its version."""
+    binary = tmp_path / "vmaf"
+    binary.write_text("one", encoding="utf-8")
+    entered = threading.Event()
+    release = threading.Event()
+    calls: list[list[str]] = []
+    calls_lock = threading.Lock()
+
+    def _runner(cmd: list[str], **kw: Any) -> Any:
+        with calls_lock:
+            calls.append(cmd)
+        if len(calls) == 1:
+            entered.set()
+            assert release.wait(5.0)
+            return SimpleNamespace(returncode=0, stdout="3.0.1\n", stderr="")
+        return SimpleNamespace(returncode=0, stdout="3.0.2\n", stderr="")
+
+    identity_a = score_module._version_probe_identity(str(binary))[1]
+    first = threading.Thread(target=lambda: probe_vmaf_version(str(binary), _runner))
+    first.start()
+    assert entered.wait(5.0)
+
+    # Replace the binary so the second caller's stat identity differs from A's.
+    binary.write_text("seven-byte", encoding="utf-8")
+    identity_b = score_module._version_probe_identity(str(binary))[1]
+    assert identity_b != identity_a
+    assert probe_vmaf_version(str(binary), _runner) == "3.0.2"
+
+    release.set()
+    first.join(timeout=5.0)
+    assert not first.is_alive()
+    assert len(calls) == 2, "identity B must run its own probe, not join A's"
+
+
 class _CountingLock:
     """Wraps the probe lock; every release is counted, so a test knows when a caller has
     passed the cache check and seen the in-flight entry."""
@@ -365,10 +402,11 @@ def test_probe_wait_is_bounded_when_publisher_never_sets_event(
 ) -> None:
     binary = tmp_path / "vmaf"
     binary.write_text("one", encoding="utf-8")
-    key, _ = score_module._version_probe_identity(str(binary))
+    key, identity = score_module._version_probe_identity(str(binary))
+    flight_key = score_module._version_flight_key(key, identity)
     stuck = score_module._VersionProbeCall()
     with score_module._VERSION_PROBE_LOCK:
-        score_module._VERSION_PROBE_INFLIGHT[key] = stuck
+        score_module._VERSION_PROBE_INFLIGHT[flight_key] = stuck
     monkeypatch.setattr(score_module, "_VERSION_PROBE_WAIT_S", 0.1)
     calls = 0
 
@@ -383,7 +421,7 @@ def test_probe_wait_is_bounded_when_publisher_never_sets_event(
         elapsed = time.monotonic() - start
     finally:
         with score_module._VERSION_PROBE_LOCK:
-            score_module._VERSION_PROBE_INFLIGHT.pop(key, None)
+            score_module._VERSION_PROBE_INFLIGHT.pop(flight_key, None)
     assert calls == 0
     assert elapsed < 1.0, f"waiter blocked for {elapsed:.2f}s on a missing publisher"
 

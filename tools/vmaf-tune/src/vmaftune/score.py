@@ -136,6 +136,20 @@ _VERSION_PROBE_INFLIGHT: dict[str, _VersionProbeCall] = {}
 _VERSION_PROBE_LOCK = threading.Lock()
 
 
+def _version_flight_key(key: str, identity: tuple[int, int] | None) -> str:
+    """Return the in-flight key: the resolved path plus its stat identity.
+
+    Mirrors the Go twin's ``flightKey``: a caller that sees a replaced binary
+    must not join the running probe of the old one, so the flight key carries
+    size and mtime when the stat succeeded. A failed stat keeps the bare path,
+    which can only collide with another stat-failed call.
+    """
+    if identity is None:
+        return key
+    size, mtime_ns = identity
+    return f"{key}\x00{size}\x00{mtime_ns}"
+
+
 def _version_probe_identity(vmaf_bin: str) -> tuple[str, tuple[int, int] | None]:
     """Return the resolved binary path and a cheap stat identity.
 
@@ -270,18 +284,21 @@ def probe_vmaf_version(vmaf_bin: str, runner_fn: Any) -> str:
     callers share one subprocess and its result, empty included, like the Go
     twin's ``vmafProbeCall``; a timeout or any other failure degrades to
     ``""`` so the caller keeps ``unknown``. Empty results are not cached, so a
-    later call can retry a transient miss.
+    later call can retry a transient miss. The in-flight map keys on the full
+    binary identity, so a caller that sees a replaced binary runs its own
+    probe instead of joining the still-running probe of the old one.
     """
     key, identity = _version_probe_identity(vmaf_bin or "vmaf")
+    flight_key = _version_flight_key(key, identity)
     with _VERSION_PROBE_LOCK:
         cached = _VERSION_PROBE_CACHE.get(key)
         if identity is not None and cached is not None and cached[1] == identity:
             return cached[0]
-        call = _VERSION_PROBE_INFLIGHT.get(key)
+        call = _VERSION_PROBE_INFLIGHT.get(flight_key)
         owner = call is None
         if call is None:
             call = _VersionProbeCall()
-            _VERSION_PROBE_INFLIGHT[key] = call
+            _VERSION_PROBE_INFLIGHT[flight_key] = call
     if not owner:
         # HISS-02: a winner that never publishes must not hold a waiter forever;
         # past the bound the waiter degrades to an unknown version like any miss.
@@ -298,7 +315,7 @@ def probe_vmaf_version(vmaf_bin: str, runner_fn: Any) -> str:
                 _VERSION_PROBE_CACHE[key] = (version, identity)
             else:
                 _VERSION_PROBE_CACHE.pop(key, None)
-            _VERSION_PROBE_INFLIGHT.pop(key, None)
+            _VERSION_PROBE_INFLIGHT.pop(flight_key, None)
             call.version = version
             call.done.set()
     return version
