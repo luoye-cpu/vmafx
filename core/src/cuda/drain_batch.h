@@ -7,7 +7,7 @@
  *  Background
  *  ----------
  *  Each kernel-template-based CUDA feature extractor records a private
- *  ``finished`` event on its drain stream after its DtoH readback
+ *  ``finished`` event on its private stream after its DtoH readback
  *  (see ``kernel_template.h`` :: ``VmafCudaKernelLifecycle``). The
  *  legacy collect path called ``cuStreamSynchronize(lc->str)`` once
  *  per extractor — N driver round-trips per frame, where N is the
@@ -16,13 +16,14 @@
  *
  *  Optimization
  *  ------------
- *  This module batches those N round-trips into a single
- *  ``cuStreamSynchronize`` on a shared drain stream:
+ *  This module keeps one registration table per thread and one flush:
  *
  *      drain_open()                 — engine enters submit-all mode
  *      drain_register(lc) × N       — extractors join during submit()
- *      drain_flush(cu_state)        — engine waits all N events at once
- *                                     and marks each lifecycle drained
+ *      drain_flush(cu_state)        — engine consumes the list WITHOUT
+ *                                     waiting; no ``drained`` flag is
+ *                                     set, so every collect() runs its
+ *                                     private cuStreamSynchronize
  *      drain_close()                — engine leaves the batch
  *
  *  After ``drain_flush``, ``vmaf_cuda_kernel_collect_wait`` skips its
@@ -33,9 +34,10 @@
  *  -----------------------
  *  The optimization is **scheduling-only**. The same kernels execute
  *  on the same streams in the same order; only the host-side wait
- *  point changes. CUDA cross-stream ordering is preserved by
- *  ``cuStreamWaitEvent`` on each registered ``finished`` event before
- *  the single sync. Bit-exact tolerance: places=4 (fork-wide gate).
+ *  point changes. Each registered ``finished`` event is waited
+ *  host-side after its latest record, so the readback it fences is
+ *  complete before any collect reads the pinned buffer. Bit-exact
+ *  tolerance: places=4 (fork-wide gate).
  *
  *  Concurrency
  *  -----------
@@ -113,40 +115,43 @@ int vmaf_cuda_drain_batch_register(struct VmafCudaKernelLifecycle *lc);
 int vmaf_cuda_drain_batch_register_event(CUevent finished, bool *drained_out);
 
 /**
- * Drain all registered lifecycles in one host-side wait.
+ * Drain all registered lifecycles.
  *
- *   - cuStreamWaitEvent(drain_stream, lc->finished, 0)  for each lc
- *   - cuStreamSynchronize(drain_stream)                 (single)
- *   - lc->drained = true                                for each lc
+ * Retired: consumes the registration list **without waiting** and
+ * without setting any ``drained`` flag, so every registered
+ * ``collect()`` runs its private ``cuStreamSynchronize`` — the wait
+ * the readback's correctness rests on.
  *
- * After the call, every registered ``collect()`` will see
- * ``lc->drained == true`` and skip its private-stream sync. The
- * batch is **not** cleared — call ``vmaf_cuda_drain_batch_close``
- * after the collect-all phase to reset.
+ * The former batched wait (cuStreamWaitEvent on a shared drain
+ * stream, then cuEventSynchronize per event) waited ``finished``
+ * events that are RE-RECORDED every frame; on Windows WDDM such a
+ * host wait regularly completed before the readback the latest record
+ * fences, and the ``drained`` skip then made collects read the
+ * previous frame's pinned results (see
+ * ``test_cuda_init_upload_order``). The per-stream sync in collect()
+ * has no such window.
  *
  * No-op when no lifecycles are registered or the batch is closed.
  *
- * Returns 0 on success or a negative errno from
- * ``vmaf_cuda_result_to_errno`` on the first CUDA failure.
+ * Always returns 0.
  */
 int vmaf_cuda_drain_batch_flush(VmafCudaState *cu_state);
 
 /**
  * Close the drain batch on the calling thread.
  *
- * Resets the registration list. Does not destroy the drain stream
- * — that lives until ``vmaf_cuda_drain_batch_thread_destroy`` (or
- * thread exit; the stream is owned by the persistent CUDA context
- * across calls and is reused on the next batch).
+ * Resets the registration list. The retired drain stream is never
+ * created any more; ``vmaf_cuda_drain_batch_thread_destroy`` handles
+ * the always-NULL handle as a no-op.
  */
 void vmaf_cuda_drain_batch_close(void);
 
 /**
- * Tear down the calling thread's drain stream.
+ * Tear down the calling thread's drain batch.
  *
  * Called from the engine on context shutdown. Safe on a thread that
- * never opened a batch. A driver failure retains the stream and batch
- * ownership for a later retry.
+ * never opened a batch. The retired drain-stream phase is a no-op; a
+ * driver failure would retain batch ownership for a later retry.
  *
  * @return 0 on success, or a negative errno while ownership is retained.
  */

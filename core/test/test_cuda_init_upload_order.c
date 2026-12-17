@@ -115,6 +115,9 @@ typedef struct {
 typedef struct {
     VmafCudaState *shared;
     Scores scores;
+    /* Keep the pageable frame sources out of the shared picture pool until
+     * this context has drained its asynchronous HtoD copies. */
+    VmafPicture input_hold[NUM_FRAMES][2];
     int err;
     Backend backend;
 } Job;
@@ -167,7 +170,7 @@ static int fill_picture(VmafPicture *pic, unsigned frame, unsigned salt)
     return 0;
 }
 
-static int feed_frames(VmafContext *vmaf)
+static int feed_frames(VmafContext *vmaf, Job *job)
 {
     for (unsigned i = 0; i < NUM_FRAMES; i++) {
         VmafPicture ref;
@@ -178,6 +181,19 @@ static int feed_frames(VmafContext *vmaf)
         err = fill_picture(&dist, i, 1u);
         if (err) {
             (void)vmaf_picture_unref(&ref);
+            return err;
+        }
+        err = vmaf_picture_ref(&job->input_hold[i][0], &ref);
+        if (err) {
+            (void)vmaf_picture_unref(&ref);
+            (void)vmaf_picture_unref(&dist);
+            return err;
+        }
+        err = vmaf_picture_ref(&job->input_hold[i][1], &dist);
+        if (err) {
+            (void)vmaf_picture_unref(&job->input_hold[i][0]);
+            (void)vmaf_picture_unref(&ref);
+            (void)vmaf_picture_unref(&dist);
             return err;
         }
         err = vmaf_read_pictures(vmaf, &ref, &dist, i);
@@ -236,13 +252,25 @@ static int close_context(VmafContext *vmaf)
     return err;
 }
 
+static int release_input_holds(Job *job)
+{
+    int err = 0;
+    for (unsigned i = 0; i < NUM_FRAMES; i++) {
+        for (unsigned p = 0; p < 2u; p++) {
+            if (job->input_hold[i][p].priv)
+                err |= vmaf_picture_unref(&job->input_hold[i][p]);
+        }
+    }
+    return err;
+}
+
 static int score_instance(VmafContext *vmaf, VmafCudaState *state, Job *job)
 {
     int err = state ? vmaf_cuda_import_state(vmaf, state) : 0;
     if (!err)
         err = use_extractors(vmaf, job->backend);
     if (!err)
-        err = feed_frames(vmaf);
+        err = feed_frames(vmaf, job);
     if (!err)
         read_scores(vmaf, &job->scores);
     return err;
@@ -271,8 +299,9 @@ static int run_instance(Job *job)
         if (close_err)
             return err ? err : close_err;
     }
+    const int hold_err = release_input_holds(job);
     const int free_err = state ? vmaf_cuda_state_free(state) : 0;
-    return err ? err : free_err;
+    return err ? err : (hold_err ? hold_err : free_err);
 }
 
 static void *instance_main(void *arg)

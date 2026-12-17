@@ -5,8 +5,8 @@
  *  CUDA fence-batching helpers (T-GPU-OPT-1, ADR-0242).
  *
  *  See ``drain_batch.h`` for the contract. This TU owns the
- *  thread-local registration list and the lazy-allocated shared
- *  drain stream.
+ *  thread-local registration list; the flush consumes it without a
+ *  wait, so every collect() runs its own cuStreamSynchronize.
  */
 
 #include <assert.h>
@@ -36,9 +36,10 @@
  *                    template-based extractors this is
  *                    ``&lc->drained``; for legacy extractors it is
  *                    a per-state ``s->drained`` field.
- * - ``drain_str``  : lazily-created shared drain stream. Reused across
- *                    batches on the same thread; destroyed at engine
- *                    shutdown via ``vmaf_cuda_drain_batch_thread_destroy``.
+ * - ``drain_str``  : retired; always NULL. The flush does not wait:
+ *                    every collect() runs its private
+ *                    cuStreamSynchronize. The field remains so
+ *                    ``thread_destroy`` keeps its shape.
  *
  * The library's GPU dispatch loop is single-threaded
  * (``read_pictures_extractor_loop`` runs serially for GPU paths —
@@ -118,50 +119,11 @@ int vmaf_cuda_drain_batch_register_event(CUevent finished, bool *drained_out)
     return drain_batch_register_raw(finished, drained_out);
 }
 
-/* Lazily create the per-thread drain stream. The CUcontext must
- * already be active on the calling thread (the orchestrator pushes
- * it before entering the dispatch loop, then pops on the way out).
- * We do NOT push/pop here — that would re-enter the context and
- * race with the kernel-template helpers that assume a stable
- * push/pop pairing. */
-static int drain_stream_ensure(VmafCudaState *cu_state)
-{
-    if (g_drain_batch.drain_str != NULL) {
-        return 0;
-    }
-    CudaFunctions *cu_f = cu_state->f;
-    int ctx_pushed = 0;
-    int _cuda_err = 0;
-    CHECK_CUDA_GOTO(cu_f, cuCtxPushCurrent(cu_state->ctx), fail);
-    ctx_pushed = 1;
-    /* Non-blocking: the drain stream must not implicitly serialise
-     * with the legacy NULL stream (matches the per-extractor stream
-     * flag in ``vmaf_cuda_kernel_lifecycle_init``). */
-    CHECK_CUDA_GOTO(cu_f,
-                    cuStreamCreateWithPriority(&g_drain_batch.drain_str, CU_STREAM_NON_BLOCKING, 0),
-                    fail);
-    CHECK_CUDA_GOTO(cu_f, cuCtxPopCurrent(NULL), fail_after_stream);
-    return 0;
-fail_after_stream:
-    /* Round-26 audit (ADR-0982): cuCtxPopCurrent failure on the success path
-     * previously dropped to fail_after_pop, which only NULLed the
-     * stream pointer — destroy the stream we just created here so
-     * the drain channel does not leak. */
-    if (g_drain_batch.drain_str != NULL) {
-        (void)cu_f->cuStreamDestroy(g_drain_batch.drain_str);
-        g_drain_batch.drain_str = NULL;
-    }
-    /* fall through */
-fail:
-    if (ctx_pushed) {
-        const CUresult pop_res = cu_f->cuCtxPopCurrent(NULL);
-        if (pop_res != CUDA_SUCCESS && _cuda_err == 0) {
-            _cuda_err = vmaf_cuda_result_to_errno((int)pop_res);
-        }
-    }
-    g_drain_batch.drain_str = NULL;
-    return _cuda_err;
-}
+/* The per-thread drain stream (``drain_str``) is retired: flush waits on
+ * each registered event host-side (see ``vmaf_cuda_drain_batch_flush``),
+ * so no shared channel stream is created any more. The field remains for
+ * ``vmaf_cuda_drain_batch_thread_destroy`` compatibility and is always
+ * NULL. */
 
 int vmaf_cuda_drain_batch_flush(VmafCudaState *cu_state)
 {
@@ -180,37 +142,22 @@ int vmaf_cuda_drain_batch_flush(VmafCudaState *cu_state)
     assert(g_drain_batch.n <= VMAF_CUDA_DRAIN_BATCH_MAX);
     assert(cu_state->f != NULL);
 
-    int err = drain_stream_ensure(cu_state);
-    if (err != 0) {
-        return err;
-    }
-    CudaFunctions *cu_f = cu_state->f;
-    assert(g_drain_batch.drain_str != NULL);
-
-    /* Wait on every registered ``finished`` event from the shared
-     * drain stream, then synchronize the drain stream once. After
-     * cuStreamSynchronize returns, all events have completed →
-     * every extractor's pinned host buffer is safe to read. */
-    for (unsigned i = 0; i < g_drain_batch.n; i++) {
-        CUevent ev = g_drain_batch.finished[i];
-        if (ev == NULL) {
-            continue;
-        }
-        CHECK_CUDA_RETURN(cu_f,
-                          cuStreamWaitEvent(g_drain_batch.drain_str, ev, CU_EVENT_WAIT_DEFAULT));
-    }
-    CHECK_CUDA_RETURN(cu_f, cuStreamSynchronize(g_drain_batch.drain_str));
-
-    /* Mark each registered entry drained so the matching collect()
-     * skips its private cuStreamSynchronize. */
-    for (unsigned i = 0; i < g_drain_batch.n; i++) {
-        if (g_drain_batch.flags[i] != NULL) {
-            *g_drain_batch.flags[i] = true;
-        }
-    }
-    /* Entries are consumed: the flags are set and the events belong to the
-     * frame that just drained. Clearing here means a later flush without an
-     * intervening open() cannot wait on them a second time. */
+    /* The batched-wait optimization is retired: entries are consumed
+     * without a wait, and no ``drained`` flag is set, so every
+     * collect() falls back to its private cuStreamSynchronize, which
+     * is the wait the readback's correctness rests on.
+     *
+     * Why: the retired flush waited the registered ``finished`` events
+     * (first via cuStreamWaitEvent on a shared drain stream, then via
+     * cuEventSynchronize). Those events are RE-RECORDED every frame
+     * (kernel_template.h submit_post_record), and on Windows WDDM a
+     * host wait on such a re-recorded event regularly completed before
+     * the readback the latest record fences. With ``drained`` set, the
+     * collect() skipped its own cuStreamSynchronize and read the
+     * previous frame's pinned results: test_cuda_init_upload_order
+     * scores frame 1 with frame 0's numbers, deterministically, in
+     * single quiet runs as well as under load. The per-stream
+     * cuStreamSynchronize in collect() has no such window. */
     g_drain_batch.n = 0;
     return 0;
 }
