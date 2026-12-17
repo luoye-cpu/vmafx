@@ -116,11 +116,28 @@ static char *test_sparse_all_zero(void)
     return NULL;
 }
 
+static char *test_sparse_fixed_array(void)
+{
+    /* Fixed array shared with the Rust twin's test (pooling.rs): every sum
+     * is an exact binary fraction, so the sparse path, the quick_select
+     * reference and the Rust twin agree to the last bit. */
+    float arr[8] = { 0.0f, 3.0f, 0.0f, 1.5f, 2.25f, 0.0f, 0.0f, 0.0f };
+    double got = -1.0;
+    /* topk 0.5 of 8: k = 4, three non-zero values. */
+    mu_assert("fixed array applies",
+              vmaf_cambi_test_spatial_pooling_sparse(arr, 0.5, 8, 1, &got));
+    mu_assert("fixed array pools to 1.6875", got == 1.6875);
+    mu_assert("fixed array equals the reference",
+              got == vmaf_cambi_spatial_pooling(arr, 0.5, 8, 1));
+    return NULL;
+}
+
 char *run_tests(void)
 {
     mu_run_test(test_sparse_matches_reference);
     mu_run_test(test_sparse_boundary_count);
     mu_run_test(test_sparse_declines_invalid_values);
     mu_run_test(test_sparse_all_zero);
+    mu_run_test(test_sparse_fixed_array);
     return NULL;
 }

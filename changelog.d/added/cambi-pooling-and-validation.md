@@ -5,8 +5,10 @@
   vectorizable pass with eight independent accumulators and falls back to the
   quick-select path otherwise. The summation order differs from quick-select's
   partition order, which can change the last bits of the score. The Rust
-  `cambi_rust` twin mirrors the fast path statement by statement (ADR-1713), so
-  C and Rust stay bit-identical.
+  `cambi_rust` twin mirrors the fast path statement by statement (ADR-1713);
+  on the fixed-array test shared by
+  [test_cambi_pooling.c](core/test/test_cambi_pooling.c) and the Rust test
+  both sides return exactly 1.6875.
 - **CAMBI validates 10-bit input with one max per row (Netflix/vmaf
   99706fcd8b93).** `validate_image_hbd()` replaced the per-pixel rejection
   branch with a per-row maximum checked once per row; error behaviour is
