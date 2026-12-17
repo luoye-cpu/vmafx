@@ -70,6 +70,7 @@ if sys.argv[1] == 'commit-msg' and pathlib.Path(sys.argv[2]).read_text().startsw
 if sys.argv[1] == os.environ.get('HOOK_TEST_FAIL'):
     sys.exit(1)
 """
+LEFTHOOK_SHIM = '#!/bin/sh\ncall_lefthook()\n{\n  exit 0\n}\ncall_lefthook run "HOOK" "$@"\n'
 
 
 class HookInstallTests(unittest.TestCase):
@@ -136,6 +137,7 @@ class HookInstallTests(unittest.TestCase):
         self.env.pop("VMAFX_NATIVE_HOOKS", None)
         self.env.pop("VMAFX_GIT_HOOK_ARG1", None)
         self.env.pop("LEFTHOOK", None)
+        self.env.pop("LEFTHOOK_CONFIG", None)
         self.run_git("init", "-b", "master")
         self.run_git("config", "user.name", "Hook Test")
         self.run_git("config", "user.email", "hook-test@example.invalid")
@@ -274,6 +276,8 @@ class HookInstallTests(unittest.TestCase):
     def test_custom_regular_and_symlink_hooks_are_untouched(self) -> None:
         hooks = self.repo / ".git/hooks"
         path = hooks / "pre-push"
+        self.write("lefthook.yml", "pre-commit:\n")
+        stale = self.write_lefthook_shim("prepare-commit-msg")
         for symlink in (False, True):
             with self.subTest(symlink=symlink):
                 if symlink:
@@ -286,13 +290,20 @@ class HookInstallTests(unittest.TestCase):
                 self.assertIn("custom hooks left untouched", result.stderr)
                 self.assertEqual(path.readlink() if symlink else path.read_text(), before)
                 self.assertFalse((hooks / "pre-commit").exists())
+                self.assertEqual((hooks / "prepare-commit-msg").read_bytes(), stale)
+                self.assertEqual(list(hooks.glob("*.vmafx-stale-*")), [])
                 path.unlink()
+
+    def write_lefthook_shim(self, hook: str) -> bytes:
+        """Plant a Lefthook shim and return its original bytes."""
+        path = f".git/hooks/{hook}"
+        self.write(path, LEFTHOOK_SHIM.replace("HOOK", hook), executable=True)
+        return (self.repo / path).read_bytes()
 
     def test_install_leaves_lefthook_shims_in_place_and_installs_the_rest(self) -> None:
         hooks = self.repo / ".git/hooks"
-        shim = '#!/bin/sh\ncall_lefthook()\n{\n  exit 0\n}\ncall_lefthook run "HOOK" "$@"\n'
         for hook in ("pre-commit", "pre-push"):
-            self.write(f".git/hooks/{hook}", shim.replace("HOOK", hook), executable=True)
+            self.write_lefthook_shim(hook)
         result = self.install()
         self.assertIn("left lefthook's", result.stdout)
         dispatcher = (self.repo / "scripts/githooks/dispatch.sh").read_bytes()
@@ -307,6 +318,130 @@ class HookInstallTests(unittest.TestCase):
             self.run_git("commit", "--allow-empty", "-m", "bad message", check=False).returncode, 0
         )
         self.run_git("commit", "--allow-empty", "-m", "test: accepted")
+
+    def test_install_retires_stale_lefthook_shims(self) -> None:
+        """Retire both Git-only and dispatcher stages removed from the config."""
+        self.write("lefthook.yml", "rc:\nagent-checkpoint-tool:\npre-commit:\npre-push:\n")
+        hooks = self.repo / ".git/hooks"
+        shims = {
+            hook: self.write_lefthook_shim(hook)
+            for hook in ("pre-commit", "pre-push", "prepare-commit-msg", "pre-rebase")
+        }
+
+        result = self.install()
+
+        for hook in ("pre-commit", "pre-push"):
+            self.assertEqual((hooks / hook).read_bytes(), shims[hook])
+            self.assertEqual(list(hooks.glob(f"{hook}.vmafx-stale-*")), [])
+        self.assertFalse((hooks / "prepare-commit-msg").exists())
+        self.assertEqual(
+            (hooks / "pre-rebase").read_bytes(),
+            (self.repo / "scripts/githooks/dispatch.sh").read_bytes(),
+        )
+        for hook in ("prepare-commit-msg", "pre-rebase"):
+            backups = list(hooks.glob(f"{hook}.vmafx-stale-*"))
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(backups[0].read_bytes(), shims[hook])
+            self.assertIn(str(backups[0]), result.stdout)
+        self.assertIn("lefthook owns pre-commit, pre-push;", result.stdout)
+
+    def test_install_keeps_lefthook_stages_from_local_config(self) -> None:
+        """A stage declared only in the local config still owns its shim."""
+        self.write("lefthook.yml", "pre-commit:\n")
+        self.write("lefthook-local.yml", "prepare-commit-msg:\n")
+        shim = self.write_lefthook_shim("prepare-commit-msg")
+        hooks = self.repo / ".git/hooks"
+
+        self.install()
+
+        self.assertEqual((hooks / "prepare-commit-msg").read_bytes(), shim)
+        self.assertEqual(list(hooks.glob("*.vmafx-stale-*")), [])
+
+    def test_install_keeps_lefthook_shims_when_stages_are_unknown(self) -> None:
+        """Incomplete or invalid config discovery must leave shims in place."""
+        shim = self.write_lefthook_shim("prepare-commit-msg")
+        hooks = self.repo / ".git/hooks"
+        configs: tuple[dict[str, str], ...] = (
+            {},
+            {"lefthook.yml": "extends:\n"},
+            {"lefthook.yml": "pre-commit:\n", "lefthook.json": "{}\n"},
+            {".config/lefthook-local.yaml": "remotes:\n"},
+            {".lefthook.yaml": "pre-commit: [\n"},
+            {".lefthook-local.yml": "- pre-commit\n"},
+        )
+        for files in configs:
+            with self.subTest(files=files):
+                for path, contents in files.items():
+                    self.write(path, contents)
+                result = self.install()
+                self.assertEqual((hooks / "prepare-commit-msg").read_bytes(), shim)
+                self.assertEqual(list(hooks.glob("*.vmafx-stale-*")), [])
+                self.assertEqual(result.stdout.count("lefthook stages unknown"), 1)
+                self.assertRegex(
+                    result.stdout,
+                    r"(?m)^install-hooks: lefthook stages unknown \(.+\); "
+                    r"lefthook shims left in place$",
+                )
+                for path in files:
+                    (self.repo / path).unlink()
+
+    def test_install_keeps_lefthook_shims_with_config_override(self) -> None:
+        """Keep shims when Lefthook uses a config override."""
+        self.write("lefthook.yml", "pre-commit:\n")
+        self.write("other-lefthook.yml", "prepare-commit-msg:\n")
+        shim = self.write_lefthook_shim("prepare-commit-msg")
+        hooks = self.repo / ".git/hooks"
+        self.env["LEFTHOOK_CONFIG"] = "other-lefthook.yml"
+        self.addCleanup(self.env.pop, "LEFTHOOK_CONFIG", None)
+
+        result = self.install()
+
+        self.assertEqual(list(hooks.glob("*.vmafx-stale-*")), [])
+        self.assertEqual((hooks / "prepare-commit-msg").read_bytes(), shim)
+        self.assertEqual(
+            [line for line in result.stdout.splitlines() if "lefthook stages unknown" in line],
+            [
+                "install-hooks: lefthook stages unknown (LEFTHOOK_CONFIG is set); "
+                "lefthook shims left in place"
+            ],
+        )
+
+    def test_install_retires_stale_lefthook_shims_with_empty_config_override(self) -> None:
+        """Treat an empty override as unset and retire stale shims."""
+        self.write("lefthook.yml", "pre-commit:\n")
+        shim = self.write_lefthook_shim("prepare-commit-msg")
+        hooks = self.repo / ".git/hooks"
+        self.env["LEFTHOOK_CONFIG"] = ""
+        self.addCleanup(self.env.pop, "LEFTHOOK_CONFIG", None)
+
+        result = self.install()
+
+        self.assertFalse((hooks / "prepare-commit-msg").exists())
+        backups = list(hooks.glob("prepare-commit-msg.vmafx-stale-*"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_bytes(), shim)
+        self.assertIn(str(backups[0]), result.stdout)
+
+    def test_install_keeps_custom_hooks_for_unconfigured_lefthook_stages(self) -> None:
+        """Retirement leaves custom files and symlinked shims untouched."""
+        self.write("lefthook.yml", "pre-commit:\n")
+        name = "prepare-commit-msg"
+        hooks = self.repo / ".git/hooks"
+        path = hooks / name
+        custom = "#!/bin/sh\nexit 17\n"
+        self.write(f".git/hooks/{name}", custom, executable=True)
+
+        self.install()
+        self.assertEqual(path.read_text(), custom)
+
+        shim = self.write_lefthook_shim(name)
+        target = path.rename(hooks / "user-hook")
+        path.symlink_to(target)
+
+        self.install()
+        self.assertEqual(path.readlink(), target)
+        self.assertEqual(target.read_bytes(), shim)
+        self.assertEqual(list(hooks.glob("*.vmafx-stale-*")), [])
 
     def test_framework_migration_preserves_legacy_and_native_stages(self) -> None:
         self.run_command(
@@ -625,6 +760,23 @@ fi
 if [ "$1" = hook-impl ]; then cat >> "$BRIDGE_LOG"; fi
 """
 
+# Stands in for pre-commit's commit-msg judge: a wrong or missing file fails the run.
+JUDGE_STUB = """#!/bin/sh
+if [ -n "${BRIDGE_ARGV_LOG:-}" ]; then
+    printf '%s\\0' "$#" "$@" >> "$BRIDGE_ARGV_LOG"
+fi
+[ "$1" = hook-impl ] || exit 0
+for last; do :; done
+types='feat|fix|chore|docs|refactor|test|ci|build|perf|style|revert'
+head -n 1 -- "$last" | grep -E -q "^($types)(\\([^)]+\\))?!?: .+" && exit 0
+echo "stub-judge: not a conventional subject" >&2
+exit 1
+"""
+
+# Runs the bridge as a child of a bash whose /proc cmdline reads
+# `lefthook run ...`, for flags the real lefthook would refuse itself.
+FAKE_LEFTHOOK_RUN = "bash scripts/git-hooks/framework-hooks.sh commit-msg\nexit $?\n"
+
 
 def replace_lefthook_item(template: str, item: str) -> str:
     # Lefthook v2.2.2 internal/run/controller/command/replacer/replacer.go:267-294
@@ -781,15 +933,159 @@ class LefthookBridgeTests(unittest.TestCase):
         self.bridge_git(*self.GIT_IDENTITY, "commit", "-m", "feat: main")
         return Path(self.bridge_git("rev-parse", "--absolute-git-dir").stdout.strip()).resolve()
 
-    def test_lefthook_install_forwards_commit_and_merge_message_files(self) -> None:
+    def require_lefthook(self) -> str:
         lefthook_bin = shutil.which("lefthook", path=self.env.get("PATH"))
         if lefthook_bin is None:
+            if os.environ.get("VMAFX_REQUIRE_LEFTHOOK") == "1":
+                self.fail("VMAFX_REQUIRE_LEFTHOOK=1 but lefthook is not on PATH")
             self.skipTest("lefthook is not on PATH; shim tests cover the rc contract")
+        return lefthook_bin
+
+    def write_minimal_lefthook_config(self) -> None:
         shipped = yaml.safe_load((ROOT / "lefthook.yml").read_text(encoding="utf-8"))
         minimal = {"rc": shipped["rc"], "commit-msg": shipped["commit-msg"]}
         (self.repo / "lefthook.yml").write_text(
             yaml.safe_dump(minimal, sort_keys=False), encoding="utf-8", newline="\n"
         )
+
+    def prepare_direct_run(self) -> None:
+        if not Path("/proc/self/cmdline").exists():
+            self.skipTest("direct lefthook run needs Linux /proc")
+        self.write_minimal_lefthook_config()
+        self.copy_bridge_files()
+        judge = self.repo / ".venv/bin/pre-commit"
+        judge.parent.mkdir(parents=True, exist_ok=True)
+        judge.write_text(JUDGE_STUB, encoding="utf-8", newline="\n")
+        judge.chmod(0o755)
+
+    def direct_message(self, text: str) -> Path:
+        # Outside the repository, like the landing judge's mktemp file.
+        holder = tempfile.TemporaryDirectory(prefix="vmafx-direct-msg-")
+        self.addCleanup(holder.cleanup)
+        message = Path(holder.name) / "message.txt"
+        message.write_text(text, encoding="utf-8", newline="\n")
+        return message
+
+    def direct_run(self, *args: str, cwd: Path | None = None) -> TextCommandResult:
+        lefthook_bin = self.require_lefthook()
+        self.argv_log.unlink(missing_ok=True)
+        return run_command(
+            (lefthook_bin, "run", "commit-msg", "--no-tty", "--no-auto-install", *args),
+            allowed_executables=(lefthook_bin,),
+            cwd=cwd or self.repo,
+            env=self.env,
+            input_data="",
+            capture_output=True,
+            text=True,
+            timeout_seconds=60,
+        )
+
+    def fake_lefthook_run(self, *args: str) -> TextCommandResult:
+        # `exec -a` names the bash process lefthook; it runs the script file
+        # called `run`, so its /proc cmdline reads `lefthook run <args>`.
+        (self.repo / "run").write_text(FAKE_LEFTHOOK_RUN, encoding="utf-8", newline="\n")
+        self.argv_log.unlink(missing_ok=True)
+        return run_command(
+            (self.bash, "-c", 'exec -a lefthook "$0" run "$@"', self.bash, *args),
+            allowed_executables=(self.bash,),
+            cwd=self.repo,
+            env=self.env,
+            input_data="",
+            capture_output=True,
+            text=True,
+            timeout_seconds=60,
+        )
+
+    def judged_files(self) -> list[str]:
+        if not self.argv_log.exists():
+            return []
+        return [
+            word
+            for call in self.argv_calls()
+            if call and call[0] == "hook-impl"
+            for word in call[call.index("--") + 1 :]
+        ]
+
+    def test_direct_commit_msg_run_accepts_conventional_message(self) -> None:
+        self.prepare_direct_run()
+        message = self.direct_message("fix: direct run\n")
+        result = self.direct_run(str(message))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.judged_files(), [str(message)])
+
+    def test_direct_commit_msg_run_refuses_bad_message(self) -> None:
+        # Planted case: the judge, not the bridge, must refuse this message.
+        self.prepare_direct_run()
+        message = self.direct_message("not a conventional subject\n")
+        result = self.direct_run(str(message))
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn("stub-judge: not a conventional subject", output)
+        self.assertEqual(self.judged_files(), [str(message)])
+
+    def test_direct_commit_msg_run_resolves_relative_path_against_lefthook_cwd(self) -> None:
+        self.prepare_direct_run()
+        message = self.repo / "sub" / "msg.txt"
+        message.parent.mkdir()
+        message.write_text("fix: relative path\n", encoding="utf-8", newline="\n")
+        result = self.direct_run("msg.txt", cwd=message.parent)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.judged_files(), [str(message.resolve())])
+
+    def test_direct_commit_msg_run_value_flag_forms(self) -> None:
+        self.prepare_direct_run()
+        message = self.direct_message("fix: value flags\n")
+        for flags in (("--command", "framework-hooks"), ("--command=framework-hooks",)):
+            with self.subTest(flags=flags):
+                result = self.direct_run(*flags, str(message))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.judged_files(), [str(message)])
+
+    def test_direct_commit_msg_run_refuses_missing_extra_and_symlinked_files(self) -> None:
+        self.prepare_direct_run()
+        message = self.direct_message("fix: valid target\n")
+        link = message.with_name("link.txt")
+        link.symlink_to(message)
+        cases = (
+            ("none", (), "no message file in the lefthook run arguments"),
+            ("two", (str(message), str(message)), "lefthook run takes one message file, got 2"),
+            ("symlink", (str(link),), "is missing, a symlink or not a regular file"),
+            ("missing", (str(message.with_name("absent.txt")),), "is missing, a symlink"),
+        )
+        for label, args, reason in cases:
+            with self.subTest(case=label):
+                result = self.direct_run(*args)
+                output = result.stdout + result.stderr
+                self.assertNotEqual(result.returncode, 0, output)
+                self.assertIn("framework-hooks.sh: commit-msg needs the message file", output)
+                self.assertIn(reason, output)
+                self.assertEqual(self.judged_files(), [])
+
+    def test_direct_commit_msg_run_refuses_unknown_lefthook_flags(self) -> None:
+        self.prepare_direct_run()
+        message = self.direct_message("fix: fake lefthook\n")
+        ok = self.fake_lefthook_run("commit-msg", "--job", "framework-hooks", str(message))
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(self.judged_files(), [str(message)])
+        cases = (
+            ("unknown", ("commit-msg", "--new-flag", str(message)), "outside the known set"),
+            ("bool value", ("commit-msg", "--no-tty=1", str(message)), "outside the known set"),
+            ("short group", ("commit-msg", "-fv", str(message)), "outside the known set"),
+            ("other hook", ("pre-commit", str(message)), "not running the commit-msg hook"),
+        )
+        for label, args, reason in cases:
+            with self.subTest(case=label):
+                result = self.fake_lefthook_run(*args)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(
+                    "framework-hooks.sh: commit-msg needs the message file", result.stderr
+                )
+                self.assertIn(reason, result.stderr)
+                self.assertEqual(self.judged_files(), [])
+
+    def test_lefthook_install_forwards_commit_and_merge_message_files(self) -> None:
+        lefthook_bin = self.require_lefthook()
+        self.write_minimal_lefthook_config()
         rels = self.copy_bridge_files()
         self.stub(".venv/bin/pre-commit")
         run_command(
