@@ -275,7 +275,9 @@ static inline void mirror_pad16(int16_t *y, unsigned w)
 
 /* Run the 16-bit-lane fast path for one row of pipeline 16. Returns true when
  * the row is consumed (the fast path held, or the row adds nothing); false
- * when a y leaves int16 and the row takes the 64-bit code. */
+ * when a y leaves int16 and the row takes the 64-bit code. Assumes pixel
+ * values stay below 2^bpc (bpc <= 14), which the fixed-point pipeline
+ * guarantees for valid input. */
 static inline bool fast_row_16_avx512(const uint16_t *const pp[5], const uint16_t *const cp[5],
                                       int32_t *y_row, unsigned w, unsigned bpc, uint64_t *sad)
 {

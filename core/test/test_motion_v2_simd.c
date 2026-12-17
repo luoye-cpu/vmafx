@@ -515,13 +515,15 @@ static char *test_avx2_boundary_kinds(void)
                     (const uint8_t *)prev, (ptrdiff_t)w * sizeof(uint16_t), (const uint8_t *)cur,
                     (ptrdiff_t)w * sizeof(uint16_t), y_avx2, w, h, bpc);
                 if (sad_s != sad_v) {
-                    (void)fprintf(
+                    const int written = fprintf(
                         stderr, "avx2 boundary: %ux%u @%ubpc kind %d: scalar %llu, avx2 %llu\n", w,
                         h, bpc, kind, (unsigned long long)sad_s, (unsigned long long)sad_v);
                     simd_test_aligned_free(prev);
                     simd_test_aligned_free(cur);
                     simd_test_aligned_free(y_scalar);
                     simd_test_aligned_free(y_avx2);
+                    if (written < 0)
+                        return "motion_score_pipeline_16_avx2 diverges (diagnostic write failed)";
                     return "motion_score_pipeline_16_avx2 diverges on a fast-path boundary case";
                 }
             }
