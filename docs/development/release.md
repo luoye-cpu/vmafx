@@ -1039,17 +1039,26 @@ the final manifest and version-marker updates.
    the render and rollover commits. Both print one line per check and exit
    non-zero on any mismatch:
 
-    ``ash
-    scripts/release/upgrade_check.py --previous <previous-tag> --image <new-image-ref>
-    scripts/release/dogfood_check.py --image <new-image-ref>
-    ``
+    ```bash
+    python3 scripts/release/upgrade_check.py \
+      --previous <previous-tag> \
+      --image <registry>/<image>@sha256:<64-hex-digest>
+    python3 scripts/release/dogfood_check.py \
+      --image <registry>/<image>@sha256:<64-hex-digest>
+    ```
 
-   `upgrade_check.py` fetches the previous release's verified assets and
-   scores the reference pairs with both releases, checks the previous client
-   binary on the new `libvmaf.so.3`, and the previous model files with the
-   new CLI. `dogfood_check.py` starts the production server image, drives
-   MCP over stdio and the HTTP transport (including the no-token rejection)
-   and compares their scores with the CLI in the same image.
+   Both checks require an immutable image digest. They use the tracked
+   `testdata/ref_576x324_48f.yuv` fixture by default (use `--fixture` to
+   provide another non-empty raw YUV file), mount it read-only into every
+    scoring container, and fail closed when GitHub asset digests (or a legacy
+    `SHA256SUMS` asset) or Sigstore bundles are missing. `upgrade_check.py`
+    scores the fixture with both the previous client and candidate CLI, checks
+    the previous client against the
+   new `libvmaf.so.3`, and reads the previous model with the new CLI.
+   `dogfood_check.py` starts the production server image on a loopback-only
+   port with a fresh bearer token, drives MCP over stdio and HTTP (including
+   the no-token rejection), and compares both surfaces with the candidate
+   CLI.
 3. Render the final notes:
 
     ```bash
