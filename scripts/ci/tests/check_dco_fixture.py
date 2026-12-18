@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import multiprocessing
@@ -91,6 +92,7 @@ def clean_env() -> dict[str, str]:
         "LANDING_IDENTITY",
         "PR_BODY",
         "PRE_COMMIT_TO_REF",
+        "PRE_COMMIT_FROM_REF",
     )
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     for key in drop:
@@ -232,6 +234,7 @@ def run_prefix_scan_child(line: str) -> str | None:
         return None
     finally:
         if child.is_alive():
-            child.kill()
+            with contextlib.suppress(OSError):
+                child.kill()
             child.join(timeout=2)
         child.close()
