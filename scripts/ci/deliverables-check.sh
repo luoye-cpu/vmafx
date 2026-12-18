@@ -36,9 +36,8 @@
 #   make pr-check PR=260
 #       Wrapper target — see Makefile.
 #
-# Exits 0 on PASS, 1 on any deliverable miss or file-reference
-# mismatch. Prints `::error` lines in GitHub Actions format so the
-# workflow output stays unchanged when run from CI.
+# Exits 0 on PASS, 1 on a claim or deliverables violation, and 2 on a
+# usage error. Prints `::error` lines in GitHub Actions format.
 
 set -euo pipefail
 
@@ -66,7 +65,8 @@ else
   # scripts/ci/pr-body-input.sh — reading a closed fd 0 deadlocks.
   pr_body_classify_stdin
   if [ "${PR_BODY_STDIN_KIND}" = "stream" ]; then
-    PR_BODY="$(pr_body_read_stdin)"
+    PR_BODY="$(pr_body_read_stdin && printf .)"
+    PR_BODY="${PR_BODY%.}"
     pr_body_close_stdin
     body_src="stdin"
   else
@@ -94,6 +94,24 @@ if [ -z "$(printf '%s' "${PR_BODY}" | tr -d '[:space:]')" ]; then
     echo "  unset PR_BODY — a set variable wins over stdin." >&2
   fi
   exit 1
+fi
+
+# ---------- 1a. Toolchain claims ----------
+#
+# A claim that this host lacks a toolchain, or that code was not compiled
+# here, must carry scripts/dev/toolchain-probe.sh output. Check claims after
+# validating the body and before the deliverables sections that can exit early,
+# including the render-only track.
+toolchain_check_script="${_deliverables_dir}/check-toolchain-claims.sh"
+if [ ! -f "${toolchain_check_script}" ]; then
+  echo "::error title=Toolchain claims check missing::${toolchain_check_script} not found" >&2
+  exit 1
+fi
+toolchain_check_rc=0
+PR_BODY="${PR_BODY}" bash "${toolchain_check_script}" || toolchain_check_rc=$?
+if [ "${toolchain_check_rc}" -ne 0 ]; then
+  echo "deliverables-check: toolchain claims check failed; see scripts/dev/toolchain-probe.sh." >&2
+  exit "${toolchain_check_rc}"
 fi
 
 # Strip markdown emphasis/code characters (backticks, asterisks,
@@ -342,6 +360,38 @@ if grep -qiE -- '- \[x\].*Research digest' "$tmp_body"; then
   if ! grep -qE '^docs/research/[0-9]+-' "$tmp_diff"; then
     echo "::error title=ADR-0108 research digest::Checkbox ticked but no docs/research/NNNN-*.md added in this PR."
     echo "  Hint: untick the box AND write 'no digest needed: <reason>' for the opt-out."
+    fail=1
+  fi
+fi
+# Decision matrix — if ticked, expect the decision record in this diff: a
+# docs/research/NNNN-*.md digest, or a top-level docs/adr/NNNN-*.md that holds
+# '## Alternatives considered' at the head commit (.github/PULL_REQUEST_TEMPLATE.md).
+# A table left in the PR description alone is not a decision record. A digest counts
+# by name, as in the Research digest check above. The local validator
+# (scripts/ci/validate-pr-body.sh) names its checkout's head validator-head, so ADR
+# text is read at HEAD there.
+if grep -qiE -- '- \[x\].*Decision matrix' "$tmp_body"; then
+  matrix_rev="${diff_head}"
+  if [ "${diff_head}" = "validator-head" ]; then
+    matrix_rev="HEAD"
+  fi
+  matrix_record=""
+  while IFS= read -r f; do
+    if [[ "$f" =~ ^docs/research/[0-9]+- ]]; then
+      matrix_record="$f"
+      break
+    fi
+    [[ "$f" =~ ^docs/adr/[0-9]+-[^/]*\.md$ ]] || continue
+    [ "$(git cat-file -t "${matrix_rev}:${f}" 2>/dev/null)" = "blob" ] || continue
+    adr_text="$(git show "${matrix_rev}:${f}")"
+    if grep -qiE '^##[[:space:]]+Alternatives considered' <<<"$adr_text"; then
+      matrix_record="$f"
+      break
+    fi
+  done <"$tmp_diff"
+  if [ -z "$matrix_record" ]; then
+    echo "::error title=ADR-0108 decision matrix::Checkbox ticked but this PR adds or edits no docs/adr/NNNN-*.md holding '## Alternatives considered' and no docs/research/NNNN-*.md digest; a matrix in the PR description alone is not a decision record."
+    echo "  Hint: put the matrix in the ADR's '## Alternatives considered', OR untick the box AND write 'no alternatives: <reason>'."
     fail=1
   fi
 fi
