@@ -81,6 +81,7 @@
  * documented /std:clatest C23 feature set does not include `nullptr` while the
  * required Windows build compiles this TU with cl.exe, and this file mirrors
  * the C spelling of the surface it exercises. ADR-1138. */
+#include <inttypes.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -515,9 +516,10 @@ static char *test_avx2_boundary_kinds(void)
                     (const uint8_t *)prev, (ptrdiff_t)w * sizeof(uint16_t), (const uint8_t *)cur,
                     (ptrdiff_t)w * sizeof(uint16_t), y_avx2, w, h, bpc);
                 if (sad_s != sad_v) {
-                    const int written = fprintf(
-                        stderr, "avx2 boundary: %ux%u @%ubpc kind %d: scalar %llu, avx2 %llu\n", w,
-                        h, bpc, kind, (unsigned long long)sad_s, (unsigned long long)sad_v);
+                    const int written = fprintf(stderr,
+                                                "avx2 boundary: %ux%u @%ubpc kind %d: scalar %" PRIu64
+                                                ", avx2 %" PRIu64 "\n",
+                                                w, h, bpc, kind, sad_s, sad_v);
                     simd_test_aligned_free(prev);
                     simd_test_aligned_free(cur);
                     simd_test_aligned_free(y_scalar);

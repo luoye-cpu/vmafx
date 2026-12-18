@@ -56,6 +56,7 @@
  *   host CPU does not expose VMAF_X86_CPU_FLAG_AVX512.
  */
 
+#include <inttypes.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -877,9 +878,9 @@ static char *check_pipeline_16_case(unsigned w, unsigned h, unsigned bpc, int ki
     const bool same = sad_s == sad_512 && sad_s == sad_2;
     int written = -1;
     if (!same)
-        written = fprintf(stderr, "%ux%u @%ubpc kind %d: scalar %llu, avx512 %llu, avx2 %llu\n", w,
-                          h, bpc, kind, (unsigned long long)sad_s, (unsigned long long)sad_512,
-                          (unsigned long long)sad_2);
+        written = fprintf(stderr, "%ux%u @%ubpc kind %d: scalar %" PRIu64 ", avx512 %" PRIu64
+                          ", avx2 %" PRIu64 "\n",
+                          w, h, bpc, kind, sad_s, sad_512, sad_2);
     simd_test_aligned_free(prev);
     simd_test_aligned_free(cur);
     simd_test_aligned_free(y_scalar);
@@ -948,9 +949,9 @@ static char *check_pipeline_8_case(unsigned w, unsigned h, int kind, uint32_t se
     const bool same = sad_s == sad_512 && sad_s == sad_2;
     int written = -1;
     if (!same)
-        written = fprintf(stderr, "%ux%u 8bpc kind %d: scalar %llu, avx512 %llu, avx2 %llu\n", w, h,
-                          kind, (unsigned long long)sad_s, (unsigned long long)sad_512,
-                          (unsigned long long)sad_2);
+        written = fprintf(stderr, "%ux%u 8bpc kind %d: scalar %" PRIu64 ", avx512 %" PRIu64
+                          ", avx2 %" PRIu64 "\n",
+                          w, h, kind, sad_s, sad_512, sad_2);
     simd_test_aligned_free(wprev);
     simd_test_aligned_free(wcur);
     simd_test_aligned_free(prev);
