@@ -39,6 +39,9 @@ print(d['pooled_metrics']['vmaf'])"
 {'min': 93.129024, 'max': 100.0, 'mean': 94.32301, 'harmonic_mean': 94.284562}
 ```
 
+The unmarked Python read-back block above is illustrative; the docs checker
+executes the marked scoring command and validates these recorded output values.
+
 The **mean** (94.32301) is the number most tools quote — it is the pooled
 VMAF score of the pair, and this exact value is recorded in
 `testdata/scores_cpu_576.json`, the CPU golden snapshot your run just

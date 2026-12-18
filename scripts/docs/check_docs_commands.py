@@ -6,6 +6,9 @@
 Structural mode (default, wired into `make docs-fragments-check`):
 
 - every `run-check` marker carries a unique id and a non-empty command;
+- every marker uses a supported execution class and is followed immediately by
+  a bash/shell/sh fence; each block contains exactly one logical command whose
+  documented executable matches its execution class;
 - every tutorial page and every cookbook page except the exemptions below
   carries at least one run-check block, so a page cannot drift from the
   check while its commands drift from reality;
@@ -17,8 +20,10 @@ Structural mode (default, wired into `make docs-fragments-check`):
 Execution mode (--execute): runs each block where its toolchain exists —
 `cli` blocks need the binary (`--bin` or `$VMAF_BIN`), `ffmpeg` blocks need
 FFmpeg with the encoder or filter the block names — and requires exit 0.
-Rows whose toolchain is absent are skipped with a printed reason; a
-requested execution that runs no block at all fails.
+Rows whose toolchain is absent are skipped with a printed reason. Stock FFmpeg
+covers conversion and encoder rows; the vmafx/libvmaf filter rows require a
+patched FFmpeg and are skipped otherwise. A requested execution with CLI
+blocks must resolve and run that CLI, even when FFmpeg is available.
 """
 
 from __future__ import annotations
@@ -28,7 +33,10 @@ import json
 import os
 import re
 import shlex
+import shutil
 import sys
+import tempfile
+from contextvars import ContextVar
 from pathlib import Path
 from shutil import which
 from typing import NamedTuple
@@ -46,10 +54,12 @@ EXIT_SUCCESS = 0
 EXIT_FAILURE = 1
 EXIT_UNREADABLE = 2
 
-MARKER_RE = re.compile(r"<!--\s*run-check:([A-Za-z0-9_-]+)\s+exec=(cli|ffmpeg)\s*-->")
+MARKER_RE = re.compile(r"^\s*<!--\s*run-check:([A-Za-z0-9_-]+)\s+exec=(cli|ffmpeg)\s*-->\s*$")
 FENCE_OPEN_RE = re.compile(r"^```(?:bash|shell|sh)\s*$")
 FENCE_CLOSE_RE = re.compile(r"^```\s*$")
 NUMBER_RE = re.compile(r"\b\d+\.\d{3,}\b")
+FILTER_FLAGS = ("-lavfi", "-filter_complex", "-vf")
+EXECUTION_CWD: ContextVar[Path | None] = ContextVar("execution_cwd", default=None)
 
 # Pages that deliberately carry no executable block (index pages, and
 # hardware-gated recipes).
@@ -65,6 +75,9 @@ RECORDED = {
     "94.284562": "testdata/scores_cpu_576.json pooled harmonic mean",
     "94.32301": "testdata/scores_cpu_576.json pooled mean (the fixture-pair number)",
     "93.129024": "testdata/scores_cpu_576.json pooled min",
+    "94.476188": "docs/cookbook/frame-offset.md offset-zero mean",
+    "89.597908": "docs/cookbook/frame-offset.md offset-four mean",
+    "84.807469": "docs/cookbook/frame-offset.md offset-four min",
 }
 
 
@@ -96,11 +109,10 @@ def snapshot_numbers() -> set[str]:
             data = json.loads(_read(path))
         except (OSError, ValueError, KeyError):
             continue
-        for metric in ("vmaf",):
-            pooled = data.get("pooled_metrics", {}).get(metric, {})
-            for value in pooled.values():
-                numbers.add(f"{float(value):.6f}")
-                numbers.add(f"{float(value):g}")
+        pooled = data.get("pooled_metrics", {}).get("vmaf", {})
+        for value in pooled.values():
+            numbers.add(f"{float(value):.6f}")
+            numbers.add(f"{float(value):g}")
     return numbers
 
 
@@ -110,13 +122,23 @@ def parse_blocks(pages: list[tuple[str, str]]) -> list[Block]:
     for page_rel, text in pages:
         current: Block | None = None
         in_fence = False
-        for line in text.split("\n"):
+        opening_line = -1
+        lines = text.splitlines()
+        for line_number, line in enumerate(lines):
             if not in_fence:
-                marker = MARKER_RE.search(line)
+                marker = MARKER_RE.fullmatch(line)
                 if marker:
-                    current = Block(marker.group(1), marker.group(2), "", page_rel)
+                    current = None
+                    if line_number + 1 < len(lines) and FENCE_OPEN_RE.fullmatch(
+                        lines[line_number + 1]
+                    ):
+                        current = Block(marker.group(1), marker.group(2), "", page_rel)
+                        opening_line = line_number + 1
+                        in_fence = True
                     continue
             if current is None:
+                continue
+            if line_number == opening_line:
                 continue
             if FENCE_OPEN_RE.match(line):
                 in_fence = True
@@ -134,34 +156,79 @@ def parse_blocks(pages: list[tuple[str, str]]) -> list[Block]:
 def _join_command(block: Block) -> list[str]:
     """Split a documented block as a shell would: quotes group one argument,
     backslash-newline continues the line, and an unquoted `#` starts a comment."""
+    logical_lines: list[str] = []
+    current = ""
+    for line in block.command.splitlines():
+        stripped = line.rstrip()
+        if stripped.endswith("\\"):
+            current += stripped[:-1] + " "
+        else:
+            logical_lines.append(current + line)
+            current = ""
+    if current:
+        logical_lines.append(current)
+    if len(logical_lines) > 1:
+        raise ValueError(
+            f"run-check block {block.block_id} contains more than one logical line; "
+            "put each command in its own block"
+        )
     try:
-        return shlex.split(block.command.replace("\\\n", " "), comments=True, posix=True)
+        return shlex.split(" ".join(logical_lines), comments=True, posix=True)
     except ValueError as exc:
         raise ValueError(f"cannot parse run-check block {block.block_id}: {exc}") from exc
 
 
 def _number_scan_text(text: str) -> str:
-    """Remove HTML comments and fenced blocks before scanning prose numbers."""
+    """Remove comments and shell command fences, retaining recorded output."""
     text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
-    return re.sub(r"```.*?```", "", text, flags=re.DOTALL)
+    return re.sub(r"(?ms)^```(?:bash|shell|sh)\s*$.*?^```\s*$", "", text)
+
+
+def _marker_failures(page_rel: str, text: str) -> list[str]:
+    failures: list[str] = []
+    lines = text.splitlines()
+    for line_number, line in enumerate(lines, start=1):
+        if "run-check:" not in line:
+            continue
+        marker = MARKER_RE.fullmatch(line)
+        if marker is None:
+            failures.append(f"{page_rel}:{line_number}: malformed run-check marker")
+        elif line_number == len(lines) or not FENCE_OPEN_RE.fullmatch(lines[line_number]):
+            failures.append(
+                f"{page_rel}:{line_number}: run-check marker must be followed by a bash, shell, or sh fence"
+            )
+    return failures
 
 
 def structural_failures(pages: list[tuple[str, str]], allowed_numbers: set[str]) -> list[str]:
     failures: list[str] = []
     blocks = parse_blocks(pages)
     seen: dict[str, str] = {}
+    page_block_counts: dict[str, int] = {}
     for block in blocks:
+        page_block_counts[block.page] = page_block_counts.get(block.page, 0) + 1
         if block.block_id in seen:
             failures.append(
                 f"duplicate run-check id '{block.block_id}' on {block.page} and {seen[block.block_id]}"
             )
         seen[block.block_id] = block.page
-        if not _join_command(block):
+        try:
+            argv = _join_command(block)
+        except ValueError as exc:
+            failures.append(str(exc))
+            continue
+        if not argv:
             failures.append(
                 f"run-check block '{block.block_id}' on {block.page} has an empty command"
             )
+        elif argv[0] != ("vmaf" if block.exec_class == "cli" else "ffmpeg"):
+            failures.append(
+                f"run-check block '{block.block_id}' on {block.page} must start with "
+                f"{('vmaf' if block.exec_class == 'cli' else 'ffmpeg')}"
+            )
     for page_rel, text in pages:
-        if Path(page_rel).name not in NO_BLOCK_PAGES and "run-check:" not in text:
+        failures.extend(_marker_failures(page_rel, text))
+        if Path(page_rel).name not in NO_BLOCK_PAGES and page_block_counts.get(page_rel, 0) == 0:
             failures.append(
                 f"{page_rel}: no run-check block — every tutorial and cookbook page carries one"
             )
@@ -184,7 +251,10 @@ def _resolve_cli_binary(args: argparse.Namespace) -> str | None:
         if re.search(r"[\\/]", candidate):
             # safe_subprocess accepts a bare name or an absolute path, and CI
             # passes a workspace-relative build-docs-cli/tools/vmaf.
-            return str(Path(candidate).resolve())
+            path = Path(candidate).resolve()
+            if path.is_file():
+                return str(path)
+            continue
         found = which(candidate)
         if found:
             return str(Path(found).resolve())
@@ -196,24 +266,39 @@ def _safe_run(cmd: list[str], allowed: list[str]) -> TextCommandResult:
     return run_command(
         cmd,
         allowed_executables=allowed,
-        cwd=str(ROOT),
+        cwd=str(EXECUTION_CWD.get() or ROOT),
         capture_output=True,
         text=True,
         timeout_seconds=900,
     )
 
 
+def _option_value(argv: list[str], options: tuple[str, ...]) -> str | None:
+    for index, argument in enumerate(argv):
+        for option in options:
+            if argument == option and index + 1 < len(argv):
+                return argv[index + 1]
+            if argument.startswith(option + "="):
+                return argument.split("=", 1)[1]
+    return None
+
+
+def _filter_name(filter_spec: str) -> str:
+    match = re.search(r"(?<![A-Za-z0-9_])(libvmaf|vmafx)(?=\s*=|[,;\s]|$)", filter_spec)
+    if match:
+        return match.group(1)
+    fallback = re.search(r"(?<![A-Za-z0-9_])([A-Za-z][A-Za-z0-9_]*)\s*=", filter_spec)
+    return fallback.group(1) if fallback else "unknown"
+
+
 def _ffmpeg_probe(argv: list[str]) -> tuple[bool, str]:
     """Return (toolchain_available, probe_output)."""
-    needs_encoder = "-c:v" in argv
-    needs_filter = next((a for a in argv if a.startswith("-lavfi")), None)
-    filter_name = "vmafx"
-    if needs_filter:
-        match = re.search(r"(libvmaf|vmafx)=", needs_filter)
-        filter_name = match.group(1) if match else "vmafx"
-    if needs_encoder:
-        probe = ["ffmpeg", "-hide_banner", "-h", "encoder=libx264"]
-    elif needs_filter:
+    encoder_name = _option_value(argv, ("-c:v",))
+    filter_spec = _option_value(argv, FILTER_FLAGS)
+    filter_name = _filter_name(filter_spec) if filter_spec else ""
+    if encoder_name:
+        probe = ["ffmpeg", "-hide_banner", "-h", "encoder=" + encoder_name]
+    elif filter_spec:
         probe = ["ffmpeg", "-hide_banner", "-h", "filter=" + filter_name]
     else:
         # A pure conversion block (no vmafx filter and no libx264) only needs
@@ -226,7 +311,7 @@ def _ffmpeg_probe(argv: list[str]) -> tuple[bool, str]:
     text = (result.stdout or "") + (result.stderr or "")
     if result.returncode != 0:
         return False, text
-    if needs_filter and "Unknown filter" in text:
+    if filter_spec and "Unknown filter" in text:
         return False, text
     return True, text
 
@@ -235,25 +320,45 @@ def _prepare_block(
     block: Block, cli_binary: str | None
 ) -> tuple[list[str] | None, list[str], bool, str | None]:
     """Resolve the argv, allowed executables, score expectation and early failure."""
-    argv = _join_command(block)
-    if not argv:
-        return None, [], False, f"run-check block '{block.block_id}' has an empty command"
+    try:
+        argv = _join_command(block)
+    except ValueError as exc:
+        parse_failure = str(exc)
+        argv = []
+    else:
+        parse_failure = None
+    if parse_failure or not argv:
+        failure = parse_failure or f"run-check block '{block.block_id}' has an empty command"
+        return None, [], False, failure
     if block.exec_class == "cli":
+        if argv[0] != "vmaf":
+            return None, [], False, f"run-check block '{block.block_id}' must start with vmaf"
         if cli_binary is None:
             print(f"SKIP {block.block_id} (no vmaf binary (--bin or $VMAF_BIN))")
-            return None, [], False, None
-        argv[0] = cli_binary
-        return argv, [cli_binary], False, None
+        else:
+            argv[0] = cli_binary
+        return (None, [], False, None) if cli_binary is None else (argv, [cli_binary], False, None)
     if argv[0] != "ffmpeg":
-        argv = ["ffmpeg", *argv]
+        return None, [], False, f"run-check block '{block.block_id}' must start with ffmpeg"
     available, probe_text = _ffmpeg_probe(argv)
     if not available:
-        what = "encoder libx264" if "-c:v" in argv else "filter vmafx"
+        encoder_name = _option_value(argv, ("-c:v",))
+        filter_spec = _option_value(argv, FILTER_FLAGS)
+        what = (
+            f"encoder {encoder_name}"
+            if encoder_name
+            else f"filter {_filter_name(filter_spec)}" if filter_spec else "ffmpeg"
+        )
         print(f"SKIP {block.block_id} (no ffmpeg carrying the {what})")
         if probe_text:
             print(f"  probe: {probe_text}")
         return None, [], False, None
-    expect_score = any("vmafx=" in arg for arg in argv) and "-c:v" not in argv
+    filter_spec = _option_value(argv, FILTER_FLAGS)
+    expect_score = (
+        filter_spec is not None
+        and _filter_name(filter_spec) in {"vmafx", "libvmaf"}
+        and not _option_value(argv, ("-c:v",))
+    )
     return argv, ["ffmpeg"], expect_score, None
 
 
@@ -283,11 +388,31 @@ def _execute_blocks(
 ) -> list[str]:
     failures: list[str] = []
     executed = 0
-    for block in blocks:
-        ran, failure = _run_block(block, cli_binary)
-        executed += int(ran)
-        if failure:
-            failures.append(failure)
+    cli_blocks = [block for block in blocks if block.exec_class == "cli"]
+    if cli_blocks and cli_binary is None:
+        failures.append(
+            "--execute found cli blocks but no vmaf binary resolved; a requested "
+            "execution must execute at least the cli blocks"
+        )
+    execution_token = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="check-docs-commands-") as directory:
+            workspace = Path(directory)
+            try:
+                (workspace / "testdata").symlink_to(ROOT / "testdata", target_is_directory=True)
+            except OSError:
+                shutil.copytree(ROOT / "testdata", workspace / "testdata")
+            execution_token = EXECUTION_CWD.set(workspace)
+            for block in blocks:
+                ran, failure = _run_block(block, cli_binary)
+                executed += int(ran)
+                if failure:
+                    failures.append(failure)
+    except OSError as exc:
+        failures.append(f"--execute could not create an isolated workspace: {exc}")
+    finally:
+        if execution_token is not None:
+            EXECUTION_CWD.reset(execution_token)
     if executed == 0:
         failures.append(
             "--execute ran no blocks (no toolchain present); a requested "
@@ -312,7 +437,7 @@ def main(argv: list[str] | None = None) -> int:
             for page in sorted(directory.glob("*.md")):
                 pages.append((_page_rel(page), _read(page)))
         allowed_numbers = snapshot_numbers()
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         print(f"UNREADABLE: {exc}")
         return EXIT_UNREADABLE
 

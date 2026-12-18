@@ -14,7 +14,7 @@ length.
 
 ## Measure the offset first
 
-Score with no skip, then with candidate skips, and watch for the plateau:
+Score with no skip, then with candidate skips, and watch for the peak:
 
 <!-- run-check:offset-zero exec=cli -->
 ```bash
@@ -38,13 +38,16 @@ print('skip 0:', json.load(open('offset0.json'))['pooled_metrics']['vmaf']['mean
 print('skip 4:', json.load(open('offset4.json'))['pooled_metrics']['vmaf']['mean'])"
 ```
 
-- The fixture pair is aligned, so both runs report the same frames' content
-  and the means agree to the frame-content difference — if your offset is
-  real, the correctly-skipped run scores **higher**, and the score stops
-  climbing once the offset is fully skipped. That plateau is the offset.
-- On the fixture pair (no offset) the skip run scores a different 40-frame
-  window, so small differences are expected; the recipe's point is the
-  method, not a pinned digit.
+- The read-back block is illustrative; the two scoring blocks above are the
+  commands held by the docs checker.
+- On this aligned fixture pair, `offset-zero` reports mean **94.476188** and
+  min **93.129024**, while skipping four distorted frames reports mean
+  **89.597908** and min **84.807469**. `--frame_skip_dist` skips distorted
+  frames only, so `offset-four` pairs reference frame *i* with distorted frame
+  *i+4* and demonstrates the cost of a wrong skip.
+- On a real late stream, the correct skip produces the highest score; skipping
+  past the true offset misaligns in the other direction and the score falls
+  again. Look for that peak, not a plateau.
 - In FFmpeg, alignment is timestamps, not frame counts: `setpts=PTS-STARTPTS`
   and `trim` do this job inside a filter graph
   ([frame alignment](../reference/glossary.md#frame-alignment),
