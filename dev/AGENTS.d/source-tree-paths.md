@@ -2,6 +2,7 @@
 paths:
   - dev/Containerfile
   - .dockerignore
+  - scripts/ci/tests/test_intel_oneapi_lock.py
 invariant: Library source path is core/, Python harness is compat/python-vmaf/; verify renames with targeted grep.
 ---
 <!-- markdownlint-disable MD013 -->
@@ -36,7 +37,8 @@ After any rename of C source root (currently `core/`, formerly
 grep -n 'COPY.*libvmaf\|cd libvmaf\|/build/vmaf/libvmaf' dev/Containerfile
 ```
 
-`libvmaf-build` stage name and `libvmaf.so`/`--enable-libvmaf`
+`libvmaf-build` stage name, `libvmaf.so`, and `--enable-libvmafx`
+(or stock upstream FFmpeg `--enable-libvmaf`)
 occurrences reference **library product name**, must stay unchanged.
 Only `COPY`, `cd`, and destination-path occurrences referencing
 *source directory* need to track rename.

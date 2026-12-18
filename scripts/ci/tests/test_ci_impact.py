@@ -22,6 +22,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Protocol, cast
 
+import yaml  # type: ignore[import-untyped]
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from scripts.ci import gate_leg_result as glr
@@ -47,7 +49,13 @@ REQUIRED_CONSUMER_CONTRACTS = {
     "dev-container-build.yml": (
         "dev_container",
         ("dev-container-build-work",),
-        (("dev-container-build", "Dev Container Build", "dev-container-build-work"),),
+        (
+            (
+                "dev-container-build",
+                "Dev Container Build",
+                "dev-container-build-work, ubuntu-dev-images",
+            ),
+        ),
     ),
     "docker-image.yml": (
         "docker_image",
@@ -147,9 +155,8 @@ MSVC_LEG_SELECTORS = {"windows_msvc_sycl"}
 CONSUMER_SELECTORS = {"upstream_consumers"}
 # ADR-3390: the GStreamer element job builds and tests only when its inputs change.
 GSTREAMER_SELECTORS = {"gstreamer_element"}
-# ADR-3338: the dev-container build a light-tier pull request owes when it
-# touches the image's own inputs.
-DEV_CONTAINER_LANE_SELECTORS = {"dev_container_inputs"}
+# ADR-3338 / ADR-3545: dev-container and docker/dev Ubuntu image own-input lanes.
+DEV_CONTAINER_LANE_SELECTORS = {"dev_container_inputs", "ubuntu_dev_images"}
 OWN_PATHS_ONLY = (
     TESTER_SELECTORS
     | MSVC_LEG_SELECTORS
@@ -160,8 +167,15 @@ OWN_PATHS_ONLY = (
 )
 
 
-def _plan_for(paths: list[str], statuses: list[str] | None = None) -> ImpactPlan:
-    config = planner.load_config(CONFIG)
+def _plan_for(
+    paths: list[str],
+    statuses: list[str] | None = None,
+    *,
+    config: dict[str, object] | None = None,
+) -> ImpactPlan:
+    """Plan selected paths against the live configuration or an injected fixture."""
+    if config is None:
+        config = planner.load_config(CONFIG)
     statuses = statuses or ["M"] * len(paths)
     changes = tuple(
         planner.Change(status=s, paths=(p,)) for s, p in zip(statuses, paths, strict=True)
@@ -182,6 +196,12 @@ class ConfigContract(unittest.TestCase):
                 selector.get("patterns") or selector.get("inherits"),
                 f"selector {name} selects nothing",
             )
+
+    def test_bandit_configuration_matches_codacy_routing(self) -> None:
+        """Bandit and Codacy configuration changes select the same CI mode and jobs."""
+        bandit, codacy = _plan_for(["bandit.yml"]), _plan_for([".codacy.yml"])
+        self.assertEqual(bandit.mode, codacy.mode)
+        self.assertEqual(bandit.selectors, codacy.selectors)
 
     def test_every_top_level_repo_entry_is_known(self) -> None:
         """A path the planner cannot classify forces mode=full (fail-closed).
@@ -269,6 +289,12 @@ class RoutingContract(unittest.TestCase):
         self.assertFalse(plan.selectors["go"])
         self.assertFalse(plan.selectors["docs"])
 
+    def test_libvmaf_compat_shim_change_selects_rust(self) -> None:
+        plan = _plan_for(["core/src/compat/libvmaf/libvmaf_gen.c"])
+        self.assertEqual(plan.mode, "impact")
+        self.assertTrue(plan.selectors["rust"])
+        self.assertTrue(plan.selectors["c_core"])
+
     def test_required_consumer_workflows_have_exact_impact_routes(self) -> None:
         cases = {
             "Dockerfile": {"docker_image"},
@@ -310,6 +336,23 @@ class RoutingContract(unittest.TestCase):
         plan = _plan_for(["model/vmaf_v0.6.1.json"])
         self.assertTrue(plan.selectors["c_core"])
         self.assertTrue(plan.selectors["golden_harness"])
+
+    def test_fixture_action_selects_every_consumer(self) -> None:
+        plan = _plan_for([".github/actions/netflix-fixtures/action.yml"])
+        self.assertEqual(plan.mode, "impact")
+        for selector in (
+            "build_work",
+            "c_core",
+            "rust",
+            "golden_harness",
+            "upstream_consumers",
+            "tiny_ai",
+            "python",
+            "actions",
+            "gstreamer_element",
+        ):
+            with self.subTest(selector=selector):
+                self.assertTrue(plan.selectors[selector])
 
     def test_golden_fixture_change_runs_goldens(self) -> None:
         plan = _plan_for(["python/test/resource/yuv/src01_hrc00_576x324.yuv"])
@@ -453,9 +496,12 @@ class GitIntegration(unittest.TestCase):
     """Drive the real CLI against a throwaway repository."""
 
     def _repo(self) -> tuple[str, GitCommand]:
+        """Create an isolated temporary Git repository and return its path and command runner."""
         tmp = tempfile.mkdtemp()
         env = {
             **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_AUTHOR_NAME": "t",
             "GIT_AUTHOR_EMAIL": "t@t",
             "GIT_COMMITTER_NAME": "t",
@@ -533,6 +579,32 @@ class GitIntegration(unittest.TestCase):
         )
         self.assertEqual(kv["base_sha"], base)
 
+    def test_pr_3476_release_python_base_digest_diff_selects_tester_image(self) -> None:
+        """ADR-3554: a PR touching only RELEASE_PYTHON_BASE in build-config.env and Dockerfile.tester selects tester_image."""
+        tmp, git = self._repo()
+        root = Path(tmp)
+        (root / "docker").mkdir(parents=True, exist_ok=True)
+        old_digest = "python:3.14-slim@sha256:" + "a" * 64
+        new_digest = "python:3.14-slim@sha256:" + "9" * 64
+        (root / "build-config.env").write_text(f'RELEASE_PYTHON_BASE="{old_digest}"\n')
+        (root / "docker" / "Dockerfile.tester").write_text(
+            f'ARG RELEASE_PYTHON_BASE="{old_digest}"\nFROM ${{RELEASE_PYTHON_BASE}}\n'
+        )
+        git("add", "build-config.env", "docker/Dockerfile.tester")
+        git("commit", "-q", "-m", "pin python base")
+        base = git("rev-parse", "HEAD")
+        git("checkout", "-q", "-b", "renovate/docker-digests")
+        (root / "build-config.env").write_text(f'RELEASE_PYTHON_BASE="{new_digest}"\n')
+        (root / "docker" / "Dockerfile.tester").write_text(
+            f'ARG RELEASE_PYTHON_BASE="{new_digest}"\nFROM ${{RELEASE_PYTHON_BASE}}\n'
+        )
+        git("commit", "-qam", "chore(deps): Update Docker digests")
+        head = git("rev-parse", "HEAD")
+        kv = self._run(tmp, "pull_request", base, head)
+        self.assertEqual(kv["mode"], "full")
+        self.assertEqual(kv["tester_image"], "true")
+        self.assertEqual(kv["windows_tester_zip"], "false")
+
     def test_linear_push_uses_exact_before_and_head(self) -> None:
         tmp, git = self._repo()
         before = git("rev-parse", "HEAD")
@@ -561,6 +633,204 @@ class GitIntegration(unittest.TestCase):
         kv = self._run(tmp, "workflow_dispatch", head, head)
         self.assertEqual(kv["mode"], "full")
         self.assertTrue(kv["reason"].startswith("event-not-routed:"))
+
+    def test_docs_only_merge_group_runs_the_reduced_plan(self) -> None:
+        """Route a docs-only merge_group diff to the reduced impact plan."""
+        tmp, git = self._repo()
+        base = git("rev-parse", "HEAD")
+        (Path(tmp) / "docs" / "a.md").write_text("b\n")
+        git("commit", "-qam", "d")
+        head = git("rev-parse", "HEAD")
+        kv = self._run(tmp, "merge_group", base, head)
+        self.assertEqual(kv["mode"], "impact")
+        self.assertEqual(kv["docs"], "true")
+        self.assertEqual(kv["c_core"], "false")
+        self.assertEqual(kv["base_sha"], base)
+
+    def test_c_merge_group_selects_core(self) -> None:
+        """Select c_core in impact mode when a merge_group diff touches C source."""
+        tmp, git = self._repo()
+        base = git("rev-parse", "HEAD")
+        (Path(tmp) / "core" / "src" / "a.c").write_text("int a = 2;\n")
+        git("commit", "-qam", "c")
+        head = git("rev-parse", "HEAD")
+        kv = self._run(tmp, "merge_group", base, head)
+        self.assertEqual(kv["mode"], "impact")
+        self.assertEqual(kv["c_core"], "true")
+
+    def test_non_ancestor_merge_group_base_runs_the_full_plan(self) -> None:
+        """Fall back to full mode when merge_group base is not an ancestor of head."""
+        tmp, git = self._repo()
+        head = git("rev-parse", "HEAD")
+        git("checkout", "-q", "-b", "other")
+        (Path(tmp) / "docs" / "b.md").write_text("b\n")
+        git("add", "-A")
+        git("commit", "-qm", "other")
+        other = git("rev-parse", "HEAD")
+        kv = self._run(tmp, "merge_group", other, head)
+        self.assertEqual(kv["mode"], "full")
+        self.assertEqual(kv["reason"], "non-linear-merge-group")
+
+    def test_missing_or_zero_merge_group_base_runs_the_full_plan(self) -> None:
+        """Fall back to full mode when merge_group base is empty or the zero SHA."""
+        tmp, git = self._repo()
+        head = git("rev-parse", "HEAD")
+        for base in ("", "0" * 40):
+            with self.subTest(base=base):
+                kv = self._run(tmp, "merge_group", base, head)
+                self.assertEqual(kv["mode"], "full")
+                self.assertEqual(kv["reason"], "base-unavailable")
+
+    def test_renamed_file_in_merge_group_runs_the_full_plan(self) -> None:
+        """Fall back to full mode when a merge_group diff renames a file."""
+        tmp, git = self._repo()
+        base = git("rev-parse", "HEAD")
+        git("mv", "docs/a.md", "docs/c.md")
+        git("commit", "-qm", "r")
+        head = git("rev-parse", "HEAD")
+        kv = self._run(tmp, "merge_group", base, head)
+        self.assertEqual(kv["mode"], "full")
+        self.assertTrue(kv["reason"].startswith("non-additive-change:R"))
+
+    def test_deleted_file_in_merge_group_runs_the_full_plan(self) -> None:
+        """Fall back to full mode when a merge_group diff deletes a file."""
+        tmp, git = self._repo()
+        base = git("rev-parse", "HEAD")
+        git("rm", "-q", "core/src/a.c")
+        git("commit", "-qm", "rm")
+        head = git("rev-parse", "HEAD")
+        kv = self._run(tmp, "merge_group", base, head)
+        self.assertEqual(kv["mode"], "full")
+        self.assertEqual(kv["reason"], "non-additive-change:D")
+
+
+def _env_mapping(raw: object) -> dict[object, object]:
+    """Return raw when it is a dict, otherwise an empty mapping."""
+    return raw if isinstance(raw, dict) else {}
+
+
+def _step_planner_base(
+    step: object,
+    job_env: dict[object, object],
+    workflow_env: dict[object, object],
+) -> str | None:
+    """Return the resolved --base env value (or '') for a plan-ci-impact.py step, else None."""
+    if not isinstance(step, dict):
+        return None
+    run = step.get("run")
+    if not isinstance(run, str) or "scripts/ci/plan-ci-impact.py" not in run:
+        return None
+    match = re.search(r'--base\s+"?\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?"?', run)
+    if match is None:
+        return ""
+    name = match.group(1)
+    for scope in (_env_mapping(step.get("env")), job_env, workflow_env):
+        if name in scope:
+            return str(scope[name])
+    return ""
+
+
+def _planner_bases(text: str) -> list[str]:
+    """Return the resolved --base env value (or '') for each plan-ci-impact.py step in YAML."""
+    doc = yaml.safe_load(text)
+    if not isinstance(doc, dict):
+        return []
+    jobs = doc.get("jobs")
+    if not isinstance(jobs, dict):
+        return []
+    workflow_env = _env_mapping(doc.get("env"))
+    bases: list[str] = []
+    for job in jobs.values():
+        if not isinstance(job, dict):
+            continue
+        job_env = _env_mapping(job.get("env"))
+        steps = job.get("steps")
+        for step in steps if isinstance(steps, list) else ():
+            base = _step_planner_base(step, job_env, workflow_env)
+            if base is not None:
+                bases.append(base)
+    return bases
+
+
+class MergeGroupBaseWiring(unittest.TestCase):
+    """ADR-3657: every workflow step running plan-ci-impact.py passes merge_group.base_sha."""
+
+    def test_every_planner_step_passes_the_merge_group_base(self) -> None:
+        """Assert all workflow planner steps include github.event.merge_group.base_sha."""
+        workflows_dir = REPO_ROOT / ".github" / "workflows"
+        workflow_files = sorted(p for p in workflows_dir.iterdir() if p.suffix in {".yml", ".yaml"})
+        total = 0
+        missing: list[str] = []
+        for path in workflow_files:
+            for base in _planner_bases(path.read_text(encoding="utf-8")):
+                total += 1
+                if "github.event.merge_group.base_sha" not in base:
+                    missing.append(f"{path.name}: {base!r}")
+        self.assertGreaterEqual(total, 30)
+        self.assertEqual(missing, [])
+
+    def test_a_planner_step_without_the_group_base_is_refused(self) -> None:
+        """Reject a planted planner step lacking merge_group.base_sha and accept the wired one."""
+        old_expr = "${{ github.event.pull_request.base.sha || github.event.before }}"
+        new_expr = (
+            "${{ github.event.pull_request.base.sha || "
+            "github.event.merge_group.base_sha || github.event.before }}"
+        )
+        planted = (
+            "name: planted\n"
+            "on: [pull_request, merge_group, push]\n"
+            "jobs:\n"
+            "  impact:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps:\n"
+            "      - name: old\n"
+            "        env:\n"
+            f"          BASE_SHA: {old_expr}\n"
+            '        run: python3 scripts/ci/plan-ci-impact.py --base "$BASE_SHA"\n'
+            "      - name: wired\n"
+            "        env:\n"
+            f"          BASE_SHA: {new_expr}\n"
+            '        run: python3 scripts/ci/plan-ci-impact.py --base "$BASE_SHA"\n'
+            "      - name: absent\n"
+            '        run: python3 scripts/ci/plan-ci-impact.py --base "$BASE_SHA"\n'
+        )
+        bases = _planner_bases(planted)
+        self.assertEqual(bases, [old_expr, new_expr, ""])
+        self.assertNotIn("github.event.merge_group.base_sha", bases[0])
+        self.assertIn("github.event.merge_group.base_sha", bases[1])
+        self.assertNotIn("github.event.merge_group.base_sha", bases[2])
+
+    def test_a_workflow_level_group_base_reaches_the_planner_step(self) -> None:
+        """Resolve --base across step, job, and workflow env in runner precedence order."""
+        old_expr = "${{ github.event.pull_request.base.sha || github.event.before }}"
+        new_expr = (
+            "${{ github.event.pull_request.base.sha || "
+            "github.event.merge_group.base_sha || github.event.before }}"
+        )
+        planted = (
+            "name: planted\n"
+            "on: [pull_request, merge_group, push]\n"
+            "env:\n"
+            f"  IMPACT_BASE: {new_expr}\n"
+            "jobs:\n"
+            "  impact:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps:\n"
+            "      - name: inherited\n"
+            '        run: python3 scripts/ci/plan-ci-impact.py --base "$IMPACT_BASE"\n'
+            "      - name: overridden\n"
+            "        env:\n"
+            f"          IMPACT_BASE: {old_expr}\n"
+            '        run: python3 scripts/ci/plan-ci-impact.py --base "$IMPACT_BASE"\n'
+            "  jobenv:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    env:\n"
+            f"      IMPACT_BASE: {old_expr}\n"
+            "    steps:\n"
+            "      - name: job\n"
+            '        run: python3 scripts/ci/plan-ci-impact.py --base "$IMPACT_BASE"\n'
+        )
+        self.assertEqual(_planner_bases(planted), [new_expr, old_expr, old_expr])
 
 
 class TidyLaneRouting(unittest.TestCase):
@@ -632,6 +902,29 @@ class MsvcLegRouting(unittest.TestCase):
     """ADR-3279: `windows_msvc_sycl` follows what the MSVC+SYCL leg compiles."""
 
     SELECTOR = "windows_msvc_sycl"
+    SYCL_ZIP_SELECTOR = "windows_tester_zip_sycl"
+
+    def test_shared_sycl_toolset_inputs_select_both_legs(self) -> None:
+        for path in (
+            "build-config.env",
+            "scripts/ci/load-build-config.sh",
+            "scripts/ci/ocloc_aot_targets.py",
+            "scripts/lib/safe_subprocess.py",
+            "core/src/sycl/check_aot_image.py",
+        ):
+            with self.subTest(path=path):
+                plan = _plan_for([path])
+                self.assertTrue(plan.selectors[self.SELECTOR])
+                self.assertTrue(plan.selectors[self.SYCL_ZIP_SELECTOR])
+
+    def test_safe_subprocess_tests_select_the_msvc_leg(self) -> None:
+        plan = _plan_for(["scripts/lib/test_safe_subprocess.py"])
+        self.assertTrue(plan.selectors[self.SELECTOR])
+
+    def test_docs_only_change_leaves_both_sycl_legs_off(self) -> None:
+        plan = _plan_for(["docs/index.md"])
+        self.assertFalse(plan.selectors[self.SELECTOR])
+        self.assertFalse(plan.selectors[self.SYCL_ZIP_SELECTOR])
 
     def test_core_c_cpp_header_and_meson_files_select_the_leg(self) -> None:
         for path in (
@@ -712,7 +1005,12 @@ class DevContainerLaneRouting(unittest.TestCase):
     SELECTOR = "dev_container_inputs"
 
     def test_the_images_own_inputs_select_it(self) -> None:
-        for path in ("dev/Containerfile", "dev/scripts/fetch-intel-neo.py", ".dockerignore"):
+        for path in (
+            "dev/Containerfile",
+            "dev/scripts/fetch-intel-neo.py",
+            "dev/scripts/intel-neo-lock.json",
+            ".dockerignore",
+        ):
             with self.subTest(path=path):
                 plan = _plan_for([path])
                 self.assertEqual(plan.mode, "impact")
@@ -763,6 +1061,73 @@ class DevContainerLaneRouting(unittest.TestCase):
         self.assertTrue(plan.selectors[self.SELECTOR])
 
 
+class UbuntuDevImagesRouting(unittest.TestCase):
+    """ADR-3545: `ubuntu_dev_images` follows the three Ubuntu dev images' own inputs."""
+
+    SELECTOR = "ubuntu_dev_images"
+    OWN_INPUTS = (
+        "docker/dev/ubuntu-26.04.Dockerfile",
+        "docker/dev/ubuntu-26.04-cuda.Dockerfile",
+        "docker/dev/ubuntu-26.04-sycl.Dockerfile",
+        "scripts/setup/ubuntu.sh",
+        "requirements/locks/build.txt",
+        "requirements/locks/dev-linters.txt",
+        "build-config.env",
+        ".dockerignore",
+        ".github/workflows/dev-container-build.yml",
+        "scripts/ci/install-cuda-toolkit.sh",
+        "scripts/ci/docker-hub-mirror.sh",
+        "scripts/ci/free-runner-disk.sh",
+    )
+
+    def test_all_own_inputs_select_it(self) -> None:
+        for path in self.OWN_INPUTS:
+            with self.subTest(path=path):
+                self.assertTrue(_plan_for([path]).selectors[self.SELECTOR])
+
+    def test_unrelated_and_ci_authority_changes_leave_it_off(self) -> None:
+        for path in (
+            "docs/index.md",
+            "core/src/libvmaf.c",
+            "dev/Containerfile",
+            "requirements/locks/docs-check.txt",
+            "scripts/ci/plan-ci-impact.py",
+        ):
+            with self.subTest(path=path):
+                self.assertFalse(_plan_for([path]).selectors[self.SELECTOR])
+
+    def test_unknown_change_set_selects_it_and_empty_diff_does_not(self) -> None:
+        config = planner.load_config(CONFIG)
+        unknown = planner.build_plan(config, None, "event-not-routed:schedule", "b" * 40, "h" * 40)
+        empty = planner.build_plan(config, (), None, "b" * 40, "h" * 40)
+        self.assertTrue(cast(ImpactPlan, unknown).selectors[self.SELECTOR])
+        self.assertFalse(cast(ImpactPlan, empty).selectors[self.SELECTOR])
+
+
+class TesterImageLaneRouting(unittest.TestCase):
+    """ADR-3554: `tester_image` selects the own-input lane for PR 3476's Python digest diff."""
+
+    SELECTOR = "tester_image"
+
+    def test_pr_3476_python_base_digest_paths_select_tester_image(self) -> None:
+        plan = _plan_for(["build-config.env", "docker/Dockerfile.tester"])
+        self.assertEqual(plan.mode, "full")
+        self.assertTrue(plan.selectors[self.SELECTOR])
+        self.assertFalse(plan.selectors["windows_tester_zip"])
+
+    def test_unrelated_and_ci_authority_changes_leave_it_off(self) -> None:
+        for path in ("docs/index.md", "core/src/libvmaf.c", "scripts/ci/plan-ci-impact.py"):
+            with self.subTest(path=path):
+                self.assertFalse(_plan_for([path]).selectors[self.SELECTOR])
+
+    def test_unknown_change_set_selects_it_and_empty_diff_does_not(self) -> None:
+        config = planner.load_config(CONFIG)
+        unknown = planner.build_plan(config, None, "event-not-routed:schedule", "b" * 40, "h" * 40)
+        empty = planner.build_plan(config, (), None, "b" * 40, "h" * 40)
+        self.assertTrue(cast(ImpactPlan, unknown).selectors[self.SELECTOR])
+        self.assertFalse(cast(ImpactPlan, empty).selectors[self.SELECTOR])
+
+
 class BuildWorkRouting(unittest.TestCase):
     """`build_work` runs build.yml's legs for every file their Python steps read.
 
@@ -789,6 +1154,7 @@ class BuildWorkRouting(unittest.TestCase):
     )
 
     def test_the_python_steps_inputs_select_it(self) -> None:
+        """Select build legs for every input read by their Python steps."""
         for path in self.PYTHON_STEP_INPUTS:
             with self.subTest(path=path):
                 plan = _plan_for([path])
@@ -797,9 +1163,11 @@ class BuildWorkRouting(unittest.TestCase):
                     self.assertFalse(plan.selectors["c_core"])
 
     def test_core_changes_still_select_it(self) -> None:
+        """Preserve build selection for core source changes."""
         self.assertTrue(_plan_for(["core/src/libvmaf.c"]).selectors[self.SELECTOR])
 
     def test_files_build_yml_does_not_read_leave_it_off(self) -> None:
+        """Keep unrelated changes out of the build selector."""
         for path in (
             "docs/index.md",
             "go.mod",
@@ -811,6 +1179,7 @@ class BuildWorkRouting(unittest.TestCase):
                 self.assertFalse(_plan_for([path]).selectors[self.SELECTOR])
 
     def test_every_pytest_target_of_build_yml_selects_it(self) -> None:
+        """Select build legs for each pytest target declared by the workflow."""
         text = (CONFIG.parent / "workflows" / "build.yml").read_text(encoding="utf-8")
         targets = re.findall(r"python -m pytest (\S+\.py)", text)
         self.assertNotEqual(targets, [], "build.yml must run a pytest target")
@@ -821,6 +1190,7 @@ class BuildWorkRouting(unittest.TestCase):
                 self.assertTrue(_plan_for([tracked]).selectors[self.SELECTOR])
 
     def test_every_tox_config_build_yml_runs_selects_it(self) -> None:
+        """Select build legs for every tox configuration the workflow runs."""
         text = (CONFIG.parent / "workflows" / "build.yml").read_text(encoding="utf-8")
         configs = re.findall(r"tox -c (\S+)", text)
         self.assertNotEqual(configs, [], "build.yml must run tox")
@@ -829,6 +1199,7 @@ class BuildWorkRouting(unittest.TestCase):
                 self.assertTrue(_plan_for([f"{directory}/tox.ini"]).selectors[self.SELECTOR])
 
     def test_every_lock_build_yml_installs_selects_it(self) -> None:
+        """Select build legs when an installed dependency lock changes."""
         text = (CONFIG.parent / "workflows" / "build.yml").read_text(encoding="utf-8")
         locks = sorted(set(re.findall(r"-r (requirements/\S+\.txt)", text)))
         self.assertNotEqual(locks, [], "build.yml must install from a lock")
@@ -837,6 +1208,7 @@ class BuildWorkRouting(unittest.TestCase):
                 self.assertTrue(_plan_for([lock]).selectors[self.SELECTOR])
 
     def test_planted_c_core_only_selector_misses_python_changes(self) -> None:
+        """Reject the old selector that omitted Python test inputs."""
         config = copy.deepcopy(planner.load_config(CONFIG))
         config["selectors"][self.SELECTOR]["patterns"] = []
         for path in ("compat/python-vmaf/tools/decorator.py", "python/test/result_test.py"):
@@ -1086,6 +1458,50 @@ class WorkflowContract(unittest.TestCase):
                             f"work={work_result} produced reason={reason!r}",
                         )
 
+    def _assert_gate_script_pair_states(
+        self,
+        filename: str,
+        check_name: str,
+        script: str,
+        pair: tuple[str, str],
+        peer_env: dict[str, str],
+    ) -> None:
+        selected_var, work_var = pair
+        for plan_result in ("success", "failure", "cancelled", "skipped"):
+            for selected in ("true", "false", ""):
+                for work_result in ("success", "skipped", "failure", "cancelled"):
+                    expected = plan_result == "success" and (
+                        selected,
+                        work_result,
+                    ) in {("true", "success"), ("false", "skipped")}
+                    result = run_command(
+                        [BASH, "-eu", "-o", "pipefail", "-c", script],
+                        allowed_executables=(BASH,),
+                        capture_output=True,
+                        text=True,
+                        env={
+                            **os.environ,
+                            **peer_env,
+                            "PLAN_RESULT": plan_result,
+                            selected_var: selected,
+                            work_var: work_result,
+                        },
+                        timeout_seconds=60,
+                    )
+                    with self.subTest(
+                        workflow=filename,
+                        gate=check_name,
+                        pair=selected_var,
+                        plan=plan_result,
+                        selected=selected,
+                        work=work_result,
+                    ):
+                        self.assertEqual(
+                            result.returncode == 0,
+                            expected,
+                            f"stdout={result.stdout!r}; stderr={result.stderr!r}",
+                        )
+
     def test_gate_scripts_accept_only_the_two_valid_state_tuples(self) -> None:
         workflow_root = REPO_ROOT / ".github" / "workflows"
         for filename, (_selector, _work_jobs, gates) in REQUIRED_CONSUMER_CONTRACTS.items():
@@ -1096,38 +1512,21 @@ class WorkflowContract(unittest.TestCase):
                     self._assert_gate_leg_result_states(filename, check_name)
                     continue
                 script = self._literal_run(block)
-                for plan_result in ("success", "failure", "cancelled", "skipped"):
-                    for selected in ("true", "false", ""):
-                        for work_result in ("success", "skipped", "failure", "cancelled"):
-                            expected = plan_result == "success" and (
-                                selected,
-                                work_result,
-                            ) in {("true", "success"), ("false", "skipped")}
-                            result = run_command(
-                                [BASH, "-eu", "-o", "pipefail", "-c", script],
-                                allowed_executables=(BASH,),
-                                capture_output=True,
-                                text=True,
-                                env={
-                                    **os.environ,
-                                    "PLAN_RESULT": plan_result,
-                                    "SELECTED": selected,
-                                    "WORK_RESULT": work_result,
-                                },
-                                timeout_seconds=60,
-                            )
-                            with self.subTest(
-                                workflow=filename,
-                                gate=check_name,
-                                plan=plan_result,
-                                selected=selected,
-                                work=work_result,
-                            ):
-                                self.assertEqual(
-                                    result.returncode == 0,
-                                    expected,
-                                    f"stdout={result.stdout!r}; stderr={result.stderr!r}",
-                                )
+                has_ubuntu = "UBUNTU_SELECTED" in script
+                peer = (
+                    {"UBUNTU_SELECTED": "false", "UBUNTU_RESULT": "skipped"} if has_ubuntu else {}
+                )
+                self._assert_gate_script_pair_states(
+                    filename, check_name, script, ("SELECTED", "WORK_RESULT"), peer
+                )
+                if has_ubuntu:
+                    self._assert_gate_script_pair_states(
+                        filename,
+                        check_name,
+                        script,
+                        ("UBUNTU_SELECTED", "UBUNTU_RESULT"),
+                        {"SELECTED": "false", "WORK_RESULT": "skipped"},
+                    )
 
 
 if __name__ == "__main__":
