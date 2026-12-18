@@ -534,6 +534,13 @@ static uint64_t latency_of(const Live *live, const LiveWindow *lw)
     return vl_latency(live->submitted_ns[lw->last], lw->done_ns);
 }
 
+/* Whether the wall-clock budget gates a producer: only a paced one, and
+ * only in the `timing` suite (#3839). */
+static bool budget_applies(bool paced)
+{
+    return timed() && paced;
+}
+
 /* Whether the latency is within the budget; prints both when it is not. */
 static bool within_budget_or_print(uint64_t latency)
 {
@@ -558,7 +565,7 @@ static char *check_windows(const Live *live, VmafxContext *offline)
      * budget at 22.76 and 23.95 ms of the 33.33 ms while the unpaced case
      * failed on the same base. The unpaced case is the backpressure case:
      * its latencies are recorded and printed below, not held to the clock. */
-    const bool budget = timed() && live->paced;
+    const bool budget = budget_applies(live->paced);
     for (unsigned w = 0; w < live->n_windows; w++) {
         const LiveWindow *const lw = &live->windows[w];
         mu_assert("every window completes", lw->done_ns != 0 && lw->result.status == VMAFX_OK);
@@ -1481,12 +1488,30 @@ static char *test_fence_wait_forever_and_long_timeouts(void)
     return NULL;
 }
 
+/* Regression for #3839, planted failures: an over-budget latency fails
+ * the gate through within_budget_or_print(), which prints the measured
+ * latency and the budget to the log, and the budget gates a paced
+ * producer only — the unpaced gate stays closed whatever the suite, so
+ * an unpaced backlog on a loaded runner cannot fail the test. */
+static char *test_budget_gates_paced_only(void)
+{
+    mu_assert("the budget never gates an unpaced producer", !budget_applies(false));
+    mu_assert("the budget gates a paced producer only in the timing suite",
+              budget_applies(true) == timed());
+    mu_assert("a planted latency inside the budget passes the gate",
+              within_budget_or_print(VL_BUDGET_NS / 2));
+    mu_assert("a planted latency over the budget fails the gate",
+              !within_budget_or_print(VL_BUDGET_NS * 2));
+    return NULL;
+}
+
 char *run_tests(void)
 {
     static const MuTest tests[] = {
         MU_TEST(test_live_without_workers),
         MU_TEST(test_live_with_workers),
         MU_TEST(test_unpaced_producer_is_held_back),
+        MU_TEST(test_budget_gates_paced_only),
         MU_TEST(test_release_races_delivery),
         MU_TEST(test_release_of_a_queued_window),
         MU_TEST(test_window_completes_while_the_feeder_stalls),

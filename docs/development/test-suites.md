@@ -116,7 +116,12 @@ the host's load rather than the library (#3839).
   never shifts, a latency runs from the submit of the window's last frame,
   and two frame periods are within the budget while one nanosecond more is
   not. It refuses two planted pacing bugs (a pacer that waits one period
-  from now, and a latency taken from a window's first frame).
+  from now, and a latency taken from a window's first frame). The live
+  harness itself carries `test_budget_gates_paced_only`, which plants a
+  latency inside and one over the budget and asserts the gate fails only
+  the over-budget one, and only for a paced producer in the `timing`
+  suite, so the unpaced case cannot regress into a load-flaky assertion
+  (#3839).
 - **`timing` runs alone.** Run it after the other suites, one test at a
   time, on a host that does nothing else:
 
