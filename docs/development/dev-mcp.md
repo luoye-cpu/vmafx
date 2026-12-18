@@ -373,7 +373,7 @@ into ffmpeg` (ADR-0543). The matrix:
 | `libx265` | `libx265-dev` (apt) | none |
 | `libvpx-vp9` | `libvpx-dev` (apt) | none |
 | `libsvtav1` | source build (SVT-AV1 pinned in `dev/Containerfile`) | none |
-| `libaom-av1` | adapter exists, but the in-image FFmpeg intentionally omits libaom until patch 0007's ROI bridge targets released libaom fields | external FFmpeg with `--enable-libaom`, or wait for the patch-stack follow-up |
+| `libaom-av1` | adapter exists, but the in-image FFmpeg intentionally omits libaom until a separate build change enables libaom >= 3.13.0 (patch 0043 needs >= 3.13.0; v3.12.1 and older lack the ROI fields) | external FFmpeg with `--enable-libaom`, or separate build change |
 | `libvvenc` | source build (Fraunhofer VVenC v1.14.0) | none |
 | `h264_nvenc` / `hevc_nvenc` / `av1_nvenc` | `--enable-nvenc` + `nv-codec-headers` | NVIDIA GPU + Container Toolkit; NVENC capability bit on host driver (`av1_nvenc` requires Ada or newer; RTX 4090 is fine) |
 | `h264_qsv` / `hevc_qsv` / `av1_qsv` | `--enable-libvpl` + `libvpl-dev` dispatcher + pinned `intel/vpl-gpu-rt` (`libmfx-gen.so`) source build installed under `/usr/lib/x86_64-linux-gnu/` | Intel GPU + `/dev/dri/renderD*` passthrough; the container auto-selects the Intel render node for QSV |
@@ -442,6 +442,38 @@ abort.
 
 This section is for anyone rebuilding the container or changing
 `dev/Containerfile`. Day-to-day use needs only the sections above.
+
+### Refresh the Intel oneAPI lock
+
+The `gpu-sdks` stage uses the repository signer in `build-config.env` and
+installs every package in `dev/scripts/intel-oneapi.lock` at its recorded
+version. The Base Kit specifies minimum component versions, so its version
+alone cannot reproduce a build. Apt assigns the locked versions priority
+1001 and rejects all other `intel-oneapi-*` and `intel-basekit*` versions at
+priority -1. A package outside the lock, or a locked version Intel no longer
+offers, fails the build and apt names it. The build then compares the
+installed set with the lock and prints the compiler version.
+
+Choose a clean Ubuntu reference environment with the desired Base Kit and
+compiler already installed without recommended packages. From the repository
+root in that environment, run this pipeline in Bash with `pipefail` enabled.
+Replace `2026.2.1-990` with the exact compiler build you tested. A different
+installed compiler stops the refresh before either file changes.
+
+```bash
+dpkg-query -W -f='${db:Status-Status} ${Package}=${Version} ${Pre-Depends}, ${Depends}\n' \
+  'intel-basekit*' 'intel-oneapi-*' | \
+  python3 dev/scripts/intel_oneapi_lock.py --write-lock 2026.2.1-990 \
+    --source 'Dev Container Build run 49774502783'
+```
+
+`--source` names the build the set comes from. The lock file repeats it in
+its header.
+
+Review the lock and `scripts/ci/tests/intel-oneapi-depends.txt` together.
+Run `python3 -m pytest -q scripts/ci/tests/test_intel_oneapi_lock.py` and
+rebuild the image before accepting the update. The Intel GPU driver lock
+and the release image's compiler pins are independent.
 
 ### Rebuild the image
 
@@ -655,14 +687,24 @@ Containerfile ARGs to match the host kernel's i915 / xe / KFD ioctl ABI
 
 | Pin | Current value | Why pinned |
 | --- | --- | --- |
-| `INTEL_NEO_VERSION` | Defined in [`build-config.env`](../../build-config.env) | Intel's `noble/unified` APT repo's newest as of 2026-05-18 is `25.18.x`, too old for kernel 7.0 and later: NEO 25.18 returns `ZE_RESULT_ERROR_UNINITIALIZED` from `zeInit()` against kernel-7.x i915/xe. Pulled from `github.com/intel/compute-runtime/releases`. The matching `gmmlib`, `IGC` and `intel-ocloc` deb packages and checksums are derived at build time by `dev/scripts/fetch-intel-neo.py` (ADR-1145). `ocloc` is the offline compiler icpx runs for the SYCL ahead-of-time images; CI build hosts install the same release's copy with `scripts/ci/install-intel-ocloc.sh` (ADR-1360). |
+| `INTEL_NEO_VERSION` | Defined in [`build-config.env`](../../build-config.env) | Intel's `noble/unified` APT repo's newest as of 2026-05-18 is `25.18.x`, too old for kernel 7.0 and later: NEO 25.18 returns `ZE_RESULT_ERROR_UNINITIALIZED` from `zeInit()` against kernel-7.x i915/xe. Pulled from `github.com/intel/compute-runtime/releases`. The matching `gmmlib`, `IGC`, `intel-ocloc` and Level Zero `.deb` asset URLs and SHA-256 digests are pinned in `dev/scripts/intel-neo-lock.json` and verified offline from `api.github.com` at build time by `dev/scripts/fetch-intel-neo.py` ([ADR-1145](../adr/1145-neo-stack-derived-from-release.md), [ADR-3555](../adr/3555-intel-neo-lock-file.md)). `ocloc` is the offline compiler icpx runs for the SYCL ahead-of-time images; CI build hosts install the same release's copy with `scripts/ci/install-intel-ocloc.sh` ([ADR-1360](../adr/1360-sycl-aot-compile-time-device-codegen.md)). |
 | `rocm-src` stage image | `rocm/dev-ubuntu-26.04:10.1.0-full` (digest-pinned; `ROCM_BUILDER` in `build-config.env` and `dev/Containerfile`) | Replaces the old `ARG ROCM_VER` apt install: ROCm 7.14 and later ship only as a container image (ADR-1225). ROCm 6.x KFD userspace returns `Unable to open /dev/kfd read-write: Invalid argument` against kernel-7.x KFD ioctls; 10.0.0 was verified against Linux 7.2.3 on `gfx1036` and 10.1.0 against Linux 7.2.9. The stage prunes about 15 GB of math libraries libvmaf never links (21 GB to 5.8 GB in 10.1.0), but never `librocprofiler-register`, which `libamdhip64.so` needs at load. |
 
-The NEO resolver accepts only GitHub-hosted HTTPS URLs. API credentials are
-sent only to `api.github.com` and are removed before cross-host redirects.
-Metadata reads are bounded, package downloads use atomic temporary files with
-transient-error retries, and checksum or Debian-package validation failures
-remove the invalid output before the build stops.
+The NEO fetcher reads `dev/scripts/intel-neo-lock.json` by default without
+querying `api.github.com` and accepts only `https://github.com/.../releases/download/...`
+asset URLs (followed across GitHub's HTTPS redirect boundary). During
+`--write-lock` refresh, API credentials are sent only to `api.github.com` and
+are removed before cross-host redirects. Metadata reads are bounded, package
+downloads use atomic temporary files with transient-error retries, and checksum
+or Debian-package validation failures remove the invalid output before the build
+stops. When updating `INTEL_NEO_VERSION` or `LEVEL_ZERO_VERSION` in
+`build-config.env`, refresh the lock file in the same change:
+
+```bash
+bash -c '. ./build-config.env && python3 dev/scripts/fetch-intel-neo.py \
+  --neo-ver "$INTEL_NEO_VERSION" --level-zero-ver "$LEVEL_ZERO_VERSION" \
+  --write-lock dev/scripts/intel-neo-lock.json'
+```
 
 `dev-mcp-entrypoint.sh` emits a runtime visibility probe on container start
 (ADR-0543):

@@ -11,7 +11,7 @@ Checks Aggregator:
   (ADR-1140 / BUG-098): the workflow starts on every pull request and master push,
   the impact planner selects the build from the inputs the former trigger path
   filters listed, and the gate passes an unselected run without work;
-* `Release Dry Run` routes its three groups through
+* `Release Dry Run` routes its four groups through
   scripts/ci/release-dry-run-plan.sh and reports on every pull request; it has no
   push trigger, so the aggregator requires it on a pull request only.
 
@@ -30,6 +30,7 @@ import sys
 import unittest
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import yaml  # type: ignore[import-untyped]
 
@@ -55,7 +56,11 @@ GATES = {
         "Windows Tester Zip",
         ("tier", "impact", "verify"),
     ),
-    "release-dry-run.yml": ("gate", "Release Dry Run", ("tier", "plan", "images", "gpu", "mcp")),
+    "release-dry-run.yml": (
+        "gate",
+        "Release Dry Run",
+        ("tier", "plan", "images", "gpu", "mcp", "wheels"),
+    ),
 }
 PULL_REQUEST_ONLY = {"Release Dry Run"}
 OWN_INPUT_LANES = {
@@ -237,8 +242,8 @@ WORKFLOW_MUTATIONS = {
     ),
     "dry-run gate skips on failure": (
         "release-dry-run.yml",
-        "needs: [tier, plan, images, gpu, mcp]\n    if: always() && needs.tier.outputs.full == 'true'",
-        "needs: [tier, plan, images, gpu, mcp]\n    if: success()",
+        "needs: [tier, plan, images, gpu, mcp, wheels]\n    if: always() && needs.tier.outputs.full == 'true'",
+        "needs: [tier, plan, images, gpu, mcp, wheels]\n    if: success()",
     ),
 }
 
@@ -266,6 +271,23 @@ class Contract(unittest.TestCase):
 
 class AggregatorRun(unittest.TestCase):
     """The real Actions JavaScript, with one gate result chosen per run."""
+
+    def test_waits_for_reusable_wheel_jobs(self) -> None:
+        """A long QEMU leg delays registration of the dry-run gate."""
+        later = [
+            {"name": name, "conclusion": "success", "check_suite": {"id": 1}}
+            for name in js_array(AGGREGATOR.read_text(encoding="utf-8"), "required")
+        ]
+        for caller, should_wait in (("vmafx wheels dry run", True), ("unrelated wheels", False)):
+            with self.subTest(caller=caller):
+                leg = {"name": f"{caller} / Build vmafx wheels (aarch64)", "status": "in_progress"}
+                failures = run_required_aggregator(
+                    "Release Dry Run", None, extra_checks=[leg], later_checks=later
+                )
+                if should_wait:
+                    self.assertEqual(failures, [])
+                else:
+                    self.assertIn("Release Dry Run: never reported", failures[0])
 
     def test_a_pull_request_needs_every_gate_to_report_success(self) -> None:
         for context in sorted(c for _g, c, _n in GATES.values()):
@@ -335,15 +357,23 @@ def _dry_run_groups(paths: list[str]) -> dict[str, str]:
 # BSD-2-Clause-Patent text the image's licence stages bind-mount (ADR-1699).
 # What the x64 SYCL zip reads and the x64 zip does not (ADR-2198), derived from the leg:
 # sycl-rows.json (`stage_sycl`), prepare_build.py (`stage`, `twins`, `intel-runtime`),
-# build-config.env (the oneAPI and Level Zero pins of the install steps) and the scratch
+# the shared pins and their loader, the AOT probe and its imports, and the scratch
 # ratchet list the scratch audit reads.
 SYCL_ONLY_INPUTS = {
     "tools/rc1-tester/image/sycl-rows.json",
     "tools/rc1-tester/image/prepare_build.py",
     "build-config.env",
+    "scripts/ci/load-build-config.sh",
+    "scripts/ci/ocloc_aot_targets.py",
+    "scripts/lib/safe_subprocess.py",
+    "core/src/sycl/check_aot_image.py",
+    "core/meson_options.txt",
     "core/src/sycl/scratch_ratchet.txt",
 }
-ADDED_TRIGGER_PATHS = {"tester_image": {"NOTICE"}, "windows_tester_zip": set()}
+ADDED_TRIGGER_PATHS = {
+    "tester_image": {"NOTICE", "dev/scripts/intel-neo-lock.json"},
+    "windows_tester_zip": set(),
+}
 
 
 class Routing(unittest.TestCase):
@@ -391,8 +421,41 @@ class Routing(unittest.TestCase):
         self.assertFalse(plan["windows_tester_zip"])
         # The dry run starts and its gate reports; no group needs a build.
         self.assertEqual(
-            _dry_run_groups(paths), {"images": "false", "gpu": "false", "mcp": "false"}
+            _dry_run_groups(paths),
+            {"images": "false", "gpu": "false", "mcp": "false", "wheels": "false"},
         )
+
+    def test_wheel_inputs_select_wheels_dry_run(self) -> None:
+        """Changes to core build files, public headers, fixtures, or wheel build locks select wheels (PR #3287)."""
+        for path in (
+            ".github/workflows/vmafx-wheels.yml",
+            "bindings/python/pyproject.toml",
+            "scripts/ci/build-wheel-libvmafx.py",
+            "core/meson.build",
+            "core/src/meson.build",
+            "core/meson_options.txt",
+            "core/include/libvmaf/libvmaf.h",
+            "requirements/locks/build.txt",
+            "requirements/locks/package-build.txt",
+            "requirements/locks/twine.txt",
+            "bindings/python/vmafx/_api.py",
+            "testdata/ref_576x324_48f.yuv",
+            "testdata/dis_576x324_48f.yuv",
+        ):
+            with self.subTest(path=path):
+                groups = _dry_run_groups([path])
+                self.assertEqual(groups["wheels"], "true")
+
+        # Planted negative cases: unrelated fixtures or docs must not select wheels
+        for path in (
+            "testdata/ref_640x480_48f.yuv",
+            "docs/index.md",
+            "README.md",
+            "core/src/libvmaf.c",
+        ):
+            with self.subTest(negative_path=path):
+                groups = _dry_run_groups([path])
+                self.assertEqual(groups["wheels"], "false")
 
     def test_tester_dockerfile_change_runs_the_tester_image_only(self) -> None:
         plan = _plan_for(["docker/Dockerfile.tester"])
@@ -424,6 +487,46 @@ class Routing(unittest.TestCase):
         self.assertFalse(plan["tester_image"])
         self.assertFalse(plan["windows_tester_zip"])
         self.assertTrue(plan["c_core"])
+
+
+class WheelWorkflow(unittest.TestCase):
+    """Release and rehearsal must resolve to one pinned wheel builder."""
+
+    def setUp(self) -> None:
+        """Read the actual release call and its shared builder."""
+        supply = yaml.safe_load((WORKFLOWS / "supply-chain.yml").read_text(encoding="utf-8"))
+        self.release = supply["jobs"]["vmafx-wheels-build"]
+        self.assertEqual(self.release["uses"], "./.github/workflows/vmafx-wheels.yml")
+        self.builder = yaml.safe_load((ROOT / self.release["uses"]).read_text(encoding="utf-8"))
+
+    def assert_one_pin(self, steps: list[dict[str, Any]]) -> None:
+        """Both callers must execute one unconditional, commit-pinned action."""
+        actions = [s for s in steps if s.get("uses", "").startswith("pypa/cibuildwheel@")]
+        pins = [s["uses"] for s in actions]
+        self.assertTrue(pins, "missing cibuildwheel action")
+        self.assertRegex(pins[0], r"^pypa/cibuildwheel@[0-9a-f]{40}$")
+        self.assertEqual(pins, [pins[0]], "dry run changed the cibuildwheel commit")
+        self.assertNotIn("if", actions[0])
+
+    def test_wheel_callers(self) -> None:
+        """Follow both local calls and compare the action they actually run."""
+        workflow = yaml.safe_load((WORKFLOWS / "release-dry-run.yml").read_text(encoding="utf-8"))
+        dry = workflow["jobs"]["wheels"]
+        self.assertEqual(dry.get("uses"), self.release["uses"])
+        self.assert_one_pin(self.builder["jobs"]["build"]["steps"])
+        self.assertEqual(dry["if"], "needs.plan.outputs.wheels == 'true'")
+        self.assertEqual(dry["permissions"], {"contents": "read"})
+        # The merge commit on a pull request, not the head of the branch.
+        self.assertEqual(dry["with"]["ref"], "${{ github.sha }}")
+        self.assertIs(dry["with"]["dry-run"], True)
+        self.assertEqual(self.release["with"]["ref"], "${{ needs.validate-release.outputs.tag }}")
+
+    def test_different_commit_is_refused(self) -> None:
+        """Plant a dry-run copy with a different, still full-length SHA."""
+        steps = self.builder["jobs"]["build"]["steps"]
+        drift = {"if": "inputs.dry-run", "uses": "pypa/cibuildwheel@" + "0" * 40}
+        with self.assertRaisesRegex(AssertionError, "dry run changed the cibuildwheel commit"):
+            self.assert_one_pin([*steps, drift])
 
 
 class WorkChains(unittest.TestCase):
@@ -480,6 +583,7 @@ class DryRunGateScript(unittest.TestCase):
             "IMAGES": ("false", "skipped"),
             "GPU": ("false", "skipped"),
             "MCP": ("false", "skipped"),
+            "WHEELS": ("false", "skipped"),
         }
         for plan in ("success", "failure", "skipped", "cancelled"):
             for group in idle:

@@ -20,16 +20,25 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from scripts.lib.safe_subprocess import TextCommandResult
+from scripts.lib.safe_subprocess import run as run_command
 
 ROOT = Path(__file__).resolve().parents[3]
 GATE = ROOT / "scripts" / "ci" / "check-silent-revert.py"
 GIT = shutil.which("git") or "/usr/bin/git"
+GIT_TIMEOUT_S = 60
+SCRIPT_TIMEOUT_S = 60
 
 # The historical pair the gate was built from; see
 # .workingdir/evidence/silent-reverts-2026-09-18.md and ADR-1284.
@@ -37,9 +46,17 @@ ADR_0759_LANDED = "31a51afb2"
 ADR_0759_REVERTED = "92ea978a4"
 
 
+# The pull-request scope check-silent-revert.py reads from the environment. A caller that
+# exports its own (a pre-push run of a pull request that declares a revert) must not
+# declare or re-target the fixtures.
+PR_SCOPE = frozenset({"PR_TITLE", "PR_BODY", "BASE_SHA", "HEAD_SHA"})
+
+
 def git_env() -> dict[str, str]:
-    """A git environment that cannot reach the developer's real configuration."""
+    """A git environment that reaches neither the developer's configuration nor their PR."""
     clean = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    for key in PR_SCOPE:
+        clean.pop(key, None)
     clean.update(
         GIT_CONFIG_NOSYSTEM="1",
         GIT_CONFIG_GLOBAL=os.devnull,
@@ -53,22 +70,33 @@ def git_env() -> dict[str, str]:
 
 
 def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    """Run fixture Git operations for scripts/ci/check-silent-revert.py.
+
+    Executes Git commands in disposable fixture repositories.
+    """
     return subprocess.run(  # noqa: S603 -- fixed argv, no shell, disposable fixture repo
         [GIT, "-C", str(repo), *args],
         env=git_env(),
         text=True,
         capture_output=True,
         check=check,
+        timeout=GIT_TIMEOUT_S,
     )
 
 
-def run_gate(repo: Path, base: str, head: str, **env: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(  # noqa: S603 -- fixed argv, no shell, gate under test
+def run_gate(repo: Path, base: str, head: str, **env: str) -> TextCommandResult:
+    """Run scripts/ci/check-silent-revert.py between base and head revisions.
+
+    ADR-1284: runs the gate against commits between base and head.
+    """
+    return run_command(
         [sys.executable, str(GATE), "--repo", str(repo), "--base", base, "--head", head],
+        allowed_executables=(sys.executable,),
         env={**git_env(), **env},
         text=True,
         capture_output=True,
         check=False,
+        timeout_seconds=SCRIPT_TIMEOUT_S,
     )
 
 
@@ -377,6 +405,28 @@ class SilentRevertGateTest(unittest.TestCase):
         result = run_gate(self.repo, base, head, PR_BODY="intentional revert: REASON")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
 
+    def test_caller_pull_request_environment_does_not_reach_the_gate(self) -> None:
+        """A declaring PR body exported by the caller does not declare the fixture's revert."""
+        read = set(re.findall(r'os\.environ\.get\("([A-Z_]+)"', GATE.read_text(encoding="utf-8")))
+        self.assertEqual(read, set(PR_SCOPE))
+        self.seed()
+        self.write("core/src/scale.c", FIXED)
+        base = self.commit("fix(core): accumulate the scaler in int64")
+        git(self.repo, "checkout", "-q", "-b", "feature", base)
+        self.write("core/src/scale.c", STALE)
+        head = self.commit("perf(core): unrelated tweak")
+        leaked = {
+            "PR_TITLE": "fix(ci): the caller's own pull request",
+            "PR_BODY": "intentional revert: the caller's own pull request drops a fix",
+            "BASE_SHA": head,
+            "HEAD_SHA": head,
+        }
+        with mock.patch.dict(os.environ, leaked):
+            self.assertEqual(set(), set(leaked) & set(git_env()))
+            result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn("::notice", result.stdout)
+
     # ---------- boundary: the in-tree declared-reversal allowlist ----------
 
     def partial_rewind(self) -> tuple[str, str]:
@@ -496,12 +546,17 @@ class RealHistoryReplayTest(unittest.TestCase):
     """Replay the silent revert that motivated the gate, from this repo's history."""
 
     def test_real_history_replay(self) -> None:
+        """Prove silent revert detection by replaying commits 31a51afb2 and 92ea978a4.
+
+        ADR-1284: replays historical commits to verify scripts/ci/check-silent-revert.py.
+        """
         probe = subprocess.run(  # noqa: S603 -- fixed argv, no shell
             [GIT, "-C", str(ROOT), "cat-file", "-e", f"{ADR_0759_REVERTED}^{{commit}}"],
             env=git_env(),
             capture_output=True,
             text=True,
             check=False,
+            timeout=GIT_TIMEOUT_S,
         )
         if probe.returncode != 0:
             self.skipTest(f"{ADR_0759_REVERTED} not in this clone (shallow checkout)")
