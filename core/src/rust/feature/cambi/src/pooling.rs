@@ -117,7 +117,13 @@ pub fn spatial_pooling_sparse(
         None => return None,
     };
     let raw = (topk * f64::from(num_elements)) as i32;
-    let topk_num_elements = if raw < 1 { 1 } else if raw > num_elements { num_elements } else { raw };
+    let topk_num_elements = if raw < 1 {
+        1
+    } else if raw > num_elements {
+        num_elements
+    } else {
+        raw
+    };
 
     let n = num_elements as usize;
     if c_values.len() < n {
