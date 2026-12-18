@@ -23,8 +23,8 @@ For multi-GPU CUDA, drive the device selection from the environment instead
 of the flag, so the same command runs on either card:
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 vmaf ... --backend cuda -o dev0.json &
-CUDA_VISIBLE_DEVICES=1 vmaf ... --backend cuda -o dev1.json &
+CUDA_VISIBLE_DEVICES=0 vmaf ... --backend cuda --json -o dev0.json &
+CUDA_VISIBLE_DEVICES=1 vmaf ... --backend cuda --json -o dev1.json &
 wait
 ```
 
@@ -41,8 +41,7 @@ wait
 
 This recipe carries no `run-check` blocks: it needs real GPU hardware, so
 the docs check has nothing to execute in a CPU-only environment — the
-commands above are pinned by the same flag-surface review as the rest of the
-docs.
+commands above are intentionally left for a GPU-equipped reader to run.
 
 See the [glossary](../reference/glossary.md) — terms used here:
 [default model](../reference/glossary.md#default-model).

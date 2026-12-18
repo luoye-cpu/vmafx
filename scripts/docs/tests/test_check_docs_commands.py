@@ -18,6 +18,7 @@ import scripts.docs.check_docs_commands as checker
 from scripts.docs.check_docs_commands import (
     EXIT_FAILURE,
     EXIT_SUCCESS,
+    EXIT_UNREADABLE,
     main,
     parse_blocks,
     snapshot_numbers,
@@ -90,6 +91,80 @@ def test_page_without_block_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert main([]) == EXIT_FAILURE
 
 
+def test_marker_must_be_followed_by_shell_fence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(checker, "PAGES_DIRS", [tmp_path])
+    page = tmp_path / "bad.md"
+    page.write_text(
+        "# Bad\n\n<!-- run-check:bad exec=cli -->\n" "```text\noutput\n```\n",
+        encoding="utf-8",
+    )
+    assert main([]) == EXIT_FAILURE
+
+
+def test_unknown_marker_exec_is_not_silently_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(checker, "PAGES_DIRS", [tmp_path])
+    page = tmp_path / "bad.md"
+    page.write_text(
+        "# Bad\n\n<!-- run-check:bad exec=python -->\n```bash\nvmaf\n```\n",
+        encoding="utf-8",
+    )
+    assert main([]) == EXIT_FAILURE
+
+
+def test_marker_coverage_counts_parsed_blocks_not_marker_substrings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(checker, "PAGES_DIRS", [tmp_path])
+    page = tmp_path / "bad.md"
+    page.write_text(
+        "# Bad\n\n<!-- run-check:bad exec=cli -->\n" "```text\nnot executable\n```\n",
+        encoding="utf-8",
+    )
+    assert parse_blocks([("bad.md", checker._read(page))]) == []
+    assert main([]) == EXIT_FAILURE
+
+
+def test_executable_name_is_checked_before_substitution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(checker, "PAGES_DIRS", [tmp_path])
+    page = tmp_path / "bad.md"
+    page.write_text(
+        "# Bad\n\n<!-- run-check:bad exec=cli -->\n```bash\nvmfa\n```\n",
+        encoding="utf-8",
+    )
+    assert main([]) == EXIT_FAILURE
+
+
+def test_ffmpeg_executable_name_is_checked_before_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(checker, "PAGES_DIRS", [tmp_path])
+    page = tmp_path / "bad.md"
+    page.write_text(
+        "# Bad\n\n<!-- run-check:bad exec=ffmpeg -->\n```bash\nffmepg -version\n```\n",
+        encoding="utf-8",
+    )
+    assert main([]) == EXIT_FAILURE
+
+
+def test_one_block_contains_one_logical_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(checker, "PAGES_DIRS", [tmp_path])
+    page = tmp_path / "bad.md"
+    page.write_text(
+        "# Bad\n\n<!-- run-check:bad exec=cli -->\n```bash\n"
+        "vmaf -r a -d b\n jq . report.json\n```\n",
+        encoding="utf-8",
+    )
+    assert main([]) == EXIT_FAILURE
+
+
 def test_ffmpeg_probe_separates_conversion_from_the_filter_build(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -122,6 +197,34 @@ def test_ffmpeg_probe_separates_conversion_from_the_filter_build(
     assert calls[-1][-1] == "filter=vmafx"
 
 
+@pytest.mark.parametrize("flag", ["-filter_complex", "-vf"])
+def test_ffmpeg_probe_reads_filter_argument_after_flag(
+    monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str], allowed: list[str]) -> types.SimpleNamespace:
+        calls.append(cmd)
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(checker, "_safe_run", fake_run)
+    argv = ["ffmpeg", flag, "libvmaf=model=version=vmaf_v0.6.1"]
+    assert checker._ffmpeg_probe(argv)[0] is True
+    assert calls == [["ffmpeg", "-hide_banner", "-h", "filter=libvmaf"]]
+
+
+def test_ffmpeg_probe_uses_documented_encoder_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str], allowed: list[str]) -> types.SimpleNamespace:
+        calls.append(cmd)
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(checker, "_safe_run", fake_run)
+    assert checker._ffmpeg_probe(["ffmpeg", "-c:v", "libx265"])[0] is True
+    assert calls == [["ffmpeg", "-hide_banner", "-h", "encoder=libx265"]]
+
+
 def test_execute_runs_cli_and_skips_ffmpeg(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -148,7 +251,9 @@ def test_execute_runs_cli_and_skips_ffmpeg(
     monkeypatch.setattr(
         checker, "PAGES_DIRS", [checker.PAGES_DIRS[0]]
     )  # tutorials only, fewer blocks
-    argv = ["--execute", "--bin", str(tmp_path / "stub-vmafx")]
+    stub = tmp_path / "stub-vmafx"
+    stub.touch()
+    argv = ["--execute", "--bin", str(stub)]
     code = main(argv)
     out = capsys.readouterr().out
     assert "OK t1-score" in out
@@ -169,12 +274,34 @@ def test_execute_without_any_toolchain_fails(
     assert main(argv) == EXIT_FAILURE
 
 
+def test_execute_fails_when_cli_blocks_have_no_binary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    blocks = [
+        checker.Block("cli", "cli", "vmaf -r a -d b\n", "fake.md"),
+        checker.Block("encode", "ffmpeg", "ffmpeg -version\n", "fake.md"),
+    ]
+    monkeypatch.setattr(
+        checker, "_run_block", lambda block, binary: (block.exec_class == "ffmpeg", None)
+    )
+    failures = checker._execute_blocks(types.SimpleNamespace(), blocks, None)
+    assert any("no vmaf binary resolved" in failure for failure in failures)
+
+
 def test_relative_cli_binary_is_made_absolute(tmp_path: Path) -> None:
-    args = argparse.Namespace(bin=str(tmp_path / "build" / "tools" / "vmaf"))
+    binary = tmp_path / "build" / "tools" / "vmaf"
+    binary.parent.mkdir(parents=True)
+    binary.touch()
+    args = argparse.Namespace(bin=str(binary))
     resolved = checker._resolve_cli_binary(args)
     assert resolved is not None
     assert Path(resolved).is_absolute()
     assert Path(resolved) == (tmp_path / "build" / "tools" / "vmaf").resolve()
+
+
+def test_missing_cli_binary_does_not_resolve(tmp_path: Path) -> None:
+    args = argparse.Namespace(bin=str(tmp_path / "missing" / "vmaf"))
+    assert checker._resolve_cli_binary(args) is None
 
 
 def test_number_scan_ignores_html_comments_and_fences() -> None:
@@ -184,7 +311,62 @@ def test_number_scan_ignores_html_comments_and_fences() -> None:
         "```text\n91.74213 inside a fence\n```\n\n"
         "The recorded value is 94.32301.\n"
     )
-    assert checker.NUMBER_RE.findall(checker._number_scan_text(text)) == ["94.32301"]
+    assert checker.NUMBER_RE.findall(checker._number_scan_text(text)) == [
+        "91.74213",
+        "94.32301",
+    ]
+
+
+def test_wrong_number_in_output_fence_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(checker, "PAGES_DIRS", [tmp_path])
+    monkeypatch.setattr(checker, "SNAPSHOTS", [])
+    page = tmp_path / "fake.md"
+    page.write_text(
+        "# Fake\n\n<!-- run-check:x exec=cli -->\n"
+        "```bash\nvmaf -r a -d b\n```\n\n"
+        "```text\n{'mean': 94.92301}\n```\n",
+        encoding="utf-8",
+    )
+    assert main([]) == EXIT_FAILURE
+
+
+def test_execute_uses_isolated_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(checker, "PAGES_DIRS", [tmp_path])
+    (tmp_path / "fake.md").write_text(
+        "# Fake\n\n<!-- run-check:x exec=cli -->\n```bash\nvmaf -r a -d b\n```\n",
+        encoding="utf-8",
+    )
+    seen_cwds: list[str] = []
+
+    def fake_run(
+        cmd: list[str],
+        allowed_executables: list[str],
+        capture_output: bool,
+        text: bool,
+        timeout_seconds: float,
+        cwd: str | None = None,
+    ) -> types.SimpleNamespace:
+        assert cwd is not None
+        seen_cwds.append(cwd)
+        assert (Path(cwd) / "testdata").exists()
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(checker, "run_command", fake_run)
+    stub = tmp_path / "stub-vmafx"
+    stub.touch()
+    assert main(["--execute", "--bin", str(stub)]) == EXIT_SUCCESS
+    assert seen_cwds
+    assert all(Path(cwd) != checker.ROOT for cwd in seen_cwds)
+
+
+def test_invalid_utf8_page_is_reported_without_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(checker, "PAGES_DIRS", [tmp_path])
+    (tmp_path / "invalid.md").write_bytes(b"# invalid\n\xff\n")
+    assert main([]) == EXIT_UNREADABLE
 
 
 def test_number_scan_boundaries() -> None:
