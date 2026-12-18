@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import gc
 import json
+import subprocess
 import sys
 import threading
 import time
@@ -131,6 +132,21 @@ def test_failed_report_still_records_version(tmp_path: Path) -> None:
     assert result.exit_status == 1
 
 
+def test_stale_report_is_removed_before_failed_run(tmp_path: Path) -> None:
+    report = tmp_path / "vmaf.json"
+    _write_report(["vmaf", "--output", str(report)], version=REPORT_VERSION)
+
+    def _runner(cmd: list[str], **kw: Any) -> Any:
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    result = run_score(
+        _request(tmp_path), vmaf_bin="vmaf-stale-report", runner=_runner, workdir=tmp_path
+    )
+    assert result.vmaf_binary_version == "unknown"
+    assert result.exit_status == 1
+    assert not report.exists()
+
+
 def test_probe_is_bounded_and_empty_results_are_retried(tmp_path: Path) -> None:
     binary = tmp_path / "vmaf"
     binary.write_text("one", encoding="utf-8")
@@ -244,6 +260,48 @@ def test_probe_drain_is_bounded_when_descendant_holds_pipes() -> None:
     # The grandchild exits next; the readers then reach EOF and must leave no pipe open.
     time.sleep(3.0)
     gc.collect()
+
+
+class _BlockingProbePipe:
+    def __init__(self) -> None:
+        self.started = threading.Event()
+        self.closed = threading.Event()
+
+    def read(self, _size: int) -> bytes:
+        self.started.set()
+        self.closed.wait(2.0)
+        raise ValueError("probe pipe closed")
+
+    def close(self) -> None:
+        self.closed.set()
+
+
+class _TimedOutProbeProcess:
+    def __init__(self) -> None:
+        self.stdout = _BlockingProbePipe()
+        self.stderr = _BlockingProbePipe()
+        self.returncode = -9
+
+    def wait(self, timeout: float | None = None) -> None:
+        if timeout is not None:
+            raise subprocess.TimeoutExpired(["probe"], timeout)
+
+    def kill(self) -> None:
+        return None
+
+
+def test_probe_drain_closes_blocked_pipes_at_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    process = _TimedOutProbeProcess()
+    monkeypatch.setattr(score_module, "_VERSION_PROBE_DRAIN_S", 0.05)
+    monkeypatch.setattr(score_module.subprocess, "Popen", lambda argv, **kwargs: process)
+
+    completed = _run_probe_process(["probe", "--version"], 0.01)
+
+    assert completed.returncode == -9
+    assert process.stdout.closed.is_set()
+    assert process.stderr.closed.is_set()
 
 
 def test_probe_single_flight_python(tmp_path: Path) -> None:

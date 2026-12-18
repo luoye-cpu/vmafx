@@ -211,7 +211,7 @@ func BuildFFmpegCommand(req EncodeRequest, ffmpegBin string) ([]string, error) {
 // normally carries no banner at all. VMAFx mode spells it `VMAFX version`,
 // hence the optional `X`. See VMAFVersionFromReport and ProbeVMAFVersion for
 // the two reads that do work on a piped run (#3733).
-var vmafVersionRE = regexp.MustCompile(`VMAFX? version[: ]+(\S+)`)
+var vmafVersionRE = regexp.MustCompile(`(?m)^VMAFX? version[: ]+(\S+)`)
 
 // versionTokenRE accepts a bare version-shaped token: optional `v` prefix,
 // digits, and a dot. A lone number or a stray word containing a digit is not
@@ -402,7 +402,7 @@ func resolveVMAFVersion(ctx context.Context, reportVersion, stderr, vmafBin stri
 	if reportVersion != "" {
 		return reportVersion
 	}
-	if m := vmafVersionRE.FindStringSubmatch(stderr); m != nil {
+	if m := vmafVersionRE.FindStringSubmatch(stderr); m != nil && isVersionToken(m[1]) {
 		return m[1]
 	}
 	if probed := ProbeVMAFVersion(ctx, vmafBin, run); probed != "" {

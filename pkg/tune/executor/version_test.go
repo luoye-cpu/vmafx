@@ -99,6 +99,24 @@ func TestRunScoreAcceptsVMAFXBanner(t *testing.T) {
 	}
 }
 
+func TestResolveVMAFVersionRejectsEmbeddedOrMalformedBanner(t *testing.T) {
+	t.Parallel()
+
+	run := func(_ context.Context, _ []string) (CommandResult, error) {
+		return CommandResult{ExitCode: 1}, nil
+	}
+	for _, stderr := range []string{
+		"diagnostic path VMAFX version 3.2.1\n",
+		"VMAFX version x.yuv\n",
+	} {
+		if got := resolveVMAFVersion(
+			context.Background(), "", stderr, "vmaf-banner-invalid", run,
+		); got != "unknown" {
+			t.Errorf("resolveVMAFVersion(%q) = %q, want unknown", stderr, got)
+		}
+	}
+}
+
 // TestRunScoreProbesVersionWhenNoReportExists covers the crash row: scoring
 // failed before a report was written, so the `--version` probe supplies the
 // value and the row records which binary actually ran.

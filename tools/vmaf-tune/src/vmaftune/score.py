@@ -210,20 +210,32 @@ def parse_version_text(text: str) -> str:
     return ""
 
 
+def _close_probe_stream(stream: Any) -> None:
+    """Close a probe pipe, tolerating a concurrent or repeated close."""
+    try:
+        stream.close()
+    except (OSError, ValueError):
+        return
+
+
 def _drain_probe_stream(stream: Any, chunks: list[bytes], limit: int) -> None:
     """Drain a pipe, retaining only the first ``limit`` bytes."""
     total = 0
-    chunk = stream.read(8192)
-    while chunk:
-        if total < limit:
-            take = min(len(chunk), limit - total)
-            chunks.append(chunk[:take])
-            total += take
+    try:
         chunk = stream.read(8192)
-    # The reader owns its pipe: close it at EOF so a descendant that
-    # outlives the probe cannot leave the file to the GC and turn a
-    # later test into a ResourceWarning failure.
-    stream.close()
+        while chunk:
+            if total < limit:
+                take = min(len(chunk), limit - total)
+                chunks.append(chunk[:take])
+                total += take
+            chunk = stream.read(8192)
+    except (OSError, ValueError):
+        # The owner closes a blocked pipe when the drain deadline expires.
+        return
+    finally:
+        # The reader owns its pipe: close it at EOF or after an interrupted
+        # read so a descendant cannot leave the file to the GC.
+        _close_probe_stream(stream)
 
 
 def _run_probe_process(argv: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
@@ -264,9 +276,18 @@ def _run_probe_process(argv: list[str], timeout: float) -> subprocess.CompletedP
     deadline = time.monotonic() + _VERSION_PROBE_DRAIN_S
     for reader in readers:
         reader.join(timeout=max(0.0, deadline - time.monotonic()))
-    if not any(reader.is_alive() for reader in readers):
-        proc.stdout.close()
-        proc.stderr.close()
+    if any(reader.is_alive() for reader in readers):
+        # Closing the streams interrupts readers blocked by a descendant that
+        # inherited the pipes. The reader owns the eventual close as well, so
+        # this is safe when it wakes from read() with a closed stream.
+        _close_probe_stream(proc.stdout)
+        _close_probe_stream(proc.stderr)
+        close_deadline = time.monotonic() + _VERSION_PROBE_DRAIN_S
+        for reader in readers:
+            reader.join(timeout=max(0.0, close_deadline - time.monotonic()))
+    else:
+        _close_probe_stream(proc.stdout)
+        _close_probe_stream(proc.stderr)
     # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit -- CompletedProcess is a value object, not a process launch.
     return subprocess.CompletedProcess(
         argv,
@@ -704,6 +725,9 @@ def _run_vmaf_once(
     backend: str | None,
 ) -> ScoreResult:
     """Run the vmaf command once and fold its output into a ScoreResult."""
+    # A reused workdir may contain a report from an earlier binary. Remove it
+    # before scoring so a failed run cannot inherit stale provenance or scores.
+    json_path.unlink(missing_ok=True)
     cmd = build_vmaf_command(req, json_path, vmaf_bin=vmaf_bin, backend=backend)
     started = time.monotonic()
     completed = runner_fn(cmd, capture_output=True, text=True, check=False)
