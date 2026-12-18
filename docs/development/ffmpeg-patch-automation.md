@@ -62,8 +62,8 @@ default $S = 120$). `scripts/ci/ffmpeg_patch_stack.py` gives the script
 
 Whatever the verify mode, the script also downloads the release's `SHA256SUMS`,
 prints the tarball's sha256 next to the line it lists and refuses a difference
-(`FFMPEG_FIX_SERIES_SUMS_URL` names another location; a `FFMPEG_FIX_SERIES_URL`
-override skips this unless it is set).
+(`FFMPEG_FIX_SERIES_SUMS_URL` names another location for the checksum manifest;
+with the canonical release URL, cosign still verifies the release signature).
 
 With the default `FFMPEG_FIX_SERIES_VERIFY=auto` the signature is checked when
 cosign is installed; the script's one-line summary says whether it was. The
@@ -249,8 +249,8 @@ A compatible candidate produces a unified patch containing only `ffmpeg-patches/
 changes and a receipt with `candidate_shared` (series tag, SHA256, base tag and
 commit) and `verified_candidates`. `build-config.env` and Docker pins are never
 part of the proposal. No newer stable release, or a completed inspection finding
-no compatible series, yields an explicit `reason_code`/`reason` and an empty
-proposal. An incompatible-series no-op also prints a workflow warning.
+no compatible series, yields an explicit `reason_code`/`reason` and no proposal
+file. An incompatible-series no-op also prints a workflow warning.
 
 A scan conflict or any verification error fails and retains diagnostics. The
 artifact is evidence for maintainer review, not an automatic Renovate update or
@@ -264,13 +264,16 @@ for 14 days, containing:
 - the command log;
 - `source-revision.txt`;
 - `worktree-status.txt`;
-- `proposed-refresh.patch` (empty for an explicit no-op).
+- `proposed-refresh.patch` when the receipt status is `proposed`.
 
-The proposal is restricted to `ffmpeg-patches/`. Review it against the recorded
-source revision, apply it on an isolated branch with `git apply --check` first,
-then move all four pins (`FFMPEG_TAG`, `FFMPEG_COMMIT`, `FFMPEG_FIX_SERIES_TAG`,
-`FFMPEG_FIX_SERIES_SHA256`) to the receipt's candidate values. Run `--refresh` to
-update Docker mirrors and replay the newly configured release, then `--check`.
+Read `receipt.json` first. A `no-op` status with a `reason_code` and no
+`candidate_shared` value ends the review; there is no proposal to apply. For a
+`proposed` result, review the patch against the recorded source revision and
+apply it on an isolated branch with `git apply --check` first. Then move all
+four pins (`FFMPEG_TAG`, `FFMPEG_COMMIT`, `FFMPEG_FIX_SERIES_TAG`,
+`FFMPEG_FIX_SERIES_SHA256`) to the receipt's candidate values. Run `--refresh`
+to update Docker mirrors and replay the newly configured release, then
+`--check`.
 This workflow supports human review of a future FFmpeg base. Same-base automated
 shared-series updates remain the signed compatibility-index and Renovate work
 tracked in issue #3313; the scan does not implement that datasource or manager.

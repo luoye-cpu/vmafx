@@ -206,13 +206,13 @@ class Replay:
         for setting in REPLAY_MAINTENANCE:
             self.prefix.extend(("-c", setting))
 
-    def git(self, *args: str) -> str:
-        return self.run_git(["-C", str(self.checkout)], *args)
+    def git(self, *args: str, timeout: float = 180) -> str:
+        return self.run_git(["-C", str(self.checkout)], *args, timeout=timeout)
 
     def cache_git(self, cache: Path, *args: str, timeout: int = 180) -> str:
         return self.run_git(["--git-dir", str(cache)], *args, timeout=timeout)
 
-    def run_git(self, location: list[str], *args: str, timeout: int = 180) -> str:
+    def run_git(self, location: list[str], *args: str, timeout: float = 180) -> str:
         command = [*self.prefix, *location, *args]
         # Fixed Git executable/subcommands and argument lists; no shell expansion.
         result = run_command(
@@ -251,7 +251,7 @@ class Replay:
         """Apply the pinned shared fix series to the checkout, as every build does."""
         self.shared_command(repo, ["apply", "--method", "am", str(self.checkout)])
 
-    def shared_command(self, repo: Path, args: list[str], timeout: float | None = None) -> None:
+    def shared_command(self, repo: Path, args: list[str], deadline: float | None = None) -> None:
         """Run the single shared-series verifier with bounded diagnostics."""
         bash = shutil.which("bash")
         if sys.platform == "win32":
@@ -265,18 +265,28 @@ class Replay:
         # The shell helper launches its own Git, outside the command prefix.
         for setting in REPLAY_MAINTENANCE:
             key, value = setting.split("=", 1)
-            self.git("config", "--local", "--replace-all", key, value)
+            config_timeout = 180.0
+            if deadline is not None:
+                config_timeout = min(config_timeout, candidates.remaining_seconds(deadline))
+            self.git("config", "--local", "--replace-all", key, value, timeout=config_timeout)
+        command_timeout = (
+            candidates.remaining_seconds(deadline)
+            if deadline is not None
+            else shared_series_timeout_seconds(self.environment)
+        )
         result = run_command(
             [bash, str(SHARED_SERIES_SCRIPT), *args],
             allowed_executables=(bash,),
             env={**self.environment, "BUILD_CONFIG": str(repo / "build-config.env")},
             text=True,
             capture_output=True,
-            timeout_seconds=timeout or shared_series_timeout_seconds(self.environment),
+            timeout_seconds=command_timeout,
             max_output_bytes=16 * 1_048_576,
         )
         with (self.output / "replay.log").open("a") as log:
             log.write(f"$ {SHARED_SERIES_SCRIPT.name} {args[0]}\n{result.stdout}{result.stderr}")
+        if deadline is not None:
+            candidates.remaining_seconds(deadline)
         if result.returncode:
             raise RuntimeError(
                 f"shared FFmpeg fix series failed: {result.stderr.strip() or result.stdout.strip()}"
@@ -303,8 +313,8 @@ def _lock_once(handle: IO[bytes], acquire: bool) -> None:
         import msvcrt  # noqa: PLC0415 - platform-specific
 
         handle.seek(0)
-        mode = msvcrt.LK_NBLCK if acquire else msvcrt.LK_UNLCK  # type: ignore[attr-defined]
-        msvcrt.locking(handle.fileno(), mode, 1)  # type: ignore[attr-defined]
+        mode = msvcrt.LK_NBLCK if acquire else msvcrt.LK_UNLCK
+        msvcrt.locking(handle.fileno(), mode, 1)
     else:
         import fcntl  # noqa: PLC0415 - platform-specific
 
@@ -877,8 +887,8 @@ def proposed_patch(repo: Path, updates: dict[Path, bytes]) -> bytes:
         if original.replace(b"\r\n", b"\n") == candidate:
             continue
         try:
-            before = original.decode("utf-8").splitlines(keepends=True)
-            after = candidate.decode("utf-8").splitlines(keepends=True)
+            before = _split_lf_lines(original.decode("utf-8"))
+            after = _split_lf_lines(candidate.decode("utf-8"))
         except UnicodeDecodeError as error:
             raise ValueError(f"artifact-only proposal cannot render binary file: {path}") from error
         diff = difflib.unified_diff(
@@ -892,6 +902,17 @@ def proposed_patch(repo: Path, updates: dict[Path, bytes]) -> bytes:
                 line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
             )
     return "".join(chunks).encode("utf-8")
+
+
+def _split_lf_lines(text: str) -> list[str]:
+    """Split only on LF so Unicode separators remain part of their source line."""
+    parts = text.split("\n")
+    has_final_lf = parts[-1] == ""
+    if has_final_lf:
+        parts.pop()
+    if not parts:
+        return []
+    return [f"{part}\n" for part in parts[:-1]] + [parts[-1] + ("\n" if has_final_lf else "")]
 
 
 class PendingWrites(TypedDict):
@@ -918,7 +939,7 @@ def settle_updates(
     }
     selected = artifact_updates if artifact_only else updates
     changed = [
-        str(path.relative_to(repo))
+        path.relative_to(repo).as_posix()
         for path, data in selected.items()
         if not path.exists() or read_repo_text_bytes(path) != data.replace(b"\r\n", b"\n")
     ]
@@ -930,7 +951,8 @@ def settle_updates(
     if artifact_only:
         if output is None:
             raise ValueError("artifact-only mode requires an output directory")
-        (output / "proposed-refresh.patch").write_bytes(proposed_patch(repo, artifact_updates))
+        if changed:
+            (output / "proposed-refresh.patch").write_bytes(proposed_patch(repo, artifact_updates))
     elif refresh:
         replace_files(updates, repo=repo)
     elif changed:
@@ -991,19 +1013,21 @@ def scan_candidate(
     """Inspect canonical signed releases; verification errors never mean incompatibility."""
     pins = candidates.pin_values(repo)
     deadline = time.monotonic() + candidates.DISCOVERY_SECONDS
-    tags = candidates.release_tags(pins["FFMPEG_FIX_SERIES_REPO"])
+    tags = candidates.release_tags(
+        pins["FFMPEG_FIX_SERIES_REPO"], candidates.remaining_seconds(deadline)
+    )
     if len(tags) > candidates.RELEASE_LIMIT:
         raise ValueError("shared-series release limit exceeded")
     receipt["verified_candidates"] = []
     directory = replay.checkout / ".git" / "candidate"
     for tag in tags:
+        candidates.remaining_seconds(deadline)
         pins["FFMPEG_FIX_SERIES_TAG"] = tag
         candidates.write_config(directory, pins, target_tag, target)
         unpacked = directory / tag
-        replay.shared_command(
-            directory, ["inspect", str(unpacked)], candidates.remaining_seconds(deadline)
-        )
+        replay.shared_command(directory, ["inspect", str(unpacked)], deadline)
         candidate = candidates.metadata(unpacked)
+        candidates.remaining_seconds(deadline)
         if candidate["tag"] != tag:
             raise ValueError("inspected shared-series tag differs from requested release")
         receipt["verified_candidates"].append(candidate)

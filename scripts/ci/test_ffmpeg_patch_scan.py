@@ -10,6 +10,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr
 from io import StringIO
@@ -189,7 +190,10 @@ set -euo pipefail
         checkout = self.root / "checkout"
         (checkout / ".git" / "candidate").mkdir(parents=True)
 
-        def shared_command(_directory: object, args: list[str], _timeout: float) -> None:
+        deadlines: list[float] = []
+
+        def shared_command(_directory: object, args: list[str], deadline: float) -> None:
+            deadlines.append(deadline)
             destination = Path(args[-1])
             destination.mkdir(parents=True, exist_ok=True)
             (destination / "verified.env").write_text(
@@ -207,6 +211,8 @@ set -euo pipefail
             self.assertRaisesRegex(ValueError, "inspected shared-series tag differs"),
         ):
             stack.scan_candidate(replay, self.fixture.repo, "n9.1", "b" * 40, {})
+        self.assertEqual(len(deadlines), 1)
+        self.assertGreater(deadlines[0], time.monotonic())
 
     def test_invalid_sha256_pins_are_refused(self) -> None:
         config = self.fixture.repo / "build-config.env"
@@ -276,7 +282,7 @@ set -euo pipefail
         self.assertEqual(result["status"], "no-op")
         self.assertEqual(result["reason_code"], "no-compatible-series")
         self.assertEqual(len(result["verified_candidates"]), 2)
-        self.assertEqual((self.fixture.output / "proposed-refresh.patch").read_bytes(), b"")
+        self.assertFalse((self.fixture.output / "proposed-refresh.patch").exists())
 
     def test_checkout_cleanup_failure_leaves_no_proposal(self) -> None:
         """A failed scan cleanup must not leave a stale or empty proposal."""
@@ -298,30 +304,50 @@ set -euo pipefail
         self.assertEqual(result["reason_code"], "no-new-release")
         self.assertIn("cosign verified", (self.fixture.output / "replay.log").read_text())
 
-    def test_bad_signature_checksum_download_and_replay_fail_closed(self) -> None:
+    def test_checksum_mirror_keeps_ordinary_signature_verification(self) -> None:
+        config = self.fixture.repo / "build-config.env"
+        config_text = "\n".join(
+            line
+            for line in config.read_text().splitlines()
+            if not line.startswith("FFMPEG_FIX_SERIES_URL=")
+        ) + "\n"
+        config.write_text(
+            config_text
+            + f'FFMPEG_FIX_SERIES_SUMS_URL="file://{self.assets / "v0.1.0/SHA256SUMS"}"\n'
+        )
+        result = self.scan([])
+        self.assertEqual(result["reason_code"], "no-new-release")
+        self.assertIn("cosign verified", (self.fixture.output / "replay.log").read_text())
+
+    def test_bad_signature_fails_closed_with_specific_error(self) -> None:
         target = self.new_base()
-        for failure in ("signature", "checksum", "download"):
-            with self.subTest(failure=failure):
-                self.create_release("v0.2.0", "n9.1", target, "candidate-shared")
-                directory = self.assets / "v0.2.0"
-                if failure == "signature":
-                    (directory / "SHA256SUMS").write_text("forged checksum manifest\n")
-                elif failure == "checksum":
-                    (directory / "ffmpeg-patches-v0.2.0.tar.gz").write_bytes(b"bad archive")
-                else:
-                    (directory / "SHA256SUMS.sigstore.json").unlink()
-                self.assert_failed_scan()
-        # A real local integration conflict is still a failed replay.
-        self.fixture.git(self.fixture.upstream, "tag", "-d", "n9.1")
+        self.create_release("v0.2.0", "n9.1", target, "candidate-shared")
+        (self.assets / "v0.2.0/SHA256SUMS.sigstore.json").write_bytes(b"bad bundle")
+        self.assert_failed_scan("cosign refused SHA256SUMS")
+
+    def test_bad_checksum_fails_closed_with_specific_error(self) -> None:
+        target = self.new_base()
+        self.create_release("v0.2.0", "n9.1", target, "candidate-shared")
+        archive = self.assets / "v0.2.0/ffmpeg-patches-v0.2.0.tar.gz"
+        archive.write_bytes(archive.read_bytes() + b"tampered")
+        self.assert_failed_scan("sha256")
+
+    def test_missing_signature_download_fails_closed_with_specific_error(self) -> None:
+        target = self.new_base()
+        self.create_release("v0.2.0", "n9.1", target, "candidate-shared")
+        (self.assets / "v0.2.0/SHA256SUMS.sigstore.json").unlink()
+        self.assert_failed_scan("download failed")
+
+    def test_replay_conflict_fails_closed(self) -> None:
         target = self.new_base(conflict=True)
         self.create_release("v0.2.0", "n9.1", target, "candidate-shared")
-        self.assert_failed_scan()
+        self.assert_failed_scan("git am failed")
 
-    def assert_failed_scan(self) -> None:
+    def assert_failed_scan(self, message: str) -> None:
         self.fixture.output.mkdir(exist_ok=True)
         (self.fixture.output / "proposed-refresh.patch").write_bytes(b"stale proposal")
         before = self.fixture.contents()
-        with self.assertRaises(RuntimeError):
+        with self.assertRaisesRegex(RuntimeError, message):
             self.scan(["v0.2.0"])
         receipt = json.loads((self.fixture.output / "receipt.json").read_text())
         self.assertEqual(receipt["status"], "failed")
@@ -366,6 +392,19 @@ class ProposalBoundaries(unittest.TestCase):
         f.git(f.repo, "apply", str(proposal))
         for path, content in updates.items():
             self.assertEqual(path.read_bytes(), content)
+
+    def test_unicode_separator_stays_inside_a_patch_line(self) -> None:
+        f = fixtures.RealReplay()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        original = f.repo / "ffmpeg-patches/README.md"
+        original.write_bytes("before\u2028without LF\nunchanged\n".encode())
+        updates = {original: "after\u2028without LF\nunchanged\n".encode()}
+        proposal = f.root / "unicode-separator.patch"
+        proposal.write_bytes(stack.proposed_patch(f.repo, updates))
+        f.git(f.repo, "apply", "--check", str(proposal))
+        f.git(f.repo, "apply", str(proposal))
+        self.assertEqual(original.read_bytes(), updates[original])
 
 
 if __name__ == "__main__":

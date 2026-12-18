@@ -275,7 +275,7 @@ class FFmpegWorkflowContract(unittest.TestCase):
             self.workflow,
         )
 
-    def test_refresh_retains_proposal_even_on_failure(self) -> None:
+    def test_refresh_retains_diagnostics_and_conditional_proposal(self) -> None:
         record = _step(self.refresh, "Record proposed refresh")
         upload = _step(self.refresh, "Retain refresh proposal")
         self.assertIn("if: always()", record)
@@ -284,7 +284,8 @@ class FFmpegWorkflowContract(unittest.TestCase):
         self.assertNotIn("git diff --binary >", record)
         self.assertIn("source-revision.txt", record)
         self.assertLess(record.index("source-revision.txt"), record.index("test -f"))
-        self.assertIn('if [ "$SCAN_OUTCOME" = success ]; then', record)
+        self.assertIn('if [ "$SCAN_OUTCOME" = success ] && grep -q', record)
+        self.assertIn('grep -q \'"status": "proposed"\'', record)
         self.assertIn("SCAN_OUTCOME: ${{ steps.refresh.outcome }}", record)
         self.assertIn("worktree-status.txt", record)
         self.assertIn("if: ${{ (always()) && env.GITEA_ACTIONS != 'true' }}", upload)
@@ -547,7 +548,7 @@ def _setup_cosign_test_fixture(p: Path, record: Path) -> dict[str, str]:
         if not k.startswith("FFMPEG_FIX_SERIES_") and k != "TUF_ROOT"
     }
     env.update(
-        PATH=f"{bin_dir}:{env.get('PATH', '')}",
+        PATH=f"{bin_dir}{os.pathsep}{env.get('PATH', '')}",
         BUILD_CONFIG=str(config),
         FFMPEG_FIX_SERIES_CACHE="none",
         FFMPEG_FIX_SERIES_VERIFY="cosign",
