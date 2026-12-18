@@ -1215,6 +1215,9 @@ static char *test_model_conversion_target_rejects_bad_resolution(void)
         int err = load_model_with_block(&model, block);
         if (model)
             vmaf_model_destroy(model);
+        /* -EIO is a fixture or setup failure (read/splice), not the parser's
+         * rejection: fail it distinctly instead of counting it as a rejection. */
+        mu_assert("the model fixture loaded", err != -EIO);
         mu_assert("a bad resolution should be rejected", err);
     }
 
