@@ -57,7 +57,9 @@ make_repo() {
   git -C "$repo" init -q
   mkdir -p "$repo/core/src/feature" "$repo/scripts/ci"
   for src_path in "$@"; do
-    if [[ "${TOPLEVEL:-0}" == 1 ]]; then
+    if [[ "${NONASCII:-0}" == 1 ]]; then
+      relpath="core/src/feature/café_${i}.c"
+    elif [[ "${TOPLEVEL:-0}" == 1 ]]; then
       relpath="core/src/fixture_${i}.c"
     else
       relpath="core/src/feature/fixture_${i}.c"
@@ -281,6 +283,12 @@ FILTER=broken run_test "a failing mirror filter fails the gate" error "$new_head
 # T10: a file directly under core/src/ is in scope. With the old pathspec the
 # gate found no files and skipped; with ':(glob)' it must report the function.
 TOPLEVEL=1 run_test "an assert-less function directly under core/src/ is a finding" \
+  finding "$toplevel_no_assert_file"
+
+# T11: a tracked file with a non-ASCII name is scanned, not skipped. Git
+# quotes such paths by default (core.quotePath), and the quoted form fails the
+# `[ -f ]` check, so the file silently dropped out of the scan.
+NONASCII=1 run_test "an assert-less file with a non-ASCII name is a finding" \
   finding "$toplevel_no_assert_file"
 
 # ---------------------------------------------------------------------------
