@@ -35,6 +35,21 @@ and the required Standards job therefore invoke `standardsctl dedupe scan .`
 explicitly. A finding is a hard failure; there is no origin, generated-code or
 historical-debt exemption.
 
+The scan reads Go production sources only. On the pinned engine,
+`standardsctl dedupe scan --json .` reports `"partial": true` and counts the
+files it skipped per language under `unscanned`, so a duplicate in any other
+language, C, C++, CUDA, Python, Rust and shell included, does not fail the
+gate. Files ending in `_test.go` and every file inside a directory named
+`testdata`, at any depth and in any language, are neither scanned nor counted
+under `unscanned` (the engine's `IsGoTestSurface` rule), so a duplicate there
+does not fail the gate and does not set `"partial"`. With an identical
+function in `a.go` and `a_test.go` (or `testdata/b.go`),
+`standardsctl dedupe scan --json .` scans one file and reports
+`"partial": false`. A planted pair of identical functions fails the scan when
+it sits in two non-test Go files and passes it in Python and C; the
+measurement is in
+[issue 1256](https://github.com/vidiko/vmafx/issues/1256#issuecomment-7085415033).
+
 | Topic | Page |
 | --- | --- |
 | Configure a lint build, read receipts, cppcheck models | [Local lint](local-lint.md) |
@@ -366,8 +381,9 @@ python3 scripts/ci/plan-ci-impact.py --event pull_request \
 ```
 
 The planner diffs the event's exact revisions (the merge-base of head and base
-for a PR, the exact `before..head` for a push) and maps the changed paths onto
-the selectors declared in `.github/ci-impact.json`. There are 27 selectors:
+for a PR, the exact `before..head` for a push, the exact group `base..head`
+for a merge group) and maps the changed paths onto the selectors declared in
+`.github/ci-impact.json`. There are 27 selectors:
 
 | Selector | Owns | Gates |
 | --- | --- | --- |
@@ -544,6 +560,17 @@ each queue entry runs these workflows on a synthetic
 `refs/heads/gh-readonly-queue/master/...` ref. Before it is on, nothing changes
 for pull requests.
 
+The queue builds at most two queued pull requests at once
+(`max_entries_to_build: 2`). A third waits for a build slot. The merge limit
+(`max_entries_to_merge: 5`) allows up to five pull requests to merge together
+after checks pass. Each queued build runs about 169 jobs on an organisation
+pool of 60 concurrent jobs. With five builds running at once on 2026-12-09,
+jobs for one queued pull request waited a median of 60 minutes for a runner.
+When that pull request failed at the head of the queue, the four behind it
+rebuilt. A maintainer applies both values to the master ruleset through the API
+and reads them back. See the [repository security policy](../../.github/repository-security-policy.json)
+and [ADR-3660](../adr/3660-apt-retry-window-and-queue-bound.md).
+
 Same-repository pull requests follow
 [ADR-3556](../adr/3556-merge-queue-merge-group.md): adding to the queue
 requires repository write access, maintainers pin the head with
@@ -570,12 +597,37 @@ probes and hosted ARC routing provide a second barrier against an enqueue
 mistake. Workflow-token access to `mergeQueue` remains unproven until the first
 live merge group; lookup failures fail closed.
 
+Fork workflow runs waiting in `action_required` are approved through the
+merge-train guard (pass `--apply` to mutate; there is no override flag):
+
+```bash
+python3 scripts/dev/merge_train_guard.py approve-fork-runs <number> --reviewed-head <sha> --state-dir .claude/mergetrain
+```
+
+The guard verifies that the pull request is open against `master`, unpaused,
+unheld, cross-repository, and at live head `<sha>`, then reads one 100-run page
+each for `head_sha=<sha>`, `event=merge_group&status=queued`, and
+`event=merge_group&status=in_progress`, plus one 100-job page
+(`actions/runs/<id>/jobs`) for each in-progress `merge_group` run (refusing any
+full page of 100 runs or jobs as an incomplete inventory). It selects only
+`conclusion == "action_required"` runs on `<sha>` and refuses `--apply` when any
+queued `merge_group` run or `queued` job of an in-progress `merge_group` run has
+`created_at` older than 30 minutes (`MERGE_GROUP_STARVED_MINUTES = 30`), naming
+the oldest starved run or job (with its run ID) and its age; without `--apply`
+it prints the plan and queue state and returns `1` when starved or `0` otherwise
+(`--apply` also returns `1` if any `POST .../approve` call fails or times out).
+Approving fork `pull_request` runs in bulk otherwise fills the Actions runner
+backlog ahead of `merge_group` builds and starves the merge queue, the
+repository's only landing path.
+
 - The workflow contract refuses jobs on `merge_group` that read a secret other
   than `GITHUB_TOKEN` or run self-hosted without an exclusion or the provenance
   guard in `.github/actions/runner-probe/action.yml`.
-- Every `merge_group` run executes tier `full` (`scripts/ci/ci_tier.py`) and
-  the full impact plan (`scripts/ci/plan-ci-impact.py` emits
-  `event-not-routed:merge_group`).
+- Every `merge_group` run executes tier `full` (`scripts/ci/ci_tier.py`), and
+  the impact planner (`scripts/ci/plan-ci-impact.py`) diffs the group's own
+  `base..head` like a push, running the full plan when the base is absent,
+  zero or not an ancestor of the head
+  ([ADR-3657](../adr/3657-merge-group-impact-route.md)).
 - `Required Checks Aggregator` exempts `pullRequestOnly` contexts plus both
   OpenSSF Scorecard gates on `merge_group`: `Scorecard PR Gate` requires a
   pull-request payload and already ran on the pull request, while `Scorecard
@@ -624,7 +676,11 @@ report from a current-edit run whose `display_title` starts with
 `"[<pull_request.updated_at>] "` (set via top-level `run-name:`): other `Rules`
 check suites on the same head SHA are excluded, and the aggregator fails closed
 when `pull_request.updated_at` is missing or when the `Rules` workflow does not
-start for the edit within the 2-minute registration grace. If two edits land in
+start for the edit within the 2-minute registration grace. When the edit's `Rules`
+run exists but waits on fork approval, the aggregator still fails closed and
+names that approval-gated run so a maintainer can approve or re-run it; only an
+unstamped run created at or after the edit time is treated as that current-edit
+run. If two edits land in
 the same second and an aggregator run lists multiple `Rules` runs sharing the
 edit-stamp prefix (in any status), it fails closed at once and asks for another
 pull-request edit or a commit push. To catch a second same-second `Rules` run
@@ -965,6 +1021,33 @@ retirement record (file the ADR, or audit and record the retirement), on a
 retired number that has a file again, and on a fixture number cited outside its
 recorded paths.
 
+A retirement record names the commit that retired its ADR. The gate verifies
+that commit with `git rev-parse --verify --quiet <sha>^{commit}` and accepts a
+successful lookup in either kind of clone. In a complete clone, an absent
+commit gives `retired ADR-NNNN cites commit <sha>, which the full history does
+not hold`. In a shallow clone, an absent commit gives `which this shallow clone
+does not hold` and advice to run `git fetch --unshallow`. Git refuses
+`--unshallow` in a complete repository. A failed lookup names the operation
+and includes Git's diagnostic when available. After reading the shallow status
+the gate looks the commit up once more, so a commit that a concurrent fetch
+adds is accepted. Git output above 32 MiB (`GIT_MAX_OUTPUT_BYTES`) fails the
+gate and names the limit.
+
+### ADR status drift
+
+`scripts/ci/check-adr-status-drift.py` (pre-commit hook
+`check-adr-status-drift`) fails on an ADR whose status is still `Proposed`
+while a commit at least 14 days old cites it in an implementing Conventional
+Commit subject (`feat`, `fix`, `perf`, `refactor`, `build`, `ci`, `test`).
+Accept or supersede the ADR, or add one entry to
+`scripts/ci/adr-status-exceptions.json` (ADR number, file, rule, a reason
+naming the missing part, an expiry date). An expired entry fails, and so does
+one whose ADR no longer drifts (`exception is stale (ADR no longer drifts);
+delete it`). The check refuses every shallow clone before reading any
+commits. It names the clone and advises `git fetch --unshallow` because commits
+below the shallow boundary may explain otherwise stale exceptions. Tests:
+`scripts/ci/tests/test_check_adr_status_drift.py`.
+
 ### Local lint build profile and receipts
 
 `make lint` against a configured build, its receipt directory and the cppcheck
@@ -1244,6 +1327,173 @@ runs), and on 2026-10-23 a `Tidy Ratchet` install took 5.2 minutes and hit the
 (`Tidy Changed`, `Tidy Ratchet`, `Tidy SYCL`, `fuzz`, the three sanitizer jobs)
 gained the same 5 minutes; `clang-tidy-full` already had the headroom.
 
+## vcpkg install of zimg on Windows (2026-12-02)
+
+Every Windows job that builds the library installs zimg and pkgconf with
+`scripts/ci/setup-zimg-windows.ps1`
+([ADR-3396](../adr/3396-zimg-on-by-default.md)). On 2026-12-02 one such install
+hung: the `Build and test the zip (Windows x64-cuda)` job in the merge group of
+pull request 3728 printed `Downloading msys2-coreutils-8.32-5` at 12:24:22Z and
+nothing more until GitHub cancelled it at its 120-minute limit (job
+143457007517).
+
+The script runs each `vcpkg install` attempt as a child process. An attempt
+that runs past `-AttemptSeconds` (default 900) or exits with an error or
+unreadable status goes through the same cleanup before the next attempt, up
+to `-Attempts` in all (default 2). The error for the last attempt gives its
+reason and any available
+exit code. With the defaults, a hung attempt takes about 16 minutes before the
+retry, and two hung attempts take about 32 minutes, plus time to read the
+process table and issue the stops. The step can fail within seconds if both
+attempts exit promptly and cleanup finishes promptly.
+
+While an attempt runs, the script waits up to 2 seconds between reads of the
+process table. The time between observations also includes the time to read
+and walk the table. On Windows, the script holds a process handle before
+reading its parent ID and creation time. `NtQueryInformationProcess` reads
+the parent ID through that handle, which prevents PID reuse. On Linux, one
+`/proc/<pid>/stat` record supplies both the parent ID and the start tick. The
+walk rejects children older than their claimed parent. Polls expand only
+from live identities and retain observed descendants if their parent exits.
+
+The script reads the table once more at the stop and checks each identity
+again before killing the process and its descendants. If the launched root's
+first start-time read fails while it is running, the script still kills it
+and waits through the original launch object. Windows holds its handle from
+before resume. On Linux, the launch object's wait state tracks its own
+child. The identity error still prevents a retry.
+
+After the initial kills, the script makes up to 64 scans for newly visible
+descendants, killing them and holding them for the wait. Windows children
+retain their original parent ID after the parent exits, so held parent
+handles still anchor the scan. After all held Windows handles signal exit,
+the script scans again, kills and waits for any new members, and repeats
+until a post-exit scan finds no new members. Every cleanup scan and wait
+uses the same monotonic `-StopSeconds` allowance (default 60). The Windows CIM
+query uses the whole seconds left, with a minimum of one and a maximum of
+five. With less than one second left, the query still runs with a one-second
+timeout. On every platform, the script rejects scan results that return at
+or after the deadline.
+
+A failed poll or final read still triggers cleanup of known processes.
+Scan errors, unverified identities (including a failed first read of the
+launched root even after it exits), and processes still running after the
+allowance fail the step without retrying. On Linux, a missing stat record
+for the launched root counts as an exit if the original launch object
+confirms it. Every kill error prevents retry,
+even if the target later exits. An `AggregateException` can include a child
+the script never observed. The step reports kill errors with the process ID
+and the error message alongside the attempt's reason.
+
+`vcpkg` can finish on its own between the timed wait and the stop. After
+cleanup, exit code 0 counts as a complete install. A stopped process reports
+another code (-1 on Windows, where .NET stops it through `TerminateProcess`).
+vcpkg writes each download to a part file named after its process ID and renames
+it only once it is complete, so a stopped attempt leaves nothing that the next
+one reads.
+
+On Linux, .NET's tree kill requests a best-effort `SIGSTOP`, lists children,
+sends `SIGKILL`, and repeats for the listed children without waiting for
+exit. The parent can still run until `SIGSTOP` takes effect. The post-kill
+scan can find late children of members that are still live. Linux signals
+non-child processes by PID, which can be reused between the fresh identity
+check and the kill. The `pidfd_open` and
+`pidfd_send_signal` calls would require runtime native interop through
+`Add-Type`. Production runs on Windows, where the handle blocks reuse.
+Scan cost for the revised implementation is unmeasured on Windows.
+
+The default is 1.66 times the slowest healthy install measured, 541 seconds
+(`Windows MSVC+SYCL` in `libvmaf-build-matrix.yml`), over the 31 Windows jobs of
+the last eight successful runs of the four workflows that call the script. One
+stopped attempt adds about 16 minutes to a healthy retry, plus time to read
+the process table and issue the kills. The calling jobs have these limits:
+
+| Job | Slowest healthy run (min) | Limit (min) |
+| --- | --- | --- |
+| `Build and test the zip (Windows x64-sycl)` | 56.7 | 120 |
+| `FFmpeg Windows MSVC work` | 39.1 | 120 |
+| `Windows MSVC+SYCL` (`libvmaf-build-matrix.yml`) | 34.8 | 60 |
+| `Windows ARM64 MSVC` | 34.5 | 60 |
+| `Build and test the zip (Windows x64-cuda)` | 25.9 | 120 |
+| `Build and test the zip (Windows arm64)` | 15.7 | 120 |
+| `Windows MSVC+CUDA (full) work` (`build.yml`) | 14.0 | 80 |
+| `Windows MSVC+CUDA` (`libvmaf-build-matrix.yml`) | 12.9 | 60 |
+| `Build and test the zip (Windows x64)` | 11.0 | 120 |
+
+The step has no `timeout-minutes` of its own. A step limit stops the step
+without trying again, and under
+[ADR-3367](../adr/3367-job-timeout-covers-step-caps.md) it would count against
+the job's limit, where `build.yml`'s Windows job already caps 61 of its 80
+minutes. The job limits stay the outer bound.
+
+### When to use a Windows job object
+
+A descendant can escape if it starts and loses an unobserved parent between
+scans. On Linux, a child born after .NET lists its parent's children can
+escape if the kernel reparents it before the rescan can find it through its
+old parent ID. If a job log shows an escaped process, start each attempt
+in a Windows job object and stop the job. The job object tracks descendants
+from the start of the attempt.
+
+### Tests for the attempt limit
+
+`scripts/ci/tests/test_setup_zimg_windows.py` runs the script under `pwsh` on
+Linux with a stand-in `vcpkg` that hangs, fails or installs, call by call. It
+fails any call whose arguments are not
+`install zimg:<triplet> pkgconf:<triplet>`, and any call that finds a process
+of an earlier call still running, so a retry next to a live download fails.
+
+- A hung first attempt is stopped with its child process, and the second
+  succeeds.
+- A first attempt that fails and leaves a child process running is stopped
+  with that child, and the second succeeds.
+- A child whose parent exits between two reads of the process table is still
+  stopped.
+- Two hung attempts fail the step.
+- A healthy install runs once and exports `PKG_CONFIG` and `PKG_CONFIG_PATH`.
+- Bounds outside their range are refused by parameter name, and bounds at the
+  edge of their range are accepted.
+- A stop that raises any kill error fails the step even after the target
+  exits. A stand-in that spawns a child during the wait exercises the Windows
+  post-exit scan logic with simulated parent IDs.
+- The launch object stops the root even when its first start-time read fails.
+- A post-kill scan that overran the stop deadline prevents retry.
+- An install that finishes before the stop runs once and counts.
+
+Each of these mutants is caught:
+
+- an attempt without a time limit hangs;
+- an attempt that reads the processes only at the stop misses the child whose
+  parent exited;
+- a kill of `vcpkg` alone fails the step, naming its three child processes after
+  one shared wait, and one wait for each process takes three times as long;
+- a stop of `vcpkg` alone lets the retry meet its child still running;
+- a stop skipped after a failed attempt lets the retry meet the child that
+  attempt left running;
+- a stop that ignores the exit code tries a finished install again and fails;
+- an install without the triplet on `pkgconf` fails at the stand-in;
+- a recycled PID used to seed ancestry causes the stop to reach an unrelated child;
+- a split candidate read joins an old parent ID to a replacement's start tick;
+- dropping a parent lookup error lets the attempt retry;
+- dropping the early or post-exit scan leaves a late child running;
+- demoting a kill error to a warning lets the attempt retry;
+- requiring a start time to kill the launched root leaves it running after
+  its identity read fails;
+- accepting a scan that returns after the deadline lets the attempt retry;
+- ignoring the pkgconf version command status exports paths on failure;
+- a missing identity check before a kill allows it to reach a replacement process;
+- aborting on a process-table read error leaves the root and its children running;
+- forgetting an unidentified descendant allows a retry;
+- dropping the last attempt's reason leaves the terminal error without the
+  timeout or exit.
+
+The stand-in tests need Linux `/proc/<pid>/stat` and skip on other platforms.
+On Linux, missing `pwsh` fails the tests on GitHub Actions and skips them locally.
+
+```bash
+python3 -m pytest -q scripts/ci/tests/test_setup_zimg_windows.py
+```
+
 ## Downloads and timeouts in test jobs (2026-10-10)
 
 Three failures on `master` on 2026-10-10 had one shape: a required job failed
@@ -1363,8 +1613,34 @@ recipe retries connection failures:
 - **curl:** `--retry N --retry-all-errors`, with N positive.
 - **wget:** `--tries=N --retry-connrefused --retry-on-host-error`, with N at
   least 2 because Wget counts total attempts, including the first.
-- **APT in `scripts/dev/tidy-lane.sh`:** `-o Acquire::Retries=N`, with N a
-  literal positive integer, on every `update` and `install` command.
+- **APT in `scripts/dev/tidy-lane.sh`:** `-o Acquire::Retries=30` on every
+  `update` and `install` command; `APT_ACQUIRE_RETRIES` in
+  `scripts/ci/check_job_timeout_budget.py` pins the value
+  ([ADR-3660](../adr/3660-apt-retry-window-and-queue-bound.md)).
+
+The [shared APT refresh helper](../../scripts/ci/apt-install-cached.sh) lists
+the main sources file and the `.list` and `.sources` files in
+`/etc/apt/sources.list.d` before filtering the directory by URI host. It keeps
+files whose URIs all point to Ubuntu archives or CI dependencies, and files
+without URIs. Only `http` and `https` URIs pass. GitHub-hosted images name a
+local mirror list in `ubuntu.sources` (`mirror+file:/etc/apt/apt-mirrors.txt`);
+the helper prints that list and keeps the file only when every URI in it
+passes. It removes remote mirror lists, which it cannot read before the
+refresh. It writes the
+30-retry configuration used by subsequent installs in the job and refreshes
+with `--error-on=any`. Both LLVM installer modes use this helper.
+
+If a successful update leaves no Ubuntu origin in `apt-cache policy`, the
+helper lists sources again, waits up to 60 seconds for cloud-init if installed,
+logs its exit status, and retries the refresh once. If Ubuntu is still
+missing, it prints the final source listing and reports “no Ubuntu package
+index after refresh and one retry” with exit 69. The runner image remains
+responsible for providing Ubuntu sources.
+
+Capped workflow steps that fetch APT packages or indexes need at least 19
+minutes to cover the retry delays and allow five minutes for the install. The
+[job timeout budget checker](../../scripts/ci/check_job_timeout_budget.py)
+enforces this floor and checks that each job cap covers its step caps.
 
 Retried downloads must write the body to a file before a consumer reads it.
 In curl 8.23.0, [`docs/cmdline-opts/retry-all-errors.md`](https://github.com/curl/curl/blob/3163ec065643ba20709f190111f42c3e1fe95273/docs/cmdline-opts/retry-all-errors.md)
@@ -1425,7 +1701,7 @@ The cache covers all eight apt-installing jobs in the workflow:
 | `compat-abi-parity` | Compat ABI Parity | `.github/apt/compat-abi-parity.txt` | 10 min | 45 min |
 | `sanitizers` | Sanitizers (${{ matrix.sanitizer }}) | `.github/apt/sanitizers.txt` | 10 min | 30 min |
 | `dnn` | Tiny AI | `.github/apt/tiny-ai.txt` | 20 min | 55 min |
-| `tooling-tests` | Tooling Tests | `.github/apt/tooling-tests.txt` | 10 min | 63 min |
+| `tooling-tests` | Tooling Tests | `.github/apt/tooling-tests.txt` | 10 min | 73 min |
 | `vmaf-tune-tests` | Python Package Tests (vmaf-tune) | `.github/apt/vmaf-tune-tests.txt` | 20 min | 35 min |
 | `mcp-smoke` | MCP Smoke | `.github/apt/mcp-smoke.txt` | 20 min | 55 min |
 | `coverage` | Coverage Gate | `.github/apt/coverage.txt` | 35 min | 120 min |

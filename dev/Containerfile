@@ -13,7 +13,7 @@
 #                           bundle's compiler, nothing else (ADR-1354)
 #   Stage 2 (gpu-sdks)    — GPU SDK layer on top of Stage 1:
 #                           exact CUDA toolkit release from build-config.env,
-#                           Intel oneAPI latest,
+#                           Intel oneAPI from intel-oneapi.lock,
 #                           ROCm latest (HIP toolchain;
 #                           build-only on NVIDIA host)
 #   Stage 3 (libvmaf)     — source build of libvmaf with all backends enabled
@@ -66,9 +66,9 @@
 #
 # They must precede the FIRST FROM: an ARG declared after one is scoped to the
 # stage it follows, so `FROM ${ROCM_BUILDER}` above would expand to nothing.
-ARG DEV_BASE="ubuntu:26.04@sha256:065aa8626841f16057b78b027b464cd59c4fac36c204c72dcbf48d66f5fa8a96"
+ARG DEV_BASE="ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db"
 ARG NATIVE_RELEASE_BUILDER_BASE="quay.io/pypa/manylinux_2_28_x86_64@sha256:7e41b1c7fd64dfc69703a1124b43c404382973ee06ec5d764b85c34d2221fded"
-ARG DEV_GO_BASE="golang:1.27-trixie@sha256:c47c3fda018d13d43a6bf5ebac3e5bba8a23a35782aa4faf531afaf47c64c39f"
+ARG DEV_GO_BASE="golang:1.27-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c"
 ARG ROCM_BUILDER="rocm/dev-ubuntu-26.04:10.1.0-full@sha256:4f5ed1bf6532a4b9920400401b0ad0f706af356dae61e40afefbfd6c8073f0ce"
 
 FROM ${ROCM_BUILDER} AS rocm-src
@@ -165,7 +165,7 @@ ARG RR_APT_VERSION=5.9.0-5
 # hadolint ignore=DL3008,DL3009
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
-    apt-get --error-on=any -o Acquire::Retries=3 update && apt-get install -y --no-install-recommends \
+    apt-get --error-on=any -o Acquire::Retries=30 update && apt-get install -y --no-install-recommends \
     # Toolchains
     ccache \
     gcc-13 \
@@ -418,23 +418,25 @@ ENV CUDA_HOME=/usr/local/cuda
 ENV PATH=${CUDA_HOME}/bin:${PATH}
 ENV LD_LIBRARY_PATH=${CUDA_HOME}/lib64
 
-# ---------- Intel oneAPI latest (icpx / Level Zero) -------------------------
-# Intel apt repo. Use the unversioned `intel-basekit` meta-package — Intel
-# does not publish year-quarter-versioned meta-packages (e.g.,
-# `intel-basekit-2025.3` does not exist in the apt repo); the versioning is
-# tracked internally by the component packages the meta-package pulls in.
-RUN key="$(mktemp)" \
-    && curl --retry 3 --retry-all-errors -fsSL -o "$key" https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB \
-    && gpg --dearmor < "$key" | tee /usr/share/keyrings/intel-sw-products.gpg > /dev/null \
-    && rm -f "$key" \
-    && printf 'deb [signed-by=/usr/share/keyrings/intel-sw-products.gpg] https://apt.repos.intel.com/oneapi all main\n' \
-        > /etc/apt/sources.list.d/intel-oneapi.list
+# ---------- Intel oneAPI (icpx / Level Zero) ------------------------------
+# intel-basekit sets lower bounds only. Lock the complete toolkit separately
+# from the release compiler and the GPU driver packages below.
+COPY build-config.env scripts/ci/install-intel-oneapi.sh /tmp/
+RUN /tmp/install-intel-oneapi.sh --mode=repo /tmp \
+    && rm -f /tmp/install-intel-oneapi.sh /tmp/build-config.env
 
+COPY dev/scripts/intel_oneapi_lock.py dev/scripts/intel-oneapi.lock /tmp/
 # hadolint ignore=DL3008,DL3009
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
-    apt-get --error-on=any -o Acquire::Retries=3 update && apt-get install -y --no-install-recommends \
-    intel-basekit
+    python3 /tmp/intel_oneapi_lock.py --preferences > /etc/apt/preferences.d/intel-oneapi-dev \
+    && apt-get --error-on=any -o Acquire::Retries=30 update \
+    && mapfile -t packages < <(grep -v '^#' /tmp/intel-oneapi.lock) \
+    && apt-get install -y --no-install-recommends "${packages[@]}" \
+    && dpkg-query -W -f='${db:Status-Status} ${Package}=${Version} ${Pre-Depends}, ${Depends}\n' \
+        'intel-basekit*' 'intel-oneapi-*' | python3 /tmp/intel_oneapi_lock.py --verify \
+    && /opt/intel/oneapi/compiler/latest/bin/icpx --version \
+    && rm -f /tmp/intel_oneapi_lock.py /tmp/intel-oneapi.lock
 
 # ---------- Intel GPU compute-runtime (Arc / Xe dispatch via Level Zero) ----
 # Intel's "compute-runtime" stack (NEO) is what makes Arc / Xe / Gen12 GPUs
@@ -485,12 +487,12 @@ RUN --mount=type=secret,id=github_token,env=GITHUB_TOKEN,required=false \
     --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     . /opt/vmafx/build-config.env \
-    && apt-get --error-on=any -o Acquire::Retries=3 update && apt-get install -y --no-install-recommends clinfo \
+    && apt-get --error-on=any -o Acquire::Retries=30 update && apt-get install -y --no-install-recommends clinfo \
     && mkdir -p /tmp/neo && cd /tmp/neo \
     && token_args=() \
     && if [[ -n "${GITHUB_TOKEN:-}" ]]; then token_args=(--github-token "${GITHUB_TOKEN}"); fi \
     && python3 /tmp/fetch-intel-neo.py --neo-ver "${INTEL_NEO_VERSION}" --level-zero-ver "${LEVEL_ZERO_VERSION}" --level-zero-dev "${token_args[@]}" \
-    && apt-get --error-on=any -o Acquire::Retries=3 update \
+    && apt-get --error-on=any -o Acquire::Retries=30 update \
     && apt-get install -y --no-install-recommends ./*.deb \
     && ldconfig \
     && cd / && rm -rf /tmp/neo /tmp/fetch-intel-neo.py /tmp/intel-neo-lock.json
@@ -630,7 +632,7 @@ COPY --from=rocm-src /opt/rocm /opt/rocm
 # hadolint ignore=DL3008,DL3009
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
-    apt-get --error-on=any -o Acquire::Retries=3 update && apt-get install -y --no-install-recommends \
+    apt-get --error-on=any -o Acquire::Retries=30 update && apt-get install -y --no-install-recommends \
     libxml2-16 \
     && ln -sf /usr/lib/x86_64-linux-gnu/libxml2.so.16.1.2 \
               /usr/lib/x86_64-linux-gnu/libxml2.so.2
@@ -974,7 +976,7 @@ USER root
 # hadolint ignore=DL3008,DL3009
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
-    apt-get --error-on=any -o Acquire::Retries=3 update && apt-get install -y --no-install-recommends \
+    apt-get --error-on=any -o Acquire::Retries=30 update && apt-get install -y --no-install-recommends \
     libx264-dev libx265-dev libvpx-dev libdav1d-dev \
     libfdk-aac-dev libmp3lame-dev libopus-dev libvorbis-dev \
     libass-dev libfreetype-dev libfontconfig-dev libfribidi-dev \
