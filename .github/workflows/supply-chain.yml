@@ -918,7 +918,8 @@ jobs:
     # Final releases only: match the crates-publish guard.
     if: ${{ github.repository == 'vidiko/vmafx' && github.server_url == 'https://github.com' && !contains(needs.validate-release.outputs.version, '-') }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    # ADR-3660: plus 14 min per raised APT step cap (1 raised, was 15).
+    timeout-minutes: 29
     permissions:
       contents: read
     env:
@@ -934,10 +935,11 @@ jobs:
         with:
           toolchain: 1.99.1
       - name: Install libclang for packaged-header verification
-        timeout-minutes: 5
+        # ADR-3660: plus 14 min for the APT retry window (was 5).
+        timeout-minutes: 19
         run: |
           bash scripts/ci/apt-install-cached.sh refresh
-          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends libclang-dev
+          sudo apt-get -o Acquire::Retries=30 -o Acquire::http::Timeout=30 install -y --no-install-recommends libclang-dev
       - name: Dry-run crate packaging and build verification
         timeout-minutes: 10
         run: |
@@ -1212,7 +1214,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/vmafx-wheels.yml
     with:
-      tag: ${{ needs.validate-release.outputs.tag }}
+      ref: ${{ needs.validate-release.outputs.tag }}
 
   vmafx-publish-pypi:
     name: Publish vmafx PyPI
@@ -1366,6 +1368,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.14.10"
+      - run: python -m pip install --disable-pip-version-check --require-hashes --no-build-isolation -r requirements/locks/docs-check.txt
       - name: Write the tap formula from the release source archive
         timeout-minutes: 5
         env:
