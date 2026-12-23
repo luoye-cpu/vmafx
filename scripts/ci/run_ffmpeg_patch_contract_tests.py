@@ -124,7 +124,7 @@ def stale_patch_refs(root: Path, files: list[Path]) -> list[str]:
         for ref in sorted(set(PATCH_REF.findall(text))):
             if not (root / ref).is_file():
                 stale.append(
-                    f"{path.relative_to(root)}: names {ref}, which the series no longer has"
+                    f"{path.relative_to(root).as_posix()}: names {ref}, which the series no longer has"
                 )
     return stale
 
@@ -196,7 +196,7 @@ def qsv_direct_drm_maps(root: Path) -> list[str]:
                     last_qsv = number
                 if number - last_qsv <= QSV_WINDOW and _direct_drm_map(line):
                     found.append(
-                        f"{path.relative_to(root)}:{number}: maps QSV frames to DRM PRIME "
+                        f"{path.relative_to(root).as_posix()}:{number}: maps QSV frames to DRM PRIME "
                         f"directly; map them with {VAAPI_MAP},format=vaapi first"
                     )
     return found
@@ -232,7 +232,7 @@ def libdrm_off(root: Path) -> list[str]:
                 continue
             candidates.append(path)
     for path in candidates:
-        rel = path.relative_to(root)
+        rel = path.relative_to(root).as_posix()
         text = path.read_text(encoding="utf-8", errors="replace")
         for number, block in _configure_blocks(text):
             vaapi = "--enable-vaapi" in block or "libva-dev" in LINE_COMMENT.sub("", text)
@@ -259,7 +259,9 @@ def failures(root: Path, scripts: list[Path]) -> list[str]:
         )
         if result.returncode != 0:
             tail = "\n".join(result.stdout.splitlines()[-TAIL_LINES:])
-            found.append(f"{script.relative_to(root)} (exit {result.returncode}):\n{tail}")
+            found.append(
+                f"{script.relative_to(root).as_posix()} (exit {result.returncode}):\n{tail}"
+            )
     return found
 
 
