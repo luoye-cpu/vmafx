@@ -28,6 +28,68 @@ git push --force-with-lease
 field; a sign-off for somebody else does not count. The line must sit in the
 last block of the message, as git writes it.
 
+## Check when committing
+
+The `dco-sign-off-commit-msg` hook checks each message when a commit is made.
+It requires a sign-off matching the author or committer and refuses model or
+coding tool attribution. Merge commits are exempt. The hook cannot tell an
+amended merge from a normal commit and checks it. For a new commit use
+`git commit -s`; to repair the last commit or an amended merge use
+`git commit --amend -s --no-edit`.
+
+The hook reads `GIT_EDITOR`, which Git sets to `:` when no editor runs (`-m`,
+`-F`, `--no-edit`). Without an editor, attribution is checked on all
+`git stripspace` lines (including comment lines that `commit.cleanup=strip`
+drops), while the sign-off is read from those same lines unless
+`commit.cleanup=strip` is set with a fixed comment prefix (not `auto`), where
+lines starting with that prefix are stripped first to match what Git stores.
+With an editor, the sign-off is checked on the text Git keeps: the hook cuts at
+the first scissors line only when it sees the layout `-v` or `-vv` writes (the
+scissors line, two comment lines, and for `-vv` either a bare comment line or
+the 50-dash rule, followed by one heading line, then `diff --git`),
+`commit.verbose`, or `commit.cleanup=scissors`, and checks the whole text
+otherwise, with comment lines removed unless `commit.cleanup` keeps them.
+Attribution is checked on all text except a verbose diff suffix that `-v` or
+`-vv` writes (that scissors header with the same comment prefix and lines from
+`diff --git` onward that parse as Git diff output); any other comment sequence
+before `diff --git` or any suffix that breaks the diff grammar is still
+checked. With `-vv`, Git also writes one separator rule (the comment prefix, a
+space and 50 dashes) and one heading line between the staged and unstaged
+diffs; the hook accepts exactly one such pair, with the scissors line's comment
+prefix, and only between complete file diffs.
+Under `core.commentChar=auto`, the hook uses the comment string of Git's own
+template lines. The hook reads `commit.cleanup` and `commit.verbose` from Git
+configuration. If you override `commit.cleanup` with `--cleanup=<mode>` (see
+`git help commit`), the hook can check more or less text than Git stores. For
+example, when you edit a message with `commit.cleanup=scissors` and
+`--cleanup=strip`, the hook can accept a sign-off above the scissors line even
+if Git keeps a later paragraph that moves the sign-off out of the final trailer
+block. A hand-written copy of Git's `-v` or `-vv` layout without `-v`, `-vv`,
+`commit.verbose`, or `commit.cleanup=scissors` is likewise still cut by the
+hook while Git keeps it. The hook still checks attribution below a plain
+scissors line.
+The binding pull request range check, also run on pre-push, reads stored commit
+messages through `list_head_commit()` in `scripts/ci/check-dco.py`. It catches
+a misplaced sign-off or forbidden attribution in the stored message.
+
+Limits:
+
+- With `-e` and an exported `GIT_EDITOR=:`, the hook treats the message as
+  unedited.
+- In a verbose diff suffix, up to 64 flagged attribution lines
+  (`MAX_DIFF_ATTRIBUTION_LINES` in `scripts/ci/check-dco.py`) stay exempt only
+  when each is a hunk body line whose whole-line text matches the index,
+  `HEAD`, `HEAD^`, or a tracked worktree file; otherwise the hook checks the
+  whole file as message text. An attribution line copied verbatim from a
+  tracked file, the index, `HEAD`, or `HEAD^` into a hunk body stays exempt in
+  the hook, and the range check (`list_head_commit()`) still reads the stored
+  message and catches it.
+- Under `core.commentChar=auto`, if the author deletes Git's template comment
+  lines, the hook infers the comment character from the remaining lines and can
+  pick a character that starts a kept paragraph (for example `;` or `@`), so it
+  may treat that paragraph as a comment.
+- Git 2.56 deprecates `core.commentChar=auto` (removal planned for Git 3.0).
+
 ## Check before you push
 
 The `dco-sign-off` pre-push hook in `.pre-commit-config.yaml` runs the check on
@@ -91,9 +153,11 @@ under [Exemptions](#exemptions)); membership in the
 sign-off exemption list is not required. In pre-push mode, the oldest outgoing
 non-merge author counts as opener only if human or its normalized email matches
 a `BOT_LOGINS` noreply suffix; other bots establish no opener and every
-bot-authored commit in that range is refused. Ownership compares normalized
-author names and emails. This preserves listed bots' branches after signed
-human updates. A human
+bot-authored commit in that range is refused. One exception exists: a
+release-bot lock refresh already on the remote branch (see
+[Exemptions](#exemptions)). Ownership compares normalized author names and
+emails. This preserves listed bots' branches after signed human updates.
+A human
 sign-off, release exemption, or grandfathered PR cannot bypass bot-author
 refusal: apart from the `dco-landed-release-bot-coauthor` and
 `dco-python-lock-refresh` cases documented below, a squash landing would add a
@@ -192,8 +256,8 @@ the exemption is a second line, not the only one.
 One conditional PR-mode exemption lifts only the
 [bot-opener refusal](../adr/3544-dco-refuse-bot-authored-commits.md)
 (`commit_attribution_reason`, PR-body attribution, and the `Signed-off-by:`
-trailer check in `judge` still run, and `--landed` and pre-push `--merge-base`
-modes keep their existing rules unchanged) when all four conditions hold
+trailer check in `judge` still run, and `--landed` mode keeps its existing
+rules unchanged) when all four conditions hold
 ([ADR-3555](../adr/3555-intel-neo-lock-file.md)):
 
 - Evaluation runs in pull request mode (neither `--landed` nor `--merge-base`).
@@ -213,6 +277,39 @@ modes keep their existing rules unchanged) when all four conditions hold
   returning an empty list (`--exceptions-root` overrides `root` in fixture
   tests). The sole declared entry is `dev/scripts/intel-neo-lock.json`
   (Category D, entered `2026-11-16`, expires `2027-03-16`).
+
+In pre-push `--merge-base` mode, the same bot-opener refusal is lifted for a
+commit already on the remote branch, meaning reachable from `--pushed-ref`
+(else `PRE_COMMIT_FROM_REF`) and not from `REF`
+([ADR-3658](../adr/3658-dco-prepush-pushed-release-bot.md)). The same
+release-bot identity and path conditions apply (`dco-bot-opener` above or the
+exact-subject `dco-python-lock-refresh` class below), and being already on the
+remote replaces the forge opener condition that pull request mode checks.
+Sign-off and attribution checks still run; `--pushed-ref` outside
+`--merge-base` exits `2`, `PRE_COMMIT_FROM_REF` is ignored outside
+`--merge-base`, and a new branch or an unresolved ref judges every commit as
+new.
+
+Pre-push mode also skips the release bot's version bump on a release pull
+request branch once it is on that branch of the remote
+([ADR-3661](../adr/3661-dco-prepush-pushed-release-bump.md)), so the
+maintainer's changelog rollover commit (release guide, "Automation flow" step
+2) can be pushed on top. The skipped commit must be reachable from the remote
+ref, that ref must be the destination's live tip as `git ls-remote` reports
+it at the push endpoint (pre-commit's `PRE_COMMIT_REMOTE_URL` and
+`PRE_COMMIT_REMOTE_BRANCH`; an absent destination or a failed query withholds
+the skip), and the commit
+must be authored by `vmafx-release-bot[bot]`, have a one-line message matching
+`chore(master): release X.Y.Z` (optionally `-rc.N`), and change only
+`.release-please-manifest.json` or `extra-files` paths of
+`release-please-config.json` as read from that commit; a commit that touches
+the config itself, or a config with a malformed `packages` or `extra-files`
+container, is never skipped. The gate names each
+skipped commit on a `dco: skip` line. The branch opener is inferred from the
+whole range before the skip, so an outgoing commit of another bot never
+becomes the opener; every other outgoing commit is still judged, except in
+the narrow branch-creation race ADR-3661 names, and pull request and landed
+modes are unchanged.
 
 One conditional landed-mode (`--landed`) exemption strips a single exact
 release-bot `Co-authored-by:` trailer line (`RELEASE_BOT_COAUTHOR` in
