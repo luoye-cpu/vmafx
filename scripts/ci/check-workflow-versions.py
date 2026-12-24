@@ -448,7 +448,8 @@ def _rust_manifest_problems(root: Path, rust_want: str) -> list[str]:
                 f"{rel}: [workspace.package] rust-version is '{found}'; "
                 f"build-config.env says RUST_VERSION '{rust_want}'"
             )
-        release = data.get("profile", {}).get("release")
+        profile = data.get("profile")
+        release = profile.get("release") if isinstance(profile, dict) else None
         if not isinstance(release, dict):
             problems.append(f"{rel}: no [profile.release] table")
             continue

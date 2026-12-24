@@ -128,6 +128,12 @@ class RustToolchainSingleSource(unittest.TestCase):
         problems = self.check()
         self.assertIn("core/src/rust/Cargo.toml: no [profile.release] table", problems)
 
+    def test_non_table_profile_fails_without_crashing(self) -> None:
+        workspace = f'[workspace.package]\nrust-version = "{WANT}"\n'
+        self.write("core/src/rust/Cargo.toml", f'profile = "release"\n{workspace}')
+        problems = self.check()
+        self.assertIn("core/src/rust/Cargo.toml: no [profile.release] table", problems)
+
     def test_missing_release_profile_key_fails(self) -> None:
         manifest = MANIFEST.format(version=WANT).replace('panic = "abort"\n', "")
         self.write("Cargo.toml", manifest)
