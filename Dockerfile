@@ -11,7 +11,7 @@ ARG CUDA_BUILDER="ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe8
 FROM ${CUDA_BUILDER}
 
 ARG NV_CODEC_TAG="n13.1.15.0"
-ARG FFMPEG_TAG=n9.0.2
+ARG FFMPEG_TAG=n9.1
 ARG FFMPEG_REMOTE=https://github.com/FFmpeg/FFmpeg.git
 # Broadened gencode: Turing baseline (sm_75) + Ampere (sm_80) + Hopper (sm_90) +
 # Blackwell consumer (sm_120). CUDA 13 dropped sm_50/60/70.
@@ -62,7 +62,7 @@ ENV LD_LIBRARY_PATH=${CUDA_HOME}/lib64
 # hadolint ignore=DL3008,DL3009
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
-    apt-get --error-on=any -o Acquire::Retries=3 update && apt-get install -y --no-install-recommends \
+    apt-get --error-on=any -o Acquire::Retries=30 update && apt-get install -y --no-install-recommends \
     build-essential \
     ccache \
     ninja-build \
@@ -86,14 +86,14 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     if [ "$ENABLE_SYCL" = "true" ]; then \
-        apt-get --error-on=any -o Acquire::Retries=3 update && apt-get install -y --no-install-recommends gnupg2 ca-certificates && \
+        apt-get --error-on=any -o Acquire::Retries=30 update && apt-get install -y --no-install-recommends gnupg2 ca-certificates && \
         key="$(mktemp)" && \
         wget --tries=3 --retry-connrefused --retry-on-host-error -qO "$key" https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB && \
         gpg --dearmor -o /usr/share/keyrings/oneapi-archive-keyring.gpg "$key" && \
         rm -f "$key" && \
         echo "deb [signed-by=/usr/share/keyrings/oneapi-archive-keyring.gpg] https://apt.repos.intel.com/oneapi all main" \
             > /etc/apt/sources.list.d/oneapi.list && \
-        apt-get --error-on=any -o Acquire::Retries=3 update && apt-get install -y --no-install-recommends \
+        apt-get --error-on=any -o Acquire::Retries=30 update && apt-get install -y --no-install-recommends \
             intel-oneapi-compiler-dpcpp-cpp-2025.3 \
             intel-oneapi-runtime-libs-2025.3 \
             libva-dev \
@@ -153,7 +153,7 @@ RUN set -e; \
     done < /tmp/ffmpeg-patches/series.txt
 
 # --enable-libvmafx builds the vmafx and vmafx_tune filters on libvmafx.
-# `--enable-libnpp` is omitted: FFmpeg n9.0.2 removed libnpp and retains the
+# `--enable-libnpp` is omitted: FFmpeg n9.1 has no libnpp support and retains the
 # option only as a warning-producing compatibility no-op. The npp_* filter set
 # is unrelated to VMAF; cuvid + nvdec + nvenc + vmafx are the surfaces
 # this image uses. Re-add the option only if a future FFmpeg release restores
