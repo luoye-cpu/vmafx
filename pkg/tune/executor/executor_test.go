@@ -714,9 +714,19 @@ func TestRunPlanDecodesReferenceOnceAndEachEncodePerCell(t *testing.T) {
 		cell("libx264", 23, false),
 		cell("libx265", 28, true),
 	)
-	encode, score := scriptedRunner(t, 0, 0, 91.5)
+	encode, scripted := scriptedRunner(t, 0, 0, 91.5)
+	var scoredInputs []string
+	score := func(ctx context.Context, argv []string) (CommandResult, error) {
+		for i, arg := range argv {
+			if (arg == "--reference" || arg == "--distorted") && i+1 < len(argv) {
+				scoredInputs = append(scoredInputs, argv[i+1])
+			}
+		}
+		return scripted(ctx, argv)
+	}
 
 	var decodedSources []string
+	decodedOutputs := map[string]bool{}
 	decode := func(_ context.Context, argv []string) (CommandResult, error) {
 		var src string
 		for i, arg := range argv {
@@ -726,6 +736,7 @@ func TestRunPlanDecodesReferenceOnceAndEachEncodePerCell(t *testing.T) {
 		}
 		decodedSources = append(decodedSources, src)
 		out := argv[len(argv)-1]
+		decodedOutputs[out] = true
 		if err := os.WriteFile(out, []byte("decoded-yuv"), 0o600); err != nil {
 			t.Fatalf("stub decode write: %v", err)
 		}
@@ -743,6 +754,14 @@ func TestRunPlanDecodesReferenceOnceAndEachEncodePerCell(t *testing.T) {
 	}
 	if len(results) != 2 {
 		t.Fatalf("executed %d cells, want 2", len(results))
+	}
+	if len(scoredInputs) != 4 {
+		t.Errorf("vmaf inputs = %q, want a reference and a distorted file per cell", scoredInputs)
+	}
+	for _, input := range scoredInputs {
+		if !decodedOutputs[input] {
+			t.Errorf("vmaf got %q, which is not a decoded file", input)
+		}
 	}
 	referenceCalls, distortedCalls := 0, 0
 	for _, src := range decodedSources {
