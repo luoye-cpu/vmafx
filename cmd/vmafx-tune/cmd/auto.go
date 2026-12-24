@@ -244,8 +244,6 @@ func writePlan(path, rendered string) error {
 // score is an error; a run with no cells to execute is a success.
 func executePlan(ctx context.Context, d deps, flags *autoFlags, plan auto.Plan) error {
 	params := executor.DefaultParams(flags.runsDir)
-	// validateAutoFlags refused every raw source.
-	params.SourceIsContainer = true
 	params.ExecuteAll = flags.executeAll
 	params.Log = d.Log
 

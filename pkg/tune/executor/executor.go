@@ -40,6 +40,7 @@ import (
 	"github.com/VMAFx/vmafx/pkg/pyjson"
 	"github.com/VMAFx/vmafx/pkg/scorecli"
 	"github.com/VMAFx/vmafx/pkg/tune/auto"
+	"github.com/VMAFx/vmafx/pkg/y4mdecode"
 )
 
 // ResultsFilename is the JSONL log RunPlan appends to inside the output dir.
@@ -301,14 +302,20 @@ func BuildVMAFCommand(req ScoreRequest, jsonOutput, vmafBin string) []string {
 		vmafBin,
 		"--reference", req.Reference,
 		"--distorted", req.Distorted,
-		"--width", strconv.Itoa(req.Width),
-		"--height", strconv.Itoa(req.Height),
-		"--pixel_format", pixFmtToVMAF(req.PixFmt),
-		"--bitdepth", strconv.Itoa(bitdepthFor(req.PixFmt)),
+	}
+	// A Y4M header states its own geometry. Any geometry flag makes the vmaf
+	// CLI read both inputs as headerless raw YUV.
+	if !isY4M(req.Reference) || !isY4M(req.Distorted) {
+		cmd = append(cmd,
+			"--width", strconv.Itoa(req.Width),
+			"--height", strconv.Itoa(req.Height),
+			"--pixel_format", pixFmtToVMAF(req.PixFmt),
+			"--bitdepth", strconv.Itoa(bitdepthFor(req.PixFmt)))
+	}
+	cmd = append(cmd,
 		"--model", model,
 		"--json",
-		"--output", jsonOutput,
-	}
+		"--output", jsonOutput)
 	// The v1 default omits VIF; request it so the canonical-6 vif_scale0..3
 	// aggregates are populated (T-VMAFTUNE-VIF-NAN-UNDER-V1-2026-09-04).
 	if !vmafmodel.RequestsVIF(model) {
@@ -327,6 +334,10 @@ func BuildVMAFCommand(req ScoreRequest, jsonOutput, vmafBin string) []string {
 		cmd = append(cmd, "--frame_cnt", strconv.Itoa(req.FrameCnt))
 	}
 	return cmd
+}
+
+func isY4M(path string) bool {
+	return strings.EqualFold(filepath.Ext(path), ".y4m")
 }
 
 // pixFmtToVMAF maps an ffmpeg pix_fmt onto libvmaf's --pixel_format
@@ -500,8 +511,9 @@ type Params struct {
 	OutDir string
 	// PixFmt is stored on the request and forwarded to the score driver.
 	PixFmt string
-	// Width / Height / Framerate default from the plan's source_meta when
-	// left at the Python defaults (1920x1080 / 25 fps).
+	// Width / Height describe a raw source; left at the Python defaults
+	// (1920x1080) they are replaced by the plan's source_meta. A container
+	// source is scored at the geometry of its decoded frames instead.
 	Width     int
 	Height    int
 	Framerate float64
@@ -570,7 +582,7 @@ func RunPlan(ctx context.Context, plan auto.Plan, src string, params Params) ([]
 		return results, nil
 	}
 
-	// libvmaf only reads raw planar YUV. Decode a container reference once
+	// libvmaf only reads Y4M and raw planar YUV. Decode a container reference once
 	// for the whole run; each encode is decoded per cell inside scorePlanCell.
 	reference, referenceCleanup, referenceErr := decodeReferenceForScore(ctx, src, params, log)
 	if referenceCleanup != nil {
@@ -620,8 +632,8 @@ func decodeReferenceForScore(
 		}
 	}
 
-	decoded := filepath.Join(dir, "reference.decoded.yuv")
-	if err := decodeScoreInput(ctx, src, decoded, params.PixFmt, params.FFmpegBin, params.DecodeRunner); err != nil {
+	decoded := filepath.Join(dir, "reference.decoded.y4m")
+	if err := decodeScoreInput(ctx, src, decoded, params); err != nil {
 		cleanup()
 		log.Warn("executor: decode reference failed", "error", err, "source", src)
 		return src, nil, err
@@ -629,17 +641,15 @@ func decodeReferenceForScore(
 	return decoded, cleanup, nil
 }
 
-// decodeScoreInput decodes one container input to raw planar YUV through the
-// shared scorecli argv builder and the executor's subprocess seam. Callers
-// decide whether the input is a container; this helper does not inspect the
-// filename suffix.
-func decodeScoreInput(
-	ctx context.Context, src, dst, pixFmt, ffmpegBin string, run Runner,
-) error {
+// decodeScoreInput decodes one score input through the executor's subprocess
+// seam. Callers decide whether the input needs it; this helper does not
+// inspect the filename suffix.
+func decodeScoreInput(ctx context.Context, src, dst string, params Params) error {
+	run := params.DecodeRunner
 	if run == nil {
 		run = ExecRunner
 	}
-	res, err := run(ctx, scorecli.DecodeCommand(src, dst, pixFmt, ffmpegBin, 0))
+	res, err := run(ctx, scoreDecodeArgv(src, dst, params))
 	if err != nil {
 		return fmt.Errorf("decode %q: %w", src, err)
 	}
@@ -648,6 +658,40 @@ func decodeScoreInput(
 	}
 	if _, statErr := os.Stat(dst); statErr != nil {
 		return fmt.Errorf("decode %q produced no output: %w", src, statErr)
+	}
+	return nil
+}
+
+// scoreDecodeArgv decodes to Y4M when the source is a container, so vmaf reads
+// the geometry of the frames ffmpeg actually wrote (a rotated source decodes
+// with width and height swapped). A raw source has no header, so its encodes are decoded to raw YUV.
+func scoreDecodeArgv(src, dst string, params Params) []string {
+	ffmpegBin := params.FFmpegBin
+	if ffmpegBin == "" {
+		ffmpegBin = "ffmpeg"
+	}
+	if !params.SourceIsContainer {
+		return scorecli.DecodeCommand(src, dst, params.PixFmt, ffmpegBin, 0)
+	}
+	shared := y4mdecode.Argv(src, dst, 0, 0, y4mdecode.Window{})
+	argv := append([]string{ffmpegBin}, shared[:len(shared)-1]...)
+	return append(argv, "-pix_fmt", params.PixFmt, dst)
+}
+
+// checkDecodedGeometry fails unless both Y4M files state the same frame size.
+// Some models rescale a mismatched pair, so vmaf alone would score it.
+func checkDecodedGeometry(reference, distorted string) error {
+	refW, refH, err := y4mdecode.Geometry(reference)
+	if err != nil {
+		return fmt.Errorf("reference geometry: %w", err)
+	}
+	disW, disH, err := y4mdecode.Geometry(distorted)
+	if err != nil {
+		return fmt.Errorf("encode geometry: %w", err)
+	}
+	if refW != disW || refH != disH {
+		return fmt.Errorf("decoded frame size mismatch: reference %dx%d, encode %dx%d",
+			refW, refH, disW, disH)
 	}
 	return nil
 }
@@ -689,19 +733,12 @@ func scorePlanCell(
 		}
 	}()
 
-	// The encoded output is always a container: cellToEncodeRequest names it
-	// .mkv. Decode it unconditionally rather than inferring from the suffix.
-	distorted := req.Output
-	decoded := filepath.Join(workDir,
-		strings.TrimSuffix(filepath.Base(distorted), filepath.Ext(distorted))+".decoded.yuv")
-	if decodeErr := decodeScoreInput(
-		ctx, distorted, decoded, params.PixFmt, params.FFmpegBin, params.DecodeRunner,
-	); decodeErr != nil {
+	distorted, decodeErr := decodeEncodeForScore(ctx, reference, req.Output, workDir, params)
+	if decodeErr != nil {
 		log.Warn("executor: decode distorted failed",
-			"error", decodeErr, "path", distorted)
+			"error", decodeErr, "path", req.Output)
 		return scoreFailure(decodeErr)
 	}
-	distorted = decoded
 
 	scored := RunScore(ctx, ScoreRequest{
 		Reference: reference,
@@ -712,6 +749,29 @@ func scorePlanCell(
 		Model:     params.VMAFModel,
 	}, params.VMAFBin, workDir, params.ScoreRunner)
 	return &scored
+}
+
+// decodeEncodeForScore decodes one encode into workDir. The output is always a
+// container (cellToEncodeRequest names it .mkv), so it is decoded
+// unconditionally. A Y4M result is checked against the reference's frame size.
+func decodeEncodeForScore(
+	ctx context.Context, reference, encoded, workDir string, params Params,
+) (string, error) {
+	suffix := ".decoded.yuv"
+	if params.SourceIsContainer {
+		suffix = ".decoded.y4m"
+	}
+	decoded := filepath.Join(workDir,
+		strings.TrimSuffix(filepath.Base(encoded), filepath.Ext(encoded))+suffix)
+	if err := decodeScoreInput(ctx, encoded, decoded, params); err != nil {
+		return "", err
+	}
+	if params.SourceIsContainer {
+		if err := checkDecodedGeometry(reference, decoded); err != nil {
+			return "", err
+		}
+	}
+	return decoded, nil
 }
 
 // scoreFailure records a pre-score failure (decode or setup) in the same shape

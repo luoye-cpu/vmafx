@@ -122,8 +122,11 @@ steps.
     decides whether the reference is decoded; a raw reference is passed
     through unchanged even when its suffix looks like a container. Each
     encoded cell is decoded unconditionally because `cellToEncodeRequest`
-    always writes a `.mkv` container. Decode through `scorecli.DecodeCommand`
-    and `Params.DecodeRunner`; never hand a container path to `RunScore`.
+    always writes a `.mkv` container. Decode to Y4M (`y4mdecode.Argv`) through
+    `Params.DecodeRunner`; never hand a container path to `RunScore`. A Y4M
+    pair gets no geometry flags (`BuildVMAFCommand`): plan `source_meta` is not
+    decoded size. `checkDecodedGeometry` fails size mismatch before vmaf.
+    `scorecli.DecodeCommand` (raw) serves only raw-source library callers.
 
 ## Regenerating the parity fixtures
 
