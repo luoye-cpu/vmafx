@@ -1,10 +1,13 @@
 /* Copyright 2026 Lusoris; SPDX-License-Identifier: EUPL-1.2 */
-/* Material owns code-block focus. Only overflowing table wrappers need ours. */
+/* Give overflowing tables and code blocks a tab stop. Material does this for
+ * code only where the device reports hover. */
 (function () {
   var observer;
 
   function markScrollable() {
-    var regions = document.querySelectorAll(".md-typeset__scrollwrap");
+    var regions = document.querySelectorAll(
+      ".md-typeset pre > code, .md-typeset__scrollwrap"
+    );
     for (var i = 0; i < regions.length; i += 1) {
       var region = regions[i];
       var managed = region.hasAttribute("data-vx-scroll-focus");

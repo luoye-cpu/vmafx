@@ -159,19 +159,40 @@ class HeroContrast(unittest.TestCase):
                         )
 
 
+def fake_pa11y(returncode: int, stdout: str, stderr: str = ""):
+    """Stand in for run_command: write the child's streams to the files given."""
+
+    def run(*_args: object, **kwargs: object) -> SimpleNamespace:
+        kwargs["stdout"].write(stdout.encode())
+        kwargs["stderr"].write(stderr.encode())
+        return SimpleNamespace(returncode=returncode)
+
+    return run
+
+
 class Runner(TemporaryFiles):
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js")
+    def test_report_larger_than_a_pipe_buffer_is_read_whole(self) -> None:
+        entry = self.directory / "pa11y-ci.js"
+        entry.write_text(
+            "console.log(JSON.stringify({results: {u: [{message: 'x'.repeat(1 << 20)}]}}));\n"
+            "process.exit(2);\n",
+            encoding="utf-8",
+        )
+        report = gate.run_pa11y(str(entry), shutil.which("node"), self.directory / "config.json")
+        self.assertEqual(len(report["results"]["u"][0]["message"]), 1 << 20)
+
     def test_json_findings_survive_pa11y_exit_statuses(self) -> None:
         report = {"results": {"http://localhost/index.html": [{"code": "meta-viewport"}]}}
         for status in (0, 1, 2):
             with self.subTest(status=status):
-                completed = SimpleNamespace(returncode=status, stdout=json.dumps(report), stderr="")
-                with patch.object(gate, "run_command", return_value=completed) as run:
+                child = fake_pa11y(status, json.dumps(report))
+                with patch.object(gate, "run_command", side_effect=child) as run:
                     self.assertEqual(
                         gate.run_pa11y("pa11y-ci.js", "test-node", self.directory / "config.json"),
                         report,
                     )
                 self.assertEqual(run.call_args.args[0][:2], ["test-node", "pa11y-ci.js"])
-                self.assertTrue(run.call_args.kwargs["capture_output"])
                 self.assertGreater(run.call_args.kwargs["timeout_seconds"], 0)
 
     def test_missing_node_for_js_entry_is_a_setup_error(self) -> None:
@@ -190,14 +211,14 @@ class Runner(TemporaryFiles):
         )
         for payload in payloads:
             with self.subTest(payload=payload):
-                completed = SimpleNamespace(returncode=0, stdout=payload, stderr="diagnostic")
-                with patch.object(gate, "run_command", return_value=completed):
+                child = fake_pa11y(0, payload, "diagnostic")
+                with patch.object(gate, "run_command", side_effect=child):
                     with self.assertRaises(gate.AccessibilityError):
                         gate.run_pa11y("pa11y-ci", None, self.directory / "config.json")
 
     def test_unexpected_process_exit_is_a_setup_error(self) -> None:
-        completed = SimpleNamespace(returncode=3, stdout='{"results": {}}', stderr="crashed")
-        with patch.object(gate, "run_command", return_value=completed):
+        child = fake_pa11y(3, '{"results": {}}', "crashed")
+        with patch.object(gate, "run_command", side_effect=child):
             with self.assertRaisesRegex(gate.AccessibilityError, "exited 3: crashed"):
                 gate.run_pa11y("pa11y-ci", None, self.directory / "config.json")
 

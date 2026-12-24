@@ -2529,6 +2529,8 @@ class InstallStepContract(unittest.TestCase):
             "done\n"
             "[[ -f $APT_SOURCES_DIR/oneAPI.list && -f $APT_SOURCES_DIR/ubuntu.sources ]] || exit 92\n"
         )
+        # A caller's rm wrapper can find this same stub again on the isolated PATH.
+        rm = shutil.which("rm", path=os.defpath) or "/bin/rm"
         bodies = {
             "apt-get": 'if [[ " $* " == *" update "* ]]; then\n'
             + check_sources
@@ -2540,7 +2542,7 @@ class InstallStepContract(unittest.TestCase):
             'printf "%s" "$FAKE_PAYLOAD" > "$2"\nexit "$FAKE_WGET"\n',
             "bash": "apt-get --error-on=any -o Acquire::Retries=3 update -q\n",
             "sudo": 'exec "$@"\n',
-            "rm": f'exec {shlex.quote(shutil.which("rm") or "/bin/rm")} "$@"\n',
+            "rm": f'exec {shlex.quote(rm)} "$@"\n',
             "sha256sum": f'exec {shlex.quote(checksum)} "$@"\n',
         }
         for tool, body in bodies.items():

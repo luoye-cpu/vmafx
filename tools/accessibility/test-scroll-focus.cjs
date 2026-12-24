@@ -24,7 +24,8 @@ const events = {};
 const document = {
   readyState: 'complete',
   querySelectorAll(selector) {
-    assert.equal(selector, '.md-typeset__scrollwrap', 'leave pre/code/table/sidebar to Material');
+    assert.equal(selector, '.md-typeset pre > code, .md-typeset__scrollwrap',
+      'the elements that scroll, not pre, table or sidebar');
     return regions;
   },
   addEventListener(name, callback) { events[name] = callback; }
