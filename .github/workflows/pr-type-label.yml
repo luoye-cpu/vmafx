@@ -17,7 +17,7 @@ on:
   pull_request:
     # ADR-2169: no `synchronize`. The label comes from the pull request title,
     # which a push does not change; `edited` covers a title change.
-    types: [opened, edited, reopened]
+    types: [opened, edited, reopened, ready_for_review]
 
 permissions:
   pull-requests: write
@@ -103,8 +103,8 @@ jobs:
 
           # A `!` before the colon, or a BREAKING CHANGE footer, is the
           # Conventional-Commit breaking marker. It gets its own section.
-          if printf '%s' "$PR_TITLE" | grep -qE '^[a-z]+(\([^)]*\))?!:' \
-             || printf '%s' "$PR_BODY" | grep -qE '^BREAKING[ -]CHANGE:'; then
+          if grep -qE '^[a-z]+(\([^)]*\))?!:' <<<"$PR_TITLE" \
+             || grep -qE '^BREAKING[ -]CHANGE:' <<<"$PR_BODY"; then
             gh pr edit "$PR_NUMBER" --repo "$REPO" --add-label "breaking-change"
             echo "Applied breaking-change."
           fi
