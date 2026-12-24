@@ -10,11 +10,14 @@ Subprocess boundary is the integration seam — tests mock subprocess.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -23,6 +26,10 @@ from typing import Any
 
 from . import CANONICAL6_FEATURES
 from .defaultmodel import DEFAULT_MODEL
+
+if sys.platform == "win32":
+    import _winapi
+    import msvcrt
 
 # Modern libvmaf wraps the integer-pipeline feature results under
 # ``pooled_metrics`` keys prefixed with ``integer_``.  The canonical-6
@@ -119,6 +126,8 @@ _VERSION_OUTPUT_LIMIT = 64 * 1024
 _VERSION_PROBE_DRAIN_S = 1.0
 _VERSION_PROBE_WAIT_S = _VERSION_PROBE_TIMEOUT_S + _VERSION_PROBE_DRAIN_S
 _VERSION_LINE_LIMIT = 200
+_PROBE_CHUNK = 8192
+_PROBE_POLL_S = 0.01
 _VERSION_PROBE_CACHE: dict[str, tuple[str, tuple[int, int] | None]] = {}
 
 
@@ -210,32 +219,65 @@ def parse_version_text(text: str) -> str:
     return ""
 
 
-def _close_probe_stream(stream: Any) -> None:
-    """Close a probe pipe, tolerating a concurrent or repeated close."""
-    try:
-        stream.close()
-    except (OSError, ValueError):
-        return
+def _read_probe_pipe(fd: int) -> bytes | None:
+    """Read what a probe pipe holds now, without blocking.
+
+    ``b""`` means end of file, ``None`` means nothing is waiting. Windows has
+    no non-blocking mode for anonymous pipes before Python 3.12, so it peeks.
+    """
+    if sys.platform == "win32":
+        try:
+            waiting = _winapi.PeekNamedPipe(msvcrt.get_osfhandle(fd))[0]
+        except BrokenPipeError:
+            return b""
+        return os.read(fd, min(int(waiting), _PROBE_CHUNK)) if waiting else None
+    else:
+        os.set_blocking(fd, False)
+        try:
+            return os.read(fd, _PROBE_CHUNK)
+        except BlockingIOError:
+            return None
 
 
-def _drain_probe_stream(stream: Any, chunks: list[bytes], limit: int) -> None:
-    """Drain a pipe, retaining only the first ``limit`` bytes."""
-    total = 0
-    try:
-        chunk = stream.read(8192)
-        while chunk:
-            if total < limit:
-                take = min(len(chunk), limit - total)
-                chunks.append(chunk[:take])
-                total += take
-            chunk = stream.read(8192)
-    except (OSError, ValueError):
-        # The owner closes a blocked pipe when the drain deadline expires.
-        return
-    finally:
-        # The reader owns its pipe: close it at EOF or after an interrupted
-        # read so a descendant cannot leave the file to the GC.
-        _close_probe_stream(stream)
+def _poll_probe_pipes(open_pipes: dict[int, bytearray]) -> bool:
+    """Move waiting output into the capped buffers; drop pipes at end of file.
+
+    Returns ``True`` when any pipe had data, so the caller sleeps only on idle.
+    """
+    progressed = False
+    for fd, buffer in tuple(open_pipes.items()):
+        chunk = _read_probe_pipe(fd)
+        if chunk:
+            progressed = True
+            buffer += chunk[: _VERSION_OUTPUT_LIMIT - len(buffer)]
+        elif chunk is not None:
+            del open_pipes[fd]
+    return progressed
+
+
+def _capture_probe_output(proc: subprocess.Popen[bytes], timeout: float) -> tuple[bytes, bytes]:
+    """Collect a probe's capped output, then stop at the drain deadline.
+
+    A descendant can keep a pipe open past the child, so end of file may never
+    come. No read blocks: the caller can close both pipes at the deadline and
+    nothing is left running or holding a descriptor.
+    """
+    assert proc.stdout is not None and proc.stderr is not None
+    out, err = bytearray(), bytearray()
+    open_pipes = {proc.stdout.fileno(): out, proc.stderr.fileno(): err}
+    kill_at = time.monotonic() + timeout
+    drain_until: float | None = None
+    while drain_until is None or (open_pipes and time.monotonic() < drain_until):
+        progressed = _poll_probe_pipes(open_pipes)
+        if drain_until is None:
+            if proc.poll() is None and time.monotonic() >= kill_at:
+                proc.kill()
+                proc.wait()
+            if proc.poll() is not None:
+                drain_until = time.monotonic() + _VERSION_PROBE_DRAIN_S
+        if not progressed:
+            time.sleep(_PROBE_POLL_S)
+    return bytes(out), bytes(err)
 
 
 def _run_probe_process(argv: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
@@ -243,57 +285,29 @@ def _run_probe_process(argv: list[str], timeout: float) -> subprocess.CompletedP
 
     ``subprocess.run(capture_output=True)`` waits for EOF before handing back
     the output, so a noisy ``vmaf --version`` can fill memory even with a
-    timeout. Read both pipes concurrently and discard bytes past the cap; the
-    child keeps draining instead of blocking on a full pipe.
+    timeout. Read both pipes as data arrives and discard bytes past the cap;
+    the child keeps draining instead of blocking on a full pipe.
     """
     # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit -- list-form argv; the binary path is operator-configured, never a shell string.
     proc = subprocess.Popen(  # nosec B603 -- list-form argv, operator-configured binary, no shell.
         argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE
     )
     assert proc.stdout is not None and proc.stderr is not None
-    out_chunks: list[bytes] = []
-    err_chunks: list[bytes] = []
-    readers = [
-        threading.Thread(
-            target=_drain_probe_stream,
-            args=(proc.stdout, out_chunks, _VERSION_OUTPUT_LIMIT),
-            daemon=True,
-        ),
-        threading.Thread(
-            target=_drain_probe_stream,
-            args=(proc.stderr, err_chunks, _VERSION_OUTPUT_LIMIT),
-            daemon=True,
-        ),
-    ]
-    for reader in readers:
-        reader.start()
     try:
-        proc.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait()
-    # A descendant can keep a pipe open past the child; bound the drain.
-    deadline = time.monotonic() + _VERSION_PROBE_DRAIN_S
-    for reader in readers:
-        reader.join(timeout=max(0.0, deadline - time.monotonic()))
-    if any(reader.is_alive() for reader in readers):
-        # Closing the streams interrupts readers blocked by a descendant that
-        # inherited the pipes. The reader owns the eventual close as well, so
-        # this is safe when it wakes from read() with a closed stream.
-        _close_probe_stream(proc.stdout)
-        _close_probe_stream(proc.stderr)
-        close_deadline = time.monotonic() + _VERSION_PROBE_DRAIN_S
-        for reader in readers:
-            reader.join(timeout=max(0.0, close_deadline - time.monotonic()))
-    else:
-        _close_probe_stream(proc.stdout)
-        _close_probe_stream(proc.stderr)
+        out, err = _capture_probe_output(proc, timeout)
+    finally:
+        proc.stdout.close()
+        proc.stderr.close()
+        if proc.poll() is None:
+            with contextlib.suppress(OSError):
+                proc.kill()
+            proc.wait()
     # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit -- CompletedProcess is a value object, not a process launch.
     return subprocess.CompletedProcess(
         argv,
         proc.returncode,
-        b"".join(out_chunks).decode("utf-8", "replace"),
-        b"".join(err_chunks).decode("utf-8", "replace"),
+        out.decode("utf-8", "replace"),
+        err.decode("utf-8", "replace"),
     )
 
 

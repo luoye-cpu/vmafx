@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import gc
 import json
-import subprocess
+import subprocess  # nosec B404 -- tests start only the running interpreter with fixed scripts.
 import sys
 import threading
 import time
@@ -257,51 +257,50 @@ def test_probe_drain_is_bounded_when_descendant_holds_pipes() -> None:
     _run_probe_process([sys.executable, "-c", script], 0.5)
     elapsed = time.monotonic() - start
     assert elapsed < 5.0, f"probe took {elapsed:.2f}s with a descendant holding the pipes"
-    # The grandchild exits next; the readers then reach EOF and must leave no pipe open.
+    # Let the grandchild exit; a pipe left open would warn at collection.
     time.sleep(3.0)
     gc.collect()
 
 
-class _BlockingProbePipe:
-    def __init__(self) -> None:
-        self.started = threading.Event()
-        self.closed = threading.Event()
-
-    def read(self, _size: int) -> bytes:
-        self.started.set()
-        self.closed.wait(2.0)
-        raise ValueError("probe pipe closed")
-
-    def close(self) -> None:
-        self.closed.set()
-
-
-class _TimedOutProbeProcess:
-    def __init__(self) -> None:
-        self.stdout = _BlockingProbePipe()
-        self.stderr = _BlockingProbePipe()
-        self.returncode = -9
-
-    def wait(self, timeout: float | None = None) -> None:
-        if timeout is not None:
-            raise subprocess.TimeoutExpired(["probe"], timeout)
-
-    def kill(self) -> None:
-        return None
-
-
-def test_probe_drain_closes_blocked_pipes_at_deadline(
-    monkeypatch: pytest.MonkeyPatch,
+def test_probe_releases_pipes_while_descendant_still_holds_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    process = _TimedOutProbeProcess()
-    monkeypatch.setattr(score_module, "_VERSION_PROBE_DRAIN_S", 0.05)
-    monkeypatch.setattr(score_module.subprocess, "Popen", lambda argv, **kwargs: process)
+    """At the drain deadline nothing may stay behind: no reader thread and no
+    descriptor, even though a live descendant keeps the write ends open."""
+    stop = tmp_path / "stop"
+    grandchild = (
+        "import pathlib, sys, time\n"
+        "for _ in range(600):\n"
+        "    if pathlib.Path(sys.argv[1]).exists(): break\n"
+        "    time.sleep(0.05)\n"
+    )
+    script = (
+        "import subprocess, sys\n"
+        f"subprocess.Popen([sys.executable, '-c', {grandchild!r}, {str(stop)!r}])\n"
+        "print('3.2.1')\n"
+    )
+    spawned: list[subprocess.Popen[bytes]] = []
+    real_popen = subprocess.Popen
 
-    completed = _run_probe_process(["probe", "--version"], 0.01)
+    def _popen(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
+        spawned.append(real_popen(*args, **kwargs))
+        return spawned[-1]
 
-    assert completed.returncode == -9
-    assert process.stdout.closed.is_set()
-    assert process.stderr.closed.is_set()
+    monkeypatch.setattr(score_module.subprocess, "Popen", _popen)
+    monkeypatch.setattr(score_module, "_VERSION_PROBE_DRAIN_S", 0.2)
+    threads = threading.active_count()
+    try:
+        for _ in range(3):
+            start = time.monotonic()
+            completed = _run_probe_process([sys.executable, "-c", script], 5.0)
+            assert time.monotonic() - start < 5.0, "the probe waited for the descendant"
+            assert completed.stdout.strip() == "3.2.1"
+        assert threading.active_count() == threads, "a reader thread outlived the probe"
+        for proc in spawned:
+            assert proc.stdout is not None and proc.stderr is not None
+            assert proc.stdout.closed and proc.stderr.closed
+    finally:
+        stop.touch()
 
 
 def test_probe_single_flight_python(tmp_path: Path) -> None:
