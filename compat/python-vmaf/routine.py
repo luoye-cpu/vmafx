@@ -360,8 +360,9 @@ def _correlation_stat(
 ) -> dict:
     """PLCC and SROCC of `ycol` against `xcol`, unrounded.
 
-    A resampled column left with fewer than two distinct values (groundtruth
-    or predictions) has no defined correlation and reports NaN: the value the
+    Only rows where both columns are present count. A column left with fewer
+    than two distinct values there (groundtruth or predictions) has no defined
+    correlation and reports NaN: the value the
     pre-warning pandas stack returned silently, where today's stack warns
     (and ``pytest`` config ``filterwarnings=error`` escalates scipy's
     ConstantInputWarning to an error). No rounding is applied here on
@@ -372,8 +373,9 @@ def _correlation_stat(
     ``docs/research/2889-reenable-golden-tests.md``), so the tie is the test
     skip's reason, not something the library reproduces.
     """
-    x = df[xcol]
-    y = df[ycol]
+    pairs = df[[xcol, ycol]].dropna()
+    x = pairs[xcol]
+    y = pairs[ycol]
     if x.nunique() < 2 or y.nunique() < 2:
         return {"plcc": np.nan, "srocc": np.nan}
     plcc = y.corr(x, method="pearson")

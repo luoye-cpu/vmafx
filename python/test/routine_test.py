@@ -605,7 +605,7 @@ class TestTrainOnDataset(unittest.TestCase):
         "The recorded golden nanmeans are only reachable when the dataset's two flat "
         "assets are tied in the correlation input, and scorer builds separate that "
         "pair by build noise with the ordering flipping between builds (measured: "
-        "2.18e-4 on the Coverage Gate debug build, 1.1e-12 to 2.6e-13 on release "
+        "2.18e-4 on the Coverage Gate debug build, 2.6e-13 to 1.1e-12 on release "
         "builds). The library must not quantize predictions to reproduce one "
         "recording build's ties (that changed PLCC/SROCC for 0..1 scorers), so the "
         "test stays skipped; the measured numbers and the draw-sequence proof live "

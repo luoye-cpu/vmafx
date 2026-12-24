@@ -26,7 +26,7 @@ ADR-1828) by fixing the tested code, and what actually drifts?
 - CI ground truth: [run 45927899704](https://github.com/vidiko/vmafx/actions/runs/45927899704)
   (master `6f8d9451a`, 2026-11-27), job **Coverage Gate** (id 140273527574) shard logs.
 - Prior attempts: branch `test/issue-2889-reenable-python-tests` (compared XML by node — rejected here,
-  it changes the golden assertion) and open PR [#3547](https://github.com/vidiko/vmafx/pull/3547)
+  it changes the golden assertion) and closed PR [#3547](https://github.com/vidiko/vmafx/pull/3547)
   (round-9 collapse, validated only on the tester-image build; its fork CI runs never completed).
 - Local probes on this machine (Python 3.12.10, numpy 2.5.5, pandas 3.1.1, scipy 1.17.1): scripts
   measuring the per-resample correlations of the golden dataset under each candidate code path.
@@ -153,8 +153,10 @@ python3 -m pytest -p no:anyio -q \
 # expected on this branch: test_to_xml PASSED, the dataset runner test SKIPPED
 # (reason names the 2.18e-4 flat-asset separation)
 
-# the golden-integrity check: only skips/comments may differ under python/test/
-git diff upstream/master -- python/test/result_test.py python/test/routine_test.py
+# the golden-integrity check: no existing assertion may change under python/test/.
+# Expected differences: the skip decorators and comments, the new test
+# test_to_xml_float32_scores_keep_str_precision and its _format_score_attr import.
+git diff origin/master...HEAD -- python/test/result_test.py python/test/routine_test.py
 
 # The per-family numbers in the two tables above come from a local probe that
 # is not kept in the tree: it fed the recorded family-A/family-B prediction

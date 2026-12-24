@@ -18,6 +18,9 @@ recording build produced (live builds separate the pair by 1.1e-12 to 2.18e-4 wi
 flipping — the skip reason names it; upstream's harness has none of these rules and Netflix
 comments its copy of the bootstrap test out). A rebase must keep the emission order, the
 12-digit-default + `full_precision` contract in `result.py`, and the unrounded/NaN/RandomState
-contract in `routine.py` (coverage: the re-enabled `test_to_xml` golden asserts; the skip reason
-and the measured family tables in
+contract in `routine.py` (coverage: the re-enabled `test_to_xml` golden asserts and
+`test_to_xml_float32_scores_keep_str_precision` in `python/test/result_test.py`;
+`TestToXmlPrecision` in `compat/python-vmaf/tests/test_result.py` for `full_precision`;
+`compat/python-vmaf/tests/test_routine_correlation.py` for the NaN guard and the seeded draws; the
+skip reason and the measured family tables in
 [docs/research/2889-reenable-golden-tests.md](../research/2889-reenable-golden-tests.md)).
