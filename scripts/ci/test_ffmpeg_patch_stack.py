@@ -350,12 +350,14 @@ def fixture_git(
     pins LC_ALL=C so Git's messages stay locale-independent, plus the four
     fixture-owned -c pairs.
     """
+    environment = STACK.isolated_git_environment()
+    environment.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     return run_command(
         [assert_not_none, *FIXTURE_GIT_CONFIG, "-C", str(path), *args],
         allowed_executables=(assert_not_none,),
         capture_output=True,
         text=text,
-        env=STACK.isolated_git_environment(),
+        env=environment,
         check=check,
         timeout_seconds=60,
     )
