@@ -69,7 +69,7 @@ jobs:
         id: impact
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           python3 scripts/ci/plan-ci-impact.py --event "$EVENT_NAME" \
@@ -179,13 +179,13 @@ jobs:
         if: "!matrix.windows"
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: '3.14.10'
+          python-version: '3.14.11'
 
       - name: Setup python (Windows)
         if: matrix.windows
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: '3.14.10'
+          python-version: '3.14.11'
 
       - name: Install build and test tools
         run: |
@@ -206,6 +206,13 @@ jobs:
             }
             New-Item -ItemType Junction -Path "compat/vmaf" -Target (Resolve-Path "compat/python-vmaf")
           }
+
+      - name: Restore Netflix vmaf_resource fixtures
+        if: (startsWith(matrix.os, 'ubuntu') && !matrix.sycl) || matrix.os == 'macos-latest'
+        uses: ./.github/actions/netflix-fixtures
+        with:
+          phase: get
+          resource: 'true'
 
       - name: Run decorator regressions
         run: python -m pytest compat/vmaf/tests/test_decorator_extended.py -v
@@ -418,7 +425,7 @@ jobs:
           headers="$(cygpath -u "$RUNNER_TEMP")/nv-codec-headers"
           bash scripts/ci/fetch-nv-codec-headers.sh "$headers"
           mkdir -p nvcodec-prefix/include
-          cp -r "$headers/include/ffnvcodec" nvcodec-prefix/include/
+          cp -R "$headers/include/ffnvcodec" nvcodec-prefix/include/
           echo "INCLUDE=$(cygpath -w "$PWD/nvcodec-prefix/include");${INCLUDE-}" >> "$GITHUB_ENV"
 
       - name: Disable ccache wrap (Windows)
@@ -560,7 +567,19 @@ jobs:
           sudo -E PATH="$PATH" LD_LIBRARY_PATH="$LD_LIBRARY_PATH" \
             "$(command -v python3)" scripts/ci/run_meson_test.py \
             --meson-executable "$(command -v meson)" -- -C core/build \
-            --no-rebuild --print-errorlogs
+            --no-rebuild --print-errorlogs --no-suite timing
+      # The wall-clock budget, alone and one test at a time
+      # (docs/development/test-suites.md, issue 3896).
+      - name: Run timing suite alone (Linux)
+        if: startsWith(matrix.os, 'ubuntu')
+        run: |
+          if [ "${{ matrix.sycl }}" = "true" ]; then
+            source /opt/intel/oneapi/setvars.sh
+          fi
+          sudo -E PATH="$PATH" LD_LIBRARY_PATH="$LD_LIBRARY_PATH" \
+            "$(command -v python3)" scripts/ci/run_meson_test.py \
+            --meson-executable "$(command -v meson)" -- -C core/build \
+            --no-rebuild --print-errorlogs --suite timing --num-processes 1
 
       # ── Tests (macOS) ────────────────────────────────────────────────
       - name: Prefetch Go modules for the suite (macOS)
@@ -573,48 +592,9 @@ jobs:
         if: matrix.os == 'macos-latest'
         run: >-
           python3 scripts/ci/run_meson_test.py -- -C core/build
-          --no-rebuild --print-errorlogs
+          --no-rebuild --print-errorlogs --no-suite timing
 
       # ── Python tox (Linux + macOS) ───────────────────────────────────
-      - name: Restore Netflix vmaf_resource fixtures
-        id: fixtures
-        # Restore-only, with the save split out below and gated on success().
-        # The combined actions/cache action writes its cache from a post-job step
-        # that runs even when the job was CANCELLED or FAILED. Because the key is
-        # content-hashed over python/test/*_test.py, any PR touching a Python test
-        # gets its own key; a run cancelled part-way through tox then saved the
-        # partially-populated python/test/resource tree under that fresh key, and
-        # every later run on the branch got an EXACT hit on the truncated tree.
-        # download_reactively (compat/python-vmaf/config.py) only fetches a fixture
-        # when the file is ABSENT, so a short-but-present file is never repaired and
-        # the branch stays broken until someone deletes the cache by hand. That is
-        # what reddened #1261: master scored test_ssimulacra2_small_160x90 fine from
-        # its own cache while the PR failed on "no frames decoded" from a poisoned
-        # one. Saving only on success() means a cancelled or failing run can no
-        # longer publish a partial fixture tree.
-        if: (startsWith(matrix.os, 'ubuntu') && !matrix.sycl) || matrix.os == 'macos-latest'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: python/test/resource
-          key: vmaf-fixtures-resource-v1-${{ hashFiles('python/test/*_test.py', 'python/test/resource/test_*.py') }}
-          restore-keys: |
-            vmaf-fixtures-resource-v1-
-            vmaf-fixtures-resource-
-
-      - name: Drop unusable restored fixtures
-        # A restored fixture that is empty, or that holds an HTML error page or
-        # a Git-LFS pointer instead of the payload, is worse than a missing one:
-        # download_reactively re-fetches only ABSENT files, so the bad copy is
-        # never repaired and the test fails with "no frames decoded". The
-        # success()-gated save below stops new poisoning; this heals caches
-        # already poisoned, which otherwise need a manual cache deletion.
-        # --restore-tracked: the cache also carries the files git tracks under
-        # python/test/resource in the revision of the run that saved it; a
-        # restore-keys hit writes them over this checkout, so they are put
-        # back to the commit's (T-CI-FIXTURE-CACHE-STALE-TRACKED-2026-10-06).
-        if: (startsWith(matrix.os, 'ubuntu') && !matrix.sycl) || matrix.os == 'macos-latest'
-        run: bash scripts/ci/prune-corrupt-fixtures.sh --restore-tracked python/test/resource
-
       # The motion PQ pin rows read this bundle; a failed download fails the leg.
       - name: Get the PQ fixture
         if: (startsWith(matrix.os, 'ubuntu') && !matrix.sycl) || matrix.os == 'macos-latest'
@@ -665,13 +645,11 @@ jobs:
           phase: finish
 
       - name: Save Netflix vmaf_resource fixtures
-        # Only on success(): a cancelled or failing tox run must never publish
-        # a partial python/test/resource tree under this branch's key.
-        if: success() && ((startsWith(matrix.os, 'ubuntu') && !matrix.sycl) || matrix.os == 'macos-latest') && steps.fixtures.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        if: success() && ((startsWith(matrix.os, 'ubuntu') && !matrix.sycl) || matrix.os == 'macos-latest')
+        uses: ./.github/actions/netflix-fixtures
         with:
-          path: python/test/resource
-          key: vmaf-fixtures-resource-v1-${{ hashFiles('python/test/*_test.py', 'python/test/resource/test_*.py') }}
+          phase: finish
+          resource: 'true'
 
       # ── HIP smoke test ────────────────────────────────────────────────
       - name: Run HIP smoke test (no GPU)
