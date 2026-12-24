@@ -1,5 +1,5 @@
 - **The documentation link checker recognises spaced attribute-list anchors (`{ #id }`).**
-  `scripts/docs/check_doc_links.py` collected only the unspaced `{#id}` attribute-list
+  [`scripts/docs/check_doc_links.py`](scripts/docs/check_doc_links.py) collected only the unspaced `{#id}` attribute-list
   form, so headings written with whitespace inside the braces — valid attr_list syntax
   that MkDocs renders, and the form the split-page pointer headings of
   `docs/metrics/speed_qa.md` use — were invisible as anchors: the checker exited 1 on
