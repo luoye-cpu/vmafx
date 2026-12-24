@@ -50,8 +50,13 @@ func TestPollWithClock_RecoversAfterPending(t *testing.T) {
 	waitPollCalls(t, &calls, 1)
 	waitTimer(t, clk)
 	clk.Advance(pollInterval)
-	if err := <-done; err != nil || calls.Load() != 2 {
-		t.Fatalf("poll err = %v after %d calls, want nil after 2", err, calls.Load())
+	select {
+	case err := <-done:
+		if err != nil || calls.Load() != 2 {
+			t.Fatalf("poll err = %v after %d calls, want nil after 2", err, calls.Load())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("pollWithClock did not return after the retry")
 	}
 }
 
