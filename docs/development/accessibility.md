@@ -1,14 +1,14 @@
 # Documentation accessibility check
 
-The docs build runs `scripts/docs/check_accessibility.py` after
-`mkdocs build --strict`. It scans with the locked
+The docs build runs `scripts/docs/check_accessibility.py` after `mkdocs build
+--strict`. It scans with the locked
 [pa11y-ci](https://github.com/pa11y/pa11y-ci) and axe-core toolchain against
 WCAG 2.2 A and AA, in the light and dark palettes. Pa11y's `WCAG2AA` preset
-covers WCAG 2.1; the configuration explicitly adds axe's `target-size` rule
-for WCAG 2.2 AA. Errors, warnings and notices are all checked. The two best-practice-only ids
-`aria-dialog-name` and `landmark-unique` are printed as advisory; WCAG warnings
-and notices still fail. This automated
-check is not a conformance claim or a substitute for a manual or screen-reader pass.
+covers WCAG 2.1; the configuration explicitly adds axe's `target-size` rule for
+WCAG 2.2 AA. Errors, warnings and notices are all checked. The two
+best-practice-only ids `aria-dialog-name` and `landmark-unique` are printed as
+advisory; WCAG warnings and notices still fail. This automated check is not a
+conformance claim or a substitute for a manual or screen-reader pass.
 
 ## What is scanned
 
@@ -29,9 +29,10 @@ scenarios run twice: once with the default palette and once with
 Material palette radio and waits for the expected body scheme, so a palette
 that failed to switch cannot silently pass.
 
-Material manages overflowing code-block keyboard access. Our additional script
-adds a tab stop only to a table's overflowing `.md-typeset__scrollwrap`, removes
-its own stop when resizing removes overflow, and preserves author-set attributes.
+Material gives an overflowing code block a tab stop only where the device reports
+hover, which headless Chrome does not. `docs/javascripts/accessibility.js` adds
+one to an overflowing code block or table wrapper, removes its own stop when
+resizing removes the overflow, and preserves author-set attributes.
 
 ## Run it locally
 

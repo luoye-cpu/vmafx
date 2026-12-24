@@ -211,8 +211,8 @@ def write_config(
             "includeWarnings": True,
             "includeNotices": True,
             "rules": ["target-size"],
-            # Match a desktop pointer: Material manages overflowing code tabindex
-            # only when the device has hover. Tables are handled by our script.
+            # A desktop-sized window. Headless Chrome reports no hover, so the
+            # code and table tab stops come from docs/javascripts/accessibility.js.
             "viewport": {"width": 1280, "height": 1024, "hasTouch": False, "isMobile": False},
             "timeout": 30000,
             "chromeLaunchConfig": launch,
@@ -232,23 +232,26 @@ def run_pa11y(pa11y_ci: str, node: str | None, config: Path) -> dict[str, object
         command = [node, str(binary)]
     else:
         command = [pa11y_ci]
-    completed = run_command(
-        [*command, "--config", str(config), "--json", "--threshold", "999"],
-        allowed_executables=(command[0],),
-        capture_output=True,
-        text=True,
-        errors="replace",
-        check=False,
-        timeout_seconds=TIMEOUT_SECONDS * 4,
-    )
-    if completed.returncode not in (0, 1, 2):
-        raise AccessibilityError(
-            f"pa11y-ci exited {completed.returncode}: {completed.stderr.strip()}"
+    # pa11y-ci prints its report and calls process.exit() at once. Node then
+    # drops whatever a pipe has not taken (past 64 KiB), but writes to a file
+    # synchronously, so collect both streams in files.
+    output, errors = config.with_suffix(".out"), config.with_suffix(".err")
+    with output.open("wb") as stdout, errors.open("wb") as stderr:
+        completed = run_command(
+            [*command, "--config", str(config), "--json", "--threshold", "999"],
+            allowed_executables=(command[0],),
+            stdout=stdout,
+            stderr=stderr,
+            check=False,
+            timeout_seconds=TIMEOUT_SECONDS * 4,
         )
+    diagnostic = errors.read_text(encoding="utf-8", errors="replace").strip()
+    if completed.returncode not in (0, 1, 2):
+        raise AccessibilityError(f"pa11y-ci exited {completed.returncode}: {diagnostic}")
     try:
-        report = json.loads(completed.stdout)
+        report = json.loads(output.read_text(encoding="utf-8", errors="replace"))
     except json.JSONDecodeError as exc:
-        raise AccessibilityError(f"pa11y-ci produced no JSON: {completed.stderr.strip()}") from exc
+        raise AccessibilityError(f"pa11y-ci produced no JSON: {diagnostic}") from exc
     if not isinstance(report, dict) or not isinstance(report.get("results"), dict):
         raise AccessibilityError("pa11y-ci JSON has no results object")
     if not all(
