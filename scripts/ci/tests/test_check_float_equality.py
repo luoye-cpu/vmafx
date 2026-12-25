@@ -20,6 +20,7 @@ FIXTURES = Path(__file__).with_name("fixtures") / "float_equality"
 sys.path.insert(0, str(ROOT))
 
 from scripts.ci import check_float_equality as MODULE  # noqa: E402
+from scripts.lib.safe_subprocess import run as run_command  # noqa: E402
 
 
 class FloatEqualityTests(unittest.TestCase):
@@ -94,7 +95,7 @@ class FloatEqualityTests(unittest.TestCase):
                 command = MODULE.syntax_only(
                     [compiler, "-fdiagnostics-color=always", "-c", "unit.c"]
                 )
-                done = MODULE.run(
+                done = run_command(
                     command,
                     allowed_executables=(compiler,),
                     capture_output=True,
