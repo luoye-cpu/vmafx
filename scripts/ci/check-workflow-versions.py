@@ -694,7 +694,9 @@ CLANG_MAJOR_RE = re.compile(
 # inside its RUN (the dev/Containerfile Level Zero pattern: no ARG mirror that
 # can rot), then installs the packages at "${DOCKERFILE_SYCL_ONEAPI_VERSION}".
 SYCL_LAYER_MARKER = "# ---------- Intel oneAPI (SYCL"
-SYCL_LAYER_CONFIG = "/tmp/build-config.env"  # noqa: S108 -- a path inside the container image the Dockerfile builds, not a host temp file
+# Where the layer copies build-config.env inside the image. Read from the
+# Dockerfile, so the check follows the layer instead of repeating its path.
+SYCL_LAYER_COPY_RE = re.compile(r"^COPY build-config\.env (\S+)$", re.MULTILINE)
 # A literally versioned oneAPI package name: the legit line ends in the
 # variable, so `dpcpp-cpp-` followed by a digit can only be a hardcoded pin.
 DOCKERFILE_SYCL_LITERAL_RE = re.compile(r"intel-oneapi-(?:compiler-dpcpp-cpp|runtime-libs)-[0-9]")
@@ -782,10 +784,11 @@ def check_dockerfile_sycl_pin(root: Path, want: str | None) -> list[str]:
     end = block.find("\n# ----------", 1)
     if end >= 0:
         block = block[:end]
-    if f". {SYCL_LAYER_CONFIG}" not in block:
+    copied = SYCL_LAYER_COPY_RE.search(block)
+    if copied is None or f". {copied.group(1)} " not in block:
         problems.append(
             "the root Dockerfile's optional SYCL layer must COPY build-config.env and "
-            f"source it (. {SYCL_LAYER_CONFIG}) before the apt install"
+            "source it before the apt install"
         )
     if "${DOCKERFILE_SYCL_ONEAPI_VERSION}" not in block:
         problems.append(
