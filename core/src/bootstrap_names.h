@@ -31,8 +31,8 @@
  * buffer-size formula were previously duplicated verbatim in both files.
  * Extracted here per ADR-0480 to replace the two `//TODO: dedupe` markers
  * predict.c and libvmaf.c once carried; `core/test/test_bootstrap_name_contract.py`
- * keeps both consumers on this header (restored 2026-09-24 after a layout
- * refactor silently dropped the includes).
+ * keeps both consumers on this header (restored 2026-09-24; commit
+ * 3be8b7029f had dropped the includes).
  *
  * Usage:
  *

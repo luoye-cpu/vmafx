@@ -2,67 +2,20 @@
 # SPDX-License-Identifier: EUPL-1.2
 
 # Included from core/src/meson.build via `subdir('hip')`. Paths
-# below are relative to core/src/hip/. The feature stubs live
-# under core/src/feature/hip/, so we use a `..` walk to reach
-# them — same shape ADR-0175 uses for the Vulkan scaffold.
+# below are relative to core/src/hip/. The feature extractors live
+# under core/src/feature/hip/, so we use a `..` walk to reach them.
 #
-# Scaffold-only (ADR-0209 / T7-10): every entry point returns -ENOSYS
-# until the kernels land, so the build has no HIP / ROCm SDK
-# requirement yet. The dependency() probe below stays optional and
-# is only consulted if the toolchain happens to expose pkg-config
-# metadata for `hip-lang`; the scaffold compiles cleanly on a stock
-# Ubuntu runner without any AMD packages installed.
-# Kernel-template helpers (T7-10 first-consumer / ADR-0241):
+# The HIP runtime is required: configuration fails when neither the
+# `hip-lang` dependency nor `amdhip64` with `hip/hip_runtime_api.h`
+# is found (see the runtime linkage block below).
+#
 # `kernel_template.c` carries the per-frame async lifecycle helpers
 # (stream + event pair + readback alloc/free) that mirror
-# `cuda/kernel_template.h`. Bodies return -ENOSYS while the runtime
-# is absent; the runtime PR (T7-10b) replaces them with real HIP
-# calls without touching consumer TUs.
+# `cuda/kernel_template.h`; the extractors below call them.
 #
-# `feature/hip/integer_psnr_hip.c` is the first kernel-template
-# consumer — registers `vmaf_fex_psnr_hip` and exercises every
-# template helper in init/submit/collect/close. -ENOSYS at the
-# template layer surfaces verbatim through the consumer.
-#
-# `feature/hip/ciede_hip.c` is the third kernel-template consumer
-# (ADR-0257) — registers `vmaf_fex_ciede_hip` and mirrors the CUDA
-# twin (`feature/cuda/integer_ciede_cuda.c`). Same scaffold posture:
-# the consumer compiles host-only and `init()` surfaces -ENOSYS
-# through the kernel-template helpers until T7-10b lands real
-# `hipStreamCreate` / `hipMemcpyAsync` bodies.
-#
-# `feature/hip/float_moment_hip.c` is the fourth kernel-template
-# consumer (ADR-0258) — registers `vmaf_fex_float_moment_hip` and
-# mirrors the CUDA twin (`feature/cuda/integer_moment_cuda.c`).
-# Same scaffold posture as the third consumer; emits four features
-# (`float_moment_ref{1st,2nd}`, `float_moment_dis{1st,2nd}`) once
-# the runtime kernel arrives.
-# `feature/hip/integer_motion_v2_hip.c` is the sixth kernel-template
-# consumer (ADR-0267) — registers `vmaf_fex_integer_motion_v2_hip`
-# and mirrors the CUDA twin
-# (`feature/cuda/integer_motion_v2_cuda.c`). Pins the **temporal**
-# extractor shape (`VMAF_FEATURE_EXTRACTOR_TEMPORAL` flag,
-# `flush()` callback) and the ping-pong buffer carry-over needed
-# for motion-class metrics. Same scaffold posture: `init()`
-# returns -ENOSYS until T7-10b.
-#
-# `feature/hip/float_motion_hip.c` is the seventh kernel-template
-# consumer (ADR-0270) — registers `vmaf_fex_float_motion_hip` and
-# mirrors the CUDA twin (`feature/cuda/float_motion_cuda.c`). Pins
-# the temporal-extractor shape with a raw-pixel cache + blurred-frame
-# ping-pong (`uintptr_t ref_in` + `uintptr_t blur[2]` slots tracked
-# outside the kernel-template's readback bundle); emits two features
-# (`VMAF_feature_motion_score`, `VMAF_feature_motion2_score`) once
-# the runtime kernel arrives.
-#
-# `feature/hip/float_ssim_hip.c` is the eighth kernel-template
-# consumer (ADR-0271) — registers `vmaf_fex_float_ssim_hip` and
-# mirrors the CUDA twin (`feature/cuda/integer_ssim_cuda.c`, despite
-# its filename emits `float_ssim`). Pins the two-dispatch + five
-# intermediate float buffers shape; emits one feature
-# (`float_ssim`) once the runtime kernel arrives. v1: scale=1 only,
-# auto-decimation rejected at init with -EINVAL (mirrors the CUDA
-# twin's validation).
+# The device kernels are built only with `enable_hipcc=true`. Without
+# it the extractors still compile and register, and their `init()`
+# returns -ENOSYS.
 hip_sources += files(
     'common.c',
     'picture_hip.c',

@@ -172,14 +172,11 @@ int vmaf_hip_kernel_readback_free(VmafHipKernelReadback *rb, VmafHipContext *ctx
 /*
  * Post-launch submit-side helper: records the `finished` event on
  * the private readback stream (`lc->str`) after the DtoH copy is
- * enqueued. `collect_wait` synchronises on `finished` to confirm the
- * readback is complete before the host reads the pinned buffer.
+ * enqueued. `collect_wait` synchronises that stream, which completes
+ * the copy and this event before the host reads the pinned buffer.
  *
  * Mirrors `vmaf_cuda_kernel_submit_post_record` from
- * `core/src/cuda/kernel_template.h`. PR #612 adds this helper for
- * `float_psnr_hip`; batch-1 (ADR-0372) also requires it for
- * `integer_psnr_hip`. On merge conflict with
- * PR #612 at merge time, keep one copy and discard the duplicate.
+ * `core/src/cuda/kernel_template.h`.
  */
 int vmaf_hip_kernel_submit_post_record(VmafHipKernelLifecycle *lc, VmafHipContext *ctx);
 
