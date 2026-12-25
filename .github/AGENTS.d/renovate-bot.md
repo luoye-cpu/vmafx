@@ -2,7 +2,8 @@
 paths:
   - scripts/ci/test-classify-dependency-pr.sh
   - scripts/ci/tests/test_cuda_pin_single_source.py
-  - renovate.json
+
+  - scripts/ci/tests/test_cosign_version_single_source.py  - renovate.json
   - scripts/ci/tests/test_renovate_file_patterns.py
   - docs/development/dependency-bot.md
   - scripts/ci/tests/test_renovate_review_hold.py

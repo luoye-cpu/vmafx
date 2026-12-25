@@ -3,7 +3,8 @@ paths:
   - scripts/ci/test-classify-dependency-pr.sh
   - scripts/ci/tests/test_cuda_pin_single_source.py
   - scripts/ci/tests/test_renovate_file_patterns.py
-  - pyproject.toml
+
+  - scripts/ci/tests/test_cosign_version_single_source.py  - pyproject.toml
   - renovate.json
   - scripts/ci/tests/test_renovate_review_hold.py
   - scripts/ci/test_git_fixture_isolation.py
