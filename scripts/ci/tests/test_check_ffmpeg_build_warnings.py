@@ -71,6 +71,7 @@ class WarningScannerTests(unittest.TestCase):
                 log.write_text(content, encoding="utf-8")
                 result = self.run_scanner(str(log))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(result.stdout, "")
 
     def test_missing_log_is_a_scan_error(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
