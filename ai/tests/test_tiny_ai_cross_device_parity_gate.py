@@ -466,7 +466,7 @@ def test_real_models_cpu_self_parity() -> None:
         assert c.ok
         assert c.status == "OK"
         assert c.max_abs_error == 0.0
-    # The transnet_v2 leg is a bind probe: on the CPU EP it simply binds, and the
+    # The transnet_v2 leg is an execute probe: on the CPU EP it simply runs, and the
     # named ScatterND gap logic never applies to a non-CUDA target.
     probe = report.cases[-1]
     assert probe.name == "transnet_v2 provider gap"

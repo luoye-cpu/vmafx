@@ -61,7 +61,7 @@ DEFAULT_REF_PROVIDER = "CPUExecutionProvider"
 DEFAULT_TARGET_PROVIDER = "CUDAExecutionProvider"
 # ORT 1.31.1 ships the CUDA EP with TF32 enabled by default; TF32 GEMM/conv
 # pushed 13/24 fp32 tiny models past the documented 1e-4 bound (drift
-# 6e-04..3.9e-02 at CI-like batch sizes) while use_tf32=0 passed all 24 (worst
+# 4.7e-04..3.9e-02 at CI-like batch sizes) while use_tf32=0 passed all 24 (worst
 # 3.8e-05). The session-config entry ep.cuda.use_tf32 is silently ignored by
 # 1.31.1, so the pin must ride the provider option list (issue #2947, comment
 # 6696661349).
