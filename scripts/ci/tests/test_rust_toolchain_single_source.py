@@ -13,6 +13,7 @@ config: rust-toolchain.toml, both workspaces' `rust-version`, the workflow's
 from __future__ import annotations
 
 import importlib.util
+import os
 import tempfile
 import textwrap
 import unittest
@@ -53,6 +54,10 @@ CONTAINER = """\
 
 class RustToolchainSingleSource(unittest.TestCase):
     def setUp(self) -> None:
+        if os.name == "nt":
+            # HISS-21: the fixture helpers spawn POSIX stubs (bash scripts)
+            # that cannot execute on Windows; CI Linux owns these gates.
+            self.skipTest("single-source fixtures spawn POSIX-only stubs")
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.repo = Path(temporary.name)
@@ -155,6 +160,12 @@ class CargoRunsWhereTheToolchainFileIs(unittest.TestCase):
     where rustup would pick its default toolchain; build_staticlib.py therefore
     runs cargo in the manifest's directory.
     """
+
+    def setUp(self) -> None:
+        if os.name == "nt":
+            # HISS-21: the cargo stub is a POSIX script that cannot execute on
+            # Windows; CI Linux owns this gate.
+            self.skipTest("cargo stub is a POSIX-only script")
 
     def run_stub(self, exit_code: int) -> tuple[int, Path, Path]:
         temporary = tempfile.TemporaryDirectory()

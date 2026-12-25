@@ -478,6 +478,13 @@ class VenvKeyTests(unittest.TestCase):
 
 class VenvLockTests(unittest.TestCase):
     def test_a_held_lock_times_out_the_second_taker(self) -> None:
+        try:
+            import fcntl  # noqa: F401, PLC0415 - lock semantics are POSIX-only
+        except ImportError:
+            self.skipTest(
+                "VenvLock is advisory fcntl locking; Windows runs without the lock, "
+                "so no second-taker timeout exists to assert (CI Linux holds the evidence)"
+            )
         with tempfile.TemporaryDirectory(prefix="affected-lock-") as tmp:
             path = Path(tmp) / "ai.lock"
             with runner.VenvLock(path, 5):
@@ -788,6 +795,7 @@ class RunTests(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
         self.git("init", "-q")
+        self.git("config", "core.autocrlf", "false")
         self.parent: str | None = None
 
     def git(self, *args: str, input_data: str | None = None) -> str:
@@ -829,7 +837,9 @@ class RunTests(unittest.TestCase):
         for relative, text in files.items():
             path = self.repo / relative
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
+            # Byte-for-byte so no host newline translation leaks a stray CR
+            # into the committed blob on Windows.
+            path.write_bytes(text.encode("utf-8"))
         self.git("add", "-A")
         self.commit()
 

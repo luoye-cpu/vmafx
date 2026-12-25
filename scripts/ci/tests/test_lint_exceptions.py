@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import datetime as dt
 import importlib.util
+import os
 import subprocess
 import sys
 import tempfile
@@ -224,6 +225,10 @@ class RepositoryListTests(unittest.TestCase):
 
     def run_cli(self, *args: str, today: str | None = None) -> subprocess.CompletedProcess[str]:
         env = {"PATH": "/usr/bin:/bin:/usr/local/bin"}
+        if os.name == "nt":
+            # POSIX-style hermetic PATH above has no Windows executables; keep
+            # the inherited PATH so tools like git.exe resolve.
+            env["PATH"] = os.environ["PATH"]
         if today:
             env["LINT_EXCEPTIONS_TODAY"] = today
         return subprocess.run(  # noqa: S603 -- fixed interpreter and script argv

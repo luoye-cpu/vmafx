@@ -38,8 +38,10 @@ declared_filter() {
 copyright_files=()
 spdx_files=()
 if [ "$#" -gt 0 ]; then
-  mapfile -t copyright_files < <(declared_filter copyright "$@")
-  mapfile -t spdx_files < <(declared_filter spdx "$@")
+  # tr -d '\r': Windows Python writes CRLF; bash mapfile must not keep the CR
+  # in file paths or every check silently skips ([ -f "$f\r" ] is false).
+  mapfile -t copyright_files < <(declared_filter copyright "$@" | tr -d '\r')
+  mapfile -t spdx_files < <(declared_filter spdx "$@" | tr -d '\r')
 fi
 
 for f in "${copyright_files[@]+"${copyright_files[@]}"}"; do

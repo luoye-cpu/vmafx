@@ -56,6 +56,12 @@ SAFE_HOST_ENV_VARS = (
     "SystemRoot",
     "WINDIR",
     "COMSPEC",
+    # Meson's Visual Studio environment probe (mesonbuild.utils.vsenv) resolves
+    # vswhere.exe from ProgramFiles; without it, `meson setup` crashes with a
+    # TypeError instead of running the probe project. These are system install
+    # roots, not credentials.
+    "ProgramFiles",
+    "ProgramFiles(x86)",
 )
 
 ENTRYPOINT_GLOBS = (

@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -21,9 +20,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from scripts.ci.test_fail_closed_ci import resolve_bash
 from scripts.ci.tests import symlink_test_support as links
+from scripts.lib.safe_subprocess import TextCommandResult
+from scripts.lib.safe_subprocess import run as safe_run
 
 ROOT = Path(__file__).resolve().parents[3]
+# Portable bash resolution: POSIX systems have /bin/bash; on Windows resolve a
+# real Git Bash/MSYS2 bash (not the WSL System32 stub) from PATH or the
+# well-known install locations.
+BASH = resolve_bash() or "/bin/bash"
 SCRIPT = ROOT / "scripts" / "ci" / "install-cuda-toolkit.sh"
 BUILD_CONFIG = ROOT / "build-config.env"
 
@@ -133,34 +139,67 @@ class FakeHost:
             (f"#!/bin/bash\nprintf '%s %s\\n' '{name}' \"$*\" >> '{self.log}'\n{body}\n"),
         )
 
+    def _posix_path(self, value: str) -> str:
+        """Convert a Windows path to the POSIX form bash and the script need."""
+        if os.name != "nt" or not (":" in value or "\\" in value or "/" in value):
+            return value
+        result = safe_run(
+            [BASH, "-c", 'cygpath -u "$1"', "cygpath", value],
+            allowed_executables=(BASH,),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        return result.stdout.strip() if result.returncode == 0 else value
+
+    @property
+    def posix_prefix(self) -> str:
+        """Prefix as the script sees it (POSIX form under MSYS2/Git Bash)."""
+        return self._posix_path(str(self.prefix))
+
     def run(
         self,
         *args: str,
         config: Path = BUILD_CONFIG,
         env_updates: dict[str, str] | None = None,
         append_config: bool = True,
-    ) -> subprocess.CompletedProcess[str]:
+    ) -> TextCommandResult:
         env = os.environ.copy()
         env.update(
             {
-                "PATH": str(self.bin),
-                "TMPDIR": str(self.root),
-                "VMAFX_CUDA_OS_RELEASE_FILE": str(self.os_release),
-                "VMAFX_CUDA_PREFIX": str(self.prefix),
+                "PATH": self._posix_path(str(self.bin)),
+                "TMPDIR": self._posix_path(str(self.root)),
+                "VMAFX_CUDA_OS_RELEASE_FILE": self._posix_path(str(self.os_release)),
+                "VMAFX_CUDA_PREFIX": self._posix_path(str(self.prefix)),
             }
         )
         if env_updates:
             env.update(env_updates)
-        command = ["/bin/bash", str(SCRIPT), *args]
+        if os.name == "nt":
+            # MSYS2 bash prepends its own /usr/bin to PATH unconditionally, so
+            # real commands there (id, rm, curl, ...) would shadow the stubs.
+            # Exported bash functions take precedence over PATH lookups; stub
+            # names that are not valid identifiers (apt-get, dpkg-query) have
+            # no real counterpart in /usr/bin and resolve through PATH anyway.
+            for stub in self.bin.iterdir():
+                if not stub.name.isidentifier():
+                    continue
+                posix_stub = self._posix_path(str(stub))
+                env[f"BASH_FUNC_{stub.name}%%"] = f"() {{ '{posix_stub}' \"$@\"; }}"
+        command = [BASH, str(SCRIPT), *(self._posix_path(a) for a in args)]
         if append_config:
-            command.append(str(config))
-        return subprocess.run(  # noqa: S603 -- fixed script; test-owned arguments
+            command.append(self._posix_path(str(config)))
+        return safe_run(
             command,
+            allowed_executables=(BASH,),
             capture_output=True,
             check=False,
             env=env,
             text=True,
-            timeout=15,
+            encoding="utf-8",
+            errors="replace",
+            timeout_seconds=15,
         )
 
     def calls(self) -> list[str]:
@@ -210,7 +249,7 @@ class InstallCudaToolkitTest(unittest.TestCase):
         self.assertIn(f"cuda-cudart-{SERIES}={CUDART_VERSION}", install)
         self.assertNotIn(APT_PACKAGE, install)
         self.assertIn(
-            f"ln -sfn {host.prefix}/cuda-{DOTTED} {host.prefix}/cuda",
+            f"ln -sfn {host.posix_prefix}/cuda-{DOTTED} {host.posix_prefix}/cuda",
             host.calls(),
         )
 
@@ -225,11 +264,11 @@ class InstallCudaToolkitTest(unittest.TestCase):
         self.assertIn(
             "ln -sf "
             f"libcudart.so.{MAJOR} "
-            f"{host.prefix}/cuda-{DOTTED}/targets/x86_64-linux/lib/libcudart.so",
+            f"{host.posix_prefix}/cuda-{DOTTED}/targets/x86_64-linux/lib/libcudart.so",
             ln_calls,
         )
         self.assertIn(
-            f"ln -sfn {host.prefix}/cuda-{DOTTED} {host.prefix}/cuda",
+            f"ln -sfn {host.posix_prefix}/cuda-{DOTTED} {host.posix_prefix}/cuda",
             ln_calls,
         )
 
@@ -240,7 +279,7 @@ class InstallCudaToolkitTest(unittest.TestCase):
         result = host.run("--runtime")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(
-            f"ln -sfn {host.prefix}/cuda-{DOTTED} {host.prefix}/cuda",
+            f"ln -sfn {host.posix_prefix}/cuda-{DOTTED} {host.posix_prefix}/cuda",
             host.calls(),
         )
 

@@ -438,6 +438,9 @@ def run_shell_test(root: Path, bash: str, path: str) -> bool:
             capture_output=True,
             stderr_to_stdout=True,
             text=True,
+            # Diagnostic output only: a child emitting another code page (e.g. the
+            # WSL bash stub) must surface as replacement text, not crash the gate.
+            errors="replace",
             check=False,
             timeout_seconds=SHELL_TEST_TIMEOUT_SECONDS,
         )

@@ -111,6 +111,15 @@ class SuiteRegistryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(text, result.stderr)
 
+    def skip_if_bash_is_wsl_stub(self) -> None:
+        """The System32 bash.EXE launcher is not a POSIX shell; require a real one."""
+        bash = shutil.which("bash")
+        if bash and "system32" in bash.lower() and bash.lower().endswith("bash.exe"):
+            self.skipTest(
+                "bash on PATH is the WSL launcher stub, not a POSIX shell; "
+                "shell-run coverage holds on CI Linux"
+            )
+
     # --- local-run fields (run_affected_suites.py) -----------------------------
 
     def test_suite_without_install_or_reason_is_a_usage_error(self) -> None:
@@ -195,18 +204,21 @@ class SuiteRegistryTests(unittest.TestCase):
         self.assertEqual(result.stdout.split(), ["tools/test-ok.sh", "tools/test_ok.py"])
 
     def test_run_passes_when_every_test_passes(self) -> None:
+        self.skip_if_bash_is_wsl_stub()
         self.build(PASSING_FILES)
         result = self.registry("run", "tools")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("ok   tools/test-ok.sh", result.stdout)
 
     def test_run_fails_on_a_failing_python_test(self) -> None:
+        self.skip_if_bash_is_wsl_stub()
         self.build({**PASSING_FILES, "tools/test_bad.py": "def test_bad():\n    assert False\n"})
         result = self.registry("run", "tools")
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("failed: pytest", result.stderr)
 
     def test_run_fails_on_a_failing_shell_test(self) -> None:
+        self.skip_if_bash_is_wsl_stub()
         self.build({**PASSING_FILES, "tools/test-bad.sh": "echo planted >&2\nexit 3\n"})
         result = self.registry("run", "tools")
         self.assertEqual(result.returncode, 1, result.stdout)

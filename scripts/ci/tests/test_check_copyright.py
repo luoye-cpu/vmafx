@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import tempfile
 import tomllib
@@ -12,6 +13,9 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
+# Portable bash resolution: POSIX systems have /bin/bash; Windows resolves
+# bash.exe from PATH (MSYS2/Git Bash) instead of failing with WinError 2.
+BASH = shutil.which("bash") or "/bin/bash"
 CHECK_SCRIPT = ROOT / "scripts/ci/check-copyright.sh"
 SCRIPT_TIMEOUT_S = 60
 SPDX_TAG = "SPDX-License" + "-Identifier:"
@@ -61,10 +65,12 @@ class CheckCopyrightTests(unittest.TestCase):
         if today:
             env["LINT_EXCEPTIONS_TODAY"] = today
         return subprocess.run(  # noqa: S603 -- fixed bash executable and script argv
-            ["/bin/bash", str(CHECK_SCRIPT), *(str(f) for f in files)],
+            [BASH, str(CHECK_SCRIPT), *(str(f) for f in files)],
             cwd=str(cwd or self.work_dir),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             env=env,
             timeout=SCRIPT_TIMEOUT_S,

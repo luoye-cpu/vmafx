@@ -39,6 +39,90 @@ from scripts.lib.safe_subprocess import run as run_command  # noqa: E402
 
 WORKFLOWS = ROOT / ".github" / "workflows"
 SCRIPT_TIMEOUT_S = 60
+
+
+def resolve_bash() -> str | None:
+    """Resolve a POSIX bash, skipping WSL's System32 stub.
+
+    On Windows, ``shutil.which("bash")`` can hit ``System32\\bash.exe`` (the
+    WSL launcher), which does not run the tracked workflow steps the way the
+    ubuntu jobs do and answers with UTF-16 console noise. Prefer a Git Bash or
+    MSYS2 bash if one is on the PATH, then the well-known install locations,
+    which cover the common case of Git for Windows installed but not on PATH.
+    """
+
+    def is_wsl_stub(candidate: str) -> bool:
+        lowered = candidate.lower()
+        return "system32" in lowered or "windowsapps" in lowered
+
+    bash = shutil.which("bash")
+    if os.name != "nt":
+        return bash
+    if bash and not is_wsl_stub(bash):
+        return bash
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not entry:
+            continue
+        candidate = Path(entry) / "bash.exe"
+        if candidate.is_file() and not is_wsl_stub(str(candidate)):
+            return str(candidate)
+    for known in (
+        Path("C:/Program Files/Git/bin/bash.exe"),
+        Path("C:/Program Files/Git/usr/bin/bash.exe"),
+        Path("C:/msys64/usr/bin/bash.exe"),
+    ):
+        if known.is_file():
+            return str(known)
+    return None
+
+
+def installer_environment(
+    directory: str,
+    path: str,
+    stubs: Path,
+    calls: Path,
+    sources: Path,
+    payload: str,
+    apt_update: int,
+    apt_cache: int,
+    wget: int,
+    missing: str,
+    archive_install: int,
+    fake_signal: str,
+    ubuntu_index: bool,
+) -> dict:
+    """Isolated environment: stubs shadow the package and fetch tools."""
+
+    def posix(p: str) -> str:
+        # MSYS2 bash handles variable-expanded Windows paths, but the stubs'
+        # call log and the assertions mixing it with script segments need one
+        # separator; forward slashes work on every platform.
+        return p.replace(chr(92), "/") if os.name == "nt" else p
+
+    env = {
+        "PATH": path,
+        "CALLS": posix(str(calls)),
+        "STUBS": posix(directory),
+        "APT_SOURCES_DIR": posix(str(sources)),
+        "APT_SOURCES_LIST": posix(str(stubs / "sources.list")),
+        "FAKE_APT_UPDATE": str(apt_update),
+        "FAKE_APT_CACHE": str(apt_cache),
+        "FAKE_WGET": str(wget),
+        "FAKE_MISSING": missing,
+        "FAKE_ARCHIVE_INSTALL": str(archive_install),
+        "FAKE_PAYLOAD": payload,
+        "FAKE_SIGNAL": fake_signal,
+        "FAKE_UBUNTU_INDEX": str(int(ubuntu_index)),
+    }
+    if os.name == "nt":
+        # bash.exe cannot initialise without SystemRoot; keep the Windows
+        # variables the POSIX-style environment above would drop.
+        for key in ("SystemRoot", "SYSTEMDRIVE"):
+            if key in os.environ:
+                env[key] = os.environ[key]
+    return env
+
+
 # 466 tracked source files at introduction; allow fourfold growth.
 MAX_CI_TEXT_FILES = 1_864
 MAX_CONTINUATION_LINES = 200
@@ -254,7 +338,10 @@ def ci_text_paths(root: Path) -> list[Path]:
     ]
     if len(paths) > MAX_CI_TEXT_FILES:
         raise AssertionError(f"CI text exceeds {MAX_CI_TEXT_FILES} files")
-    return sorted(paths)
+    # Sort by the POSIX relative name: PureWindowsPath comparison folds case,
+    # which would reorder entries here and on the ubuntu lanes the contract
+    # names (git ls-files itself is byte-sorted).
+    return sorted(paths, key=lambda p: p.relative_to(root).as_posix())
 
 
 def _logical_ci_lines(text: str) -> list[tuple[int, str, bool]]:
@@ -2313,7 +2400,7 @@ class FailClosedCIContract(unittest.TestCase):
             with self.subTest(step=step_id):
                 self.assertIn(f"        id: {step_id}\n", coverage)
         self.assertIn("steps.coverage_meson_suite.outcome", assertion)
-        bash = shutil.which("bash")
+        bash = resolve_bash()
         if bash is None:
             self.skipTest("bash not on PATH; the workflow step runs on ubuntu")
         script = step_script(assertion)
@@ -2322,11 +2409,21 @@ class FailClosedCIContract(unittest.TestCase):
         def run(shards: str, before: str) -> subprocess.CompletedProcess[str]:
             """Execute the coverage assertion script under bash with the given outcomes."""
             env = {"SHARD_OUTCOMES": shards, "EARLIER_OUTCOMES": before, "PATH": "/usr/bin:/bin"}
+            if os.name == "nt":
+                # POSIX-style hermetic PATH above has no Windows executables; keep
+                # the inherited PATH so bash and its helpers resolve, and keep
+                # SystemRoot: bash.exe cannot initialise without it.
+                env["PATH"] = os.environ["PATH"]
+                for key in ("SystemRoot", "SYSTEMDRIVE", "COMSPEC"):
+                    if key in os.environ:
+                        env[key] = os.environ[key]
             return subprocess.run(  # noqa: S603 - argv is bash plus the tracked workflow step
                 [bash, "-c", script],
                 env=env,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
                 timeout=SCRIPT_TIMEOUT_S,
             )
@@ -2577,15 +2674,15 @@ class InstallStepContract(unittest.TestCase):
 
     def installer_tools(self) -> tuple[str, str]:
         """Locate the host tools needed to build the installer fixture."""
-        bash = shutil.which("bash")
+        bash = resolve_bash()
         checksum = shutil.which("sha256sum")
         if bash is None or checksum is None:
             self.skipTest("bash and sha256sum required for the Ubuntu installer")
         return bash, checksum
 
-    def write_installer_stubs(self, stubs: Path, bash: str, checksum: str) -> Path:
-        """Write the installer tool stubs and return the path to their call log."""
-        calls = stubs / "calls"
+    @staticmethod
+    def installer_stub_bodies(stubs: Path, bash: str, checksum: str) -> dict:
+        """Return the shell bodies for each installer stub tool."""
         # A caller's rm wrapper can find this same stub again on the isolated PATH.
         rm = shutil.which("rm", path=os.defpath) or "/bin/rm"
         py = shlex.quote(str(Path(sys.executable).resolve()))
@@ -2595,7 +2692,7 @@ class InstallStepContract(unittest.TestCase):
             "done\n"
             "[[ -f $APT_SOURCES_DIR/oneAPI.list && -f $APT_SOURCES_DIR/ubuntu.sources ]] || exit 92\n"
         )
-        bodies = {
+        return {
             "apt-get": 'if [[ " $* " == *" update "* ]]; then\n'
             + check_sources
             + 'exit "$FAKE_APT_UPDATE"\n'
@@ -2630,17 +2727,35 @@ class InstallStepContract(unittest.TestCase):
             f'exec {shlex.quote(rm)} "$@"\n',
             "sha256sum": f'exec {shlex.quote(checksum)} "$@"\n',
         }
+
+    def write_installer_stubs(self, stubs: Path, bash: str, checksum: str) -> Path:
+        """Write the installer tool stubs and return the path to their call log."""
+        calls = stubs / "calls"
+        bodies = self.installer_stub_bodies(stubs, bash, checksum)
         for tool, body in bodies.items():
             stub = stubs / tool
+            # POSIX shebang: on Windows the resolved bash path contains spaces
+            # ("C:\Program Files\..."), which a shebang cannot carry; Git Bash
+            # and MSYS both map /bin/bash to themselves.
+            stub_shebang = "#!/bin/bash" if os.name == "nt" else f"#!{bash}"
             stub.write_text(
-                f'#!{bash}\necho "{tool} $*" >> "$CALLS"\n{body}',
+                f'{stub_shebang}\necho "{tool} $*" >> "$CALLS"\n{body}',
                 encoding="utf-8",
+                newline="\n",
             )
             stub.chmod(0o755)
-        (stubs / "mktemp").write_text(f'#!{bash}\necho "$STUBS/installer"\n', encoding="utf-8")
+        (stubs / "mktemp").write_text(
+            f'{stub_shebang}\necho "$STUBS/installer"\n', encoding="utf-8", newline="\n"
+        )
         (stubs / "mktemp").chmod(0o755)
         for tool in ("awk", "dirname", "grep"):
-            (stubs / tool).symlink_to(shutil.which(tool) or f"/usr/bin/{tool}")
+            resolved = shutil.which(tool)
+            if os.name == "nt":
+                # A Windows symlink carries a \\?\-prefixed target that MSYS2
+                # bash cannot exec (silent empty output); copy the real tool.
+                shutil.copy(resolved or f"C:/Windows/{tool}.exe", stubs / tool)
+            else:
+                (stubs / tool).symlink_to(resolved or f"/usr/bin/{tool}")
         shutil.copy(ROOT / "scripts/ci/apt-install-cached.sh", stubs)
         return calls
 
@@ -2678,10 +2793,64 @@ class InstallStepContract(unittest.TestCase):
         """Read the stub call log with the temporary directory shown as <stubs>."""
         if not calls.exists():
             return []
+        # The log carries the directory in the form the stubs saw it: the
+        # forward-slash form under MSYS2, the platform form on POSIX.
+        forms = [directory, directory.replace(chr(92), "/")]
         return [
-            line.replace(directory, "<stubs>")
+            line.replace(forms[0], "<stubs>").replace(forms[1], "<stubs>")
             for line in calls.read_text(encoding="utf-8").splitlines()
         ]
+
+    def _prepare_installer_case(
+        self, script: str, major: str, source: str | None, source_files: bool
+    ) -> tuple[list[str], str, Path, Path, tempfile.TemporaryDirectory, Path, str]:
+        """Build the fixture: pinned installer, stubs, sources and isolated argv.
+
+        Returns the argv, PATH entry, stubs dir, calls log, the owned temporary
+        directory (the caller must clean it up), the sources dir and its path.
+        """
+        bash = resolve_bash()
+        checksum = shutil.which("sha256sum")
+        if bash is None or checksum is None:
+            self.skipTest("bash and sha256sum required for the Ubuntu installer")
+        script = self.pin_stub_digest(script, "stub installer\n")
+        tmp = tempfile.TemporaryDirectory()
+        directory = tmp.name
+        stubs = Path(directory)
+        calls = self.write_installer_stubs(stubs, bash, checksum)
+        sources = self.write_source_stubs(stubs, source_files)
+        installer = stubs / "install-llvm.sh"
+        installer.write_text(script, encoding="utf-8", newline="\n")
+        # bash treats backslashes in a Windows path as escape characters,
+        # which would leave dirname with no separator and break the
+        # script's lookup of apt-install-cached.sh next to itself.
+        installer_arg = str(installer)
+        if os.name == "nt":
+            installer_arg = installer_arg.replace(chr(92), "/")
+        argv = [bash, installer_arg, major]
+        if source is not None:
+            argv.append(source)
+        # Tracked installer, isolated PATH, controlled stubs; no network or package changes.
+        stub_path = directory
+        if os.name == "nt":
+            # bash needs a POSIX PATH entry for the stubs dir: MSYS2 bash does
+            # not resolve drive-letter PATH entries, so the stubs would be
+            # shadowed by the system dirs. cygpath gives the /tmp/... form the
+            # MSYS2 mapping understands.
+            cyg = run_command(  # fixed bash, test-owned argv
+                [bash, "-c", 'cygpath -u "$1"', "cygpath", directory],
+                allowed_executables=(bash,),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout_seconds=10,
+            )
+            entry = directory.replace(chr(92), "/")
+            if cyg.returncode == 0 and cyg.stdout.strip():
+                entry = cyg.stdout.strip()
+            stub_path = f"{entry}:/usr/bin:/bin"
+        return argv, stub_path, stubs, calls, tmp, sources, directory
 
     def run_installer(
         self,
@@ -2699,43 +2868,39 @@ class InstallStepContract(unittest.TestCase):
         ubuntu_index: bool = True,
     ) -> tuple[int, str, list[str]]:
         """Run the installer with only the case's stub directory on PATH."""
-        bash, checksum = self.installer_tools()
         payload = "stub installer\n"
-        script = self.pin_stub_digest(script, payload)
-        with tempfile.TemporaryDirectory() as directory:
-            stubs = Path(directory)
-            calls = self.write_installer_stubs(stubs, bash, checksum)
-            sources = self.write_source_stubs(stubs, source_files)
-            installer = stubs / "install-llvm.sh"
-            installer.write_text(script, encoding="utf-8", newline="\n")
-            argv = [bash, str(installer), major]
-            if source is not None:
-                argv.append(source)
-            # Tracked installer, isolated PATH, controlled stubs; no network or package changes.
+        argv, stub_path, stubs, calls, tmp, sources, directory = self._prepare_installer_case(
+            script, major, source, source_files
+        )
+        try:
             with child_default_sigint():
                 result = subprocess.run(  # noqa: S603  # nosec B603
                     argv,
-                    env={
-                        "PATH": directory,
-                        "CALLS": str(calls),
-                        "STUBS": directory,
-                        "APT_SOURCES_DIR": str(sources),
-                        "APT_SOURCES_LIST": str(stubs / "sources.list"),
-                        "FAKE_APT_UPDATE": str(apt_update),
-                        "FAKE_APT_CACHE": str(apt_cache),
-                        "FAKE_WGET": str(wget),
-                        "FAKE_MISSING": missing,
-                        "FAKE_ARCHIVE_INSTALL": str(archive_install),
-                        "FAKE_PAYLOAD": "corrupt\n" if corrupt else payload,
-                        "FAKE_SIGNAL": fake_signal,
-                        "FAKE_UBUNTU_INDEX": str(int(ubuntu_index)),
-                    },
+                    env=installer_environment(
+                        directory,
+                        stub_path,
+                        stubs,
+                        calls,
+                        sources,
+                        "corrupt\n" if corrupt else payload,
+                        apt_update,
+                        apt_cache,
+                        wget,
+                        missing,
+                        archive_install,
+                        fake_signal,
+                        ubuntu_index,
+                    ),
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     check=False,
                     timeout=10,
                 )
             recorded = self.recorded_calls(calls, directory)
+        finally:
+            tmp.cleanup()
         return result.returncode, result.stdout + result.stderr, recorded
 
     def installer(self) -> str:
@@ -2764,6 +2929,34 @@ class InstallStepContract(unittest.TestCase):
         self.assertEqual(status, 0, output)
         self.assertIn("rm -f -- <stubs>/sources/microsoft-prod.list", calls)
 
+    def run_rm_stub(
+        self, bash: str, stubs: Path, calls: Path, *args, cwd: Path, env: dict
+    ) -> object:
+        """Run the case's rm stub; Windows cannot exec a shebang script directly."""
+        argv: list
+        allowed: tuple
+        if os.name == "nt":
+            argv = [bash, str(stubs / "rm")]
+            allowed = (bash,)
+        else:
+            argv = [stubs / "rm"]
+            allowed = (stubs / "rm",)
+        full_env = dict(env)
+        if os.name == "nt":
+            # bash.exe cannot initialise without these.
+            for key in ("SystemRoot", "SYSTEMDRIVE", "COMSPEC"):
+                if key in os.environ:
+                    full_env.setdefault(key, os.environ[key])
+        return run_command(
+            [*argv, *args],
+            allowed_executables=allowed,
+            cwd=cwd,
+            env=full_env,
+            capture_output=True,
+            text=True,
+            timeout_seconds=10,
+        )
+
     def test_rm_stub_without_gnu_realpath(self) -> None:
         """Keep removals confined when the system realpath rejects GNU's -m option."""
         bash, checksum = self.installer_tools()
@@ -2786,13 +2979,16 @@ class InstallStepContract(unittest.TestCase):
             for operand in (inside, outside):
                 with self.subTest(operand=operand):
                     operand.touch()
-                    result = run_command(
-                        [stubs / "rm", "-f", "--", stubs / "missing", operand],
-                        allowed_executables=(stubs / "rm",),
+                    result = self.run_rm_stub(
+                        bash,
+                        stubs,
+                        calls,
+                        "-f",
+                        "--",
+                        stubs / "missing",
+                        operand,
+                        cwd=stubs,
                         env={"PATH": str(stubs), "CALLS": str(calls)},
-                        capture_output=True,
-                        text=True,
-                        timeout_seconds=10,
                     )
                     if operand == inside:
                         self.assertEqual(result.returncode, 0, result.stderr)
@@ -2822,14 +3018,16 @@ class InstallStepContract(unittest.TestCase):
                 with self.subTest(operand=operand):
                     inside.touch()
                     target.touch()
-                    result = run_command(
-                        [stubs / "rm", "-rf", "--", inside, operand],
-                        allowed_executables=(stubs / "rm",),
+                    result = self.run_rm_stub(
+                        bash,
+                        stubs,
+                        calls,
+                        "-rf",
+                        "--",
+                        inside,
+                        operand,
                         cwd=outside,
                         env={"PATH": str(stubs), "STUBS": str(stubs), "CALLS": str(calls)},
-                        capture_output=True,
-                        text=True,
-                        timeout_seconds=10,
                     )
                     self.assertTrue(
                         (outside / operand).exists(), (result.returncode, result.stderr)
@@ -3322,6 +3520,11 @@ def ubuntu_dev_image_lock_problems(text: str, locks: tuple[str, ...]) -> list[st
     return problems
 
 
+@unittest.skipIf(
+    os.name == "nt",
+    "the ubuntu.sh fixture requires a POSIX bash with a live Linux userland; "
+    "the lock contract holds on CI Linux (HISS-21)",
+)
 class UbuntuDevImageLockContract(unittest.TestCase):
     """Require Ubuntu dev images to stage every lock read by ubuntu.sh and expose its venv."""
 
@@ -3331,26 +3534,44 @@ class UbuntuDevImageLockContract(unittest.TestCase):
     def run_ubuntu_setup_with_exit99_apt(
         self, extra_env: dict[str, str]
     ) -> subprocess.CompletedProcess[str]:
-        bash = shutil.which("bash")
+        bash = resolve_bash()
         if bash is None:
             self.skipTest("bash required for ubuntu.sh check")
         with tempfile.TemporaryDirectory() as directory:
             stubs = Path(directory) / "stubs"
             stubs.mkdir()
+            stub_path = directory
+            if os.name == "nt":
+                # bash needs a POSIX PATH entry for the stubs dir, plus the
+                # system dirs so its builtins and helpers resolve. MSYS2 and
+                # Git Bash accept the C:/drive-letter form, so no cygpath call
+                # is needed.
+                stub_path = f"{directory.replace(chr(92), '/')}:/usr/bin:/bin"
+            # A POSIX shebang: the resolved bash path may contain spaces, which
+            # a shebang cannot carry, and MSYS2/Git Bash map /bin/bash.
+            stub_shebang = "#!/bin/bash" if os.name == "nt" else f"#!{bash}"
             for tool in ("apt-get", "sudo"):
                 stub = stubs / tool
-                stub.write_text(f"#!{bash}\nexit 99\n", encoding="utf-8")
+                stub.write_text(f"{stub_shebang}\nexit 99\n", encoding="utf-8", newline="\n")
                 stub.chmod(0o755)
             env = {
-                "PATH": f"{stubs}:/usr/bin:/bin",
+                "PATH": stub_path,
                 "HOME": directory,
                 **extra_env,
             }
+            if os.name == "nt":
+                # bash.exe cannot initialise without SystemRoot; keep the
+                # Windows variables the POSIX-style environment would drop.
+                for key in ("SystemRoot", "SYSTEMDRIVE"):
+                    if key in os.environ:
+                        env[key] = os.environ[key]
             return subprocess.run(  # noqa: S603  # nosec B603
                 [bash, str(UBUNTU_SETUP_SCRIPT)],
                 env=env,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
                 timeout=10,
             )

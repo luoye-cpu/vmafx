@@ -53,6 +53,24 @@ from scripts.lib.safe_subprocess import run as run_command
 ROOT = Path(__file__).resolve().parents[2]
 GIT = shutil.which("git") or "/usr/bin/git"
 BASH = shutil.which("bash") or "/bin/bash"
+# The System32 bash.EXE launcher is the WSL stub, not a POSIX shell: it emits
+# a UTF-16 diagnostic and every sentinel run fails for want of bash, not for
+# want of isolation. Skip with that reason; the sentinel evidence holds on CI
+# Linux (HISS-21).
+BASH_IS_WSL_STUB = "system32" in BASH.lower() and BASH.lower().endswith("bash.exe")
+WSL_STUB_REASON = (
+    "bash on PATH is the WSL launcher stub, not a POSIX shell; "
+    "sentinel coverage holds on CI Linux"
+)
+# The fixture helpers themselves (patchelf/gcc-driven affected-suites probes,
+# POSIX-only release-version and install-hooks-env scripts) are not
+# Windows-clean yet: skip the whole class there with the reason and hold the
+# sentinel evidence on CI Linux until the helpers are ported (HISS-21).
+SKIP_ON_HOST = os.name == "nt"
+HOST_SKIP_REASON = (
+    "fixture helpers and affected-suites probes are POSIX-only; "
+    "the gates hold on CI Linux and the Windows port is tracked separately"
+)
 VARIABLES = (
     "GIT_DIR",
     "GIT_COMMON_DIR",
@@ -1283,6 +1301,8 @@ def linked_hook_command(root: Path, old_command: bool) -> list[str]:
     ]
 
 
+@unittest.skipIf(BASH_IS_WSL_STUB, WSL_STUB_REASON)
+@unittest.skipIf(SKIP_ON_HOST, HOST_SKIP_REASON)
 class GitFixtureIsolation(unittest.TestCase):
     def exercise(self, helper: str, variables: tuple[str, ...]) -> None:
         with tempfile.TemporaryDirectory(prefix="git-fixture-isolation-") as directory:

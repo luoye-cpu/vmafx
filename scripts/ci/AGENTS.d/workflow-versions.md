@@ -2,6 +2,7 @@
 paths:
   - scripts/ci/check-workflow-versions.py
   - scripts/ci/tests/test_level_zero_single_source.py
+  - scripts/ci/test_git_fixture_isolation.py
   - scripts/ci/tests/test_formatter_pins_single_source.py
   - scripts/ci/tests/test_mypy_python_version_single_source.py
   - scripts/ci/tests/test_rust_toolchain_single_source.py

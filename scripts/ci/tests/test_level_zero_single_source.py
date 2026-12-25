@@ -50,6 +50,10 @@ GATE = cast(WorkflowGate, MODULE)
 
 class LevelZeroSingleSource(unittest.TestCase):
     def setUp(self) -> None:
+        if os.name == "nt":
+            # HISS-21: the fixture helpers spawn POSIX stubs (bash scripts)
+            # that cannot execute on Windows; CI Linux owns these gates.
+            self.skipTest("single-source fixtures spawn POSIX-only stubs")
         self.text = (ROOT / "dev/Containerfile").read_text(encoding="utf-8")
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
@@ -136,11 +140,19 @@ class LevelZeroSingleSource(unittest.TestCase):
         assert mkdir_match is not None
         scratch_prefix = f"{Path(mkdir_match.group(1)).parent.as_posix()}/"
         command = command.replace(scratch_prefix, f"{scratch.as_posix()}/")
-        command = re.sub(r"\bcd\s+/(?=\s|$)", f"cd {shlex.quote(str(scratch))}", command)
+        # A function replacement: shlex quoting escapes a Windows path with
+        # backslashes, which re.sub would read as bad escape sequences.
+        command = re.sub(r"\bcd\s+/(?=\s|$)", lambda _: f"cd {shlex.quote(str(scratch))}", command)
         command = command.replace(GATE.LEVEL_ZERO_CONFIG, shlex.quote(str(config)))
         tools = self.repo / "bin"
         tools.mkdir()
         links.skip_without_symlinks(tools)
+        missing = [name for name in ("mkdir", "rm") if shutil.which(name) is None]
+        if missing:
+            self.skipTest(
+                f"POSIX {', '.join(missing)} are required to fake the download "
+                "environment; the evidence holds on CI Linux"
+            )
         for host_tool in ("mkdir", "rm"):
             resolved = shutil.which(host_tool)
             self.assertIsNotNone(resolved)
