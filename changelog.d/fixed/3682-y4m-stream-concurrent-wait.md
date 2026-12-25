@@ -1,1 +1,3 @@
-- **Decode:** `y4mdecode.Stream` now serializes its state and reaps ffmpeg through one `sync.Once`, so a `Close` concurrent with `Read` no longer calls `cmd.Wait` twice, races on `done`/`err`, or deadlocks stream scoring (issue 3682).
+- **Decode:** a read of a decoded stream that `Close` interrupts now returns
+  `io.ErrClosedPipe`, as later reads do, instead of a decoder failure
+  ([test](pkg/y4mdecode/y4mdecode_test.go), issue 3682).
