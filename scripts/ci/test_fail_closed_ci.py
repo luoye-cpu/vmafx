@@ -21,6 +21,7 @@ import tempfile
 import types
 import unittest
 from collections.abc import Callable, Generator
+from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from unittest import mock
@@ -32,6 +33,7 @@ sys.path.insert(0, str(ROOT))
 
 # Hook runs keep the staged index for this checkout; fixtures drop caller GIT_* (issue #3324).
 from scripts.ci.check_agent_copyright_rule import git_environment  # noqa: E402
+from scripts.ci.check_job_timeout_budget import APT_ACQUIRE_RETRIES  # noqa: E402
 from scripts.lib.renovate_regex import to_python  # noqa: E402
 from scripts.lib.safe_subprocess import CommandFailed, TextCommandResult  # noqa: E402
 from scripts.lib.safe_subprocess import run as run_command  # noqa: E402
@@ -56,7 +58,6 @@ APT_UPDATE_LINE = re.compile(
     r"(?:^|[\s;|&()'\"=/`])(?-i:-[A-Za-z]*S)?apt(?:-get)?(?=$|[\s;|&()'\"#\\])[\s\S]*\bupdate\b",
     re.IGNORECASE,
 )
-POSITIVE_INTEGER_RE = re.compile(r"[1-9]\d*")
 ENV_ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 CONTAINER_EXEC_RUN_RE = re.compile(r"\s*run(?=\s)", re.IGNORECASE)
 CONTAINER_RUN_FLAG_RE = re.compile(r"--[A-Za-z0-9][A-Za-z0-9_-]*(?:=\S*)?\Z")
@@ -80,7 +81,8 @@ SUDO_LONG_ARG_FLAGS = frozenset(
 ENV_SHORT_ARG_FLAGS = frozenset({"-u", "-C", "-a"})
 ENV_LONG_ARG_FLAGS = frozenset({"--unset", "--chdir", "--argv0", "--env0-from"})
 APT_UPDATE_MESSAGE = (
-    "apt-get update must fail on index errors: add --error-on=any -o Acquire::Retries=3 (ADR-3537)"
+    "apt-get update must fail on index errors: add --error-on=any "
+    f"-o Acquire::Retries={APT_ACQUIRE_RETRIES} (ADR-3537, ADR-3660)"
 )
 APT_UNBALANCED_QUOTE_MESSAGE = (
     "apt refresh must sit on one logical line with balanced quotes (ADR-3537)"
@@ -412,7 +414,7 @@ def _args_before_terminator(command: list[str]) -> list[str]:
 
 
 def _is_compliant_refresh_command(command: list[str]) -> bool:
-    """Return True when an apt-get refresh sets --error-on=any, retries > 0, no Error-Mode."""
+    """Return True when an apt-get refresh sets --error-on=any, the pinned retries, no Error-Mode."""
     if posixpath.basename(command[0]) != "apt-get" or "update" not in command[1:]:
         return False
     options = _args_before_terminator(command)
@@ -423,7 +425,7 @@ def _is_compliant_refresh_command(command: list[str]) -> bool:
     if any(key == "apt::update::error-mode" for key, _ in option_pairs):
         return False
     retries = [value for key, value in option_pairs if key == "acquire::retries"]
-    return bool(retries) and POSITIVE_INTEGER_RE.fullmatch(retries[-1]) is not None
+    return bool(retries) and retries[-1] == str(APT_ACQUIRE_RETRIES)
 
 
 def _flag_takes_next_arg(arg: str, short_flags: frozenset[str], long_flags: frozenset[str]) -> bool:
@@ -877,8 +879,16 @@ APT_SNAPSHOT_WRITE = [
 ]
 APT_SNAPSHOT_CHECK = ["grep", "-Eqx", 'APT::Snapshot "[0-9]{8}T[0-9]{6}Z";', APT_SNAPSHOT_FILE]
 APT_CERTIFICATE_BOOTSTRAP = [
-    ["apt-get", "--error-on=any", "-o", "Acquire::Retries=3", "update"],
-    ["apt-get", "install", "-y", "--no-install-recommends", "ca-certificates"],
+    ["apt-get", "--error-on=any", "-o", f"Acquire::Retries={APT_ACQUIRE_RETRIES}", "update"],
+    [
+        "apt-get",
+        "-o",
+        f"Acquire::Retries={APT_ACQUIRE_RETRIES}",
+        "install",
+        "-y",
+        "--no-install-recommends",
+        "ca-certificates",
+    ],
 ]
 
 
@@ -1469,8 +1479,7 @@ class UbuntuAptSnapshotContract(unittest.TestCase):
                 self.assertTrue(ubuntu_apt_snapshot_problems(planted))
         repeated = self.image().replace(
             "&& . /tmp/build-config.env",
-            "&& apt-get install -y --no-install-recommends ca-certificates "
-            "&& . /tmp/build-config.env",
+            f"&& {' '.join(APT_CERTIFICATE_BOOTSTRAP[1])} && . /tmp/build-config.env",
         )
         self.assertTrue(ubuntu_apt_snapshot_problems(repeated))
         self.assertEqual(ubuntu_apt_snapshot_problems(self.image()), [])
@@ -1661,6 +1670,32 @@ class UbuntuAptSnapshotContract(unittest.TestCase):
         self.assertFalse(rules[0]["automerge"])
         self.assertIn("ubuntu-apt-snapshot", config["customDatasources"])
 
+    def test_renovate_offers_one_snapshot_date_per_week(self) -> None:
+        """Renovate names the branch after the date, so a daily date closes the open pull request."""
+        config = json.loads((ROOT / "renovate.json").read_text(encoding="utf-8"))
+        (template,) = config["customDatasources"]["ubuntu-apt-snapshot"]["transformTemplates"]
+        formula = re.fullmatch(
+            r'\{"releases":\[\{"version": \$fromMillis\('
+            r"\$floor\(\(\$millis\(\) - (\d+)\) / (\d+)\) \* (\d+) \+ (\d+), "
+            r'"\[Y0001\]\[M01\]\[D01\]T000000Z"\)\}\]\}',
+            template,
+        )
+        self.assertIsNotNone(formula, template)
+        if formula is None:
+            return
+        back, week, factor, monday = map(int, formula.groups())
+        day = 86_400_000
+        self.assertEqual((week, factor), (7 * day, 7 * day))
+        # 2026-12-14 is a Monday; look at every hour of three weeks and at each last millisecond.
+        start = int(datetime(2026, 12, 14, tzinfo=timezone.utc).timestamp() * 1000)
+        for hour in range(21 * 24):
+            for now in (start + hour * 3_600_000, start + (hour + 1) * 3_600_000 - 1):
+                offered = (now - back) // week * factor + monday
+                expected = start + (now - start) // week * week - week
+                self.assertEqual(offered, expected, f"hour {hour}")
+                self.assertGreaterEqual(now - offered, 7 * day)
+                self.assertLess(now - offered, 14 * day)
+
 
 class AptUpdateFailClosedContract(DisposableRepoTestCase):
     """Require fail-closed index refresh flags on tracked apt-get update invocations."""
@@ -1685,29 +1720,29 @@ class AptUpdateFailClosedContract(DisposableRepoTestCase):
             ("scripts/ci/setup.sh", "#!/usr/bin/env bash\n$SUDO apt-get update -qq\n", 2),
             (".github/workflows/ci.yml", "steps:\n  - run: sudo apt-get update\n", 2),
             ("scripts/no-retries.sh", "apt-get update --error-on=any\n", 1),
-            ("scripts/no-error-on.sh", "apt-get -o Acquire::Retries=3 update\n", 1),
+            ("scripts/no-error-on.sh", "apt-get -o Acquire::Retries=30 update\n", 1),
             ("scripts/bare-apt.sh", "apt update\n", 1),
-            ("scripts/bare-apt-flags.sh", "apt --error-on=any -o Acquire::Retries=3 update\n", 1),
+            ("scripts/bare-apt-flags.sh", "apt --error-on=any -o Acquire::Retries=30 update\n", 1),
             ("scripts/mixed-case.sh", "APT-GET UPDATE\n", 1),
             (
                 "scripts/mixed-case-flags.sh",
-                "APT-GET --error-on=any -o Acquire::Retries=3 UPDATE\n",
+                "APT-GET --error-on=any -o Acquire::Retries=30 UPDATE\n",
                 1,
             ),
             ("scripts/comment.sh", "# run apt-get update before installing\n", 1),
             (
                 "scripts/commented-flags.sh",
-                "# apt-get --error-on=any -o Acquire::Retries=3 update\n",
+                "# apt-get --error-on=any -o Acquire::Retries=30 update\n",
                 1,
             ),
             (
                 "scripts/trailing-comment.sh",
-                "apt-get update # --error-on=any -o Acquire::Retries=3\n",
+                "apt-get update # --error-on=any -o Acquire::Retries=30\n",
                 1,
             ),
             (
                 "scripts/bash-c-trailing.sh",
-                "bash -c 'apt-get update' --error-on=any -o Acquire::Retries=3\n",
+                "bash -c 'apt-get update' --error-on=any -o Acquire::Retries=30\n",
                 1,
             ),
             ("scripts/usr-bin.sh", "/usr/bin/apt-get update\n", 1),
@@ -1730,17 +1765,17 @@ class AptUpdateFailClosedContract(DisposableRepoTestCase):
             {
                 "Dockerfile": (
                     "FROM ubuntu:26.04\n"
-                    "RUN apt-get --error-on=any -o Acquire::Retries=3 update \\\n"
+                    "RUN apt-get --error-on=any -o Acquire::Retries=30 update \\\n"
                     "    && apt-get install -y --no-install-recommends curl\n"
-                    "RUN apt-get update --error-on=any -o Acquire::Retries=3 && apt-get install -y git\n"
-                    'RUN ["apt-get", "--error-on=any", "-o", "Acquire::Retries=3", "update"]\n'
+                    "RUN apt-get update --error-on=any -o Acquire::Retries=30 && apt-get install -y git\n"
+                    'RUN ["apt-get", "--error-on=any", "-o", "Acquire::Retries=30", "update"]\n'
                     "RUN --mount=type=cache,target=/var/cache/apt "
-                    '["apt-get", "--error-on=any", "-o", "Acquire::Retries=3", "update"]\n'
+                    '["apt-get", "--error-on=any", "-o", "Acquire::Retries=30", "update"]\n'
                 ),
                 "scripts/ci/setup.sh": (
-                    "$SUDO apt-get -o Acquire::Retries=3 --error-on=any update -qq\n"
-                    "$SUDO apt-get update -qq --error-on=any -o Acquire::Retries=3\n"
-                    "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get --error-on=any -o Acquire::Retries=3 update -qq\n"
+                    "$SUDO apt-get -o Acquire::Retries=30 --error-on=any update -qq\n"
+                    "$SUDO apt-get update -qq --error-on=any -o Acquire::Retries=30\n"
+                    "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get --error-on=any -o Acquire::Retries=30 update -qq\n"
                     "apt-get install -y --no-install-recommends ca-certificates\n"
                     "apt-get install -y update-notifier-common\n"
                     "apt-get install -y ./update.sh update+x updates\n"
@@ -1748,7 +1783,7 @@ class AptUpdateFailClosedContract(DisposableRepoTestCase):
                 ".github/workflows/ci.yml": (
                     "steps:\n"
                     "  - run: bash scripts/ci/apt-install-cached.sh refresh\n"
-                    "  - run: docker run --rm ubuntu:26.04 apt-get --error-on=any -o Acquire::Retries=3 update\n"
+                    "  - run: docker run --rm ubuntu:26.04 apt-get --error-on=any -o Acquire::Retries=30 update\n"
                 ),
                 "empty.yaml": "",
                 "docs/guide.md": "apt-get update\n",
@@ -1761,8 +1796,8 @@ class AptUpdateFailClosedContract(DisposableRepoTestCase):
 
     def test_containerfile_exec_run_contract(self) -> None:
         """Evaluate compliant, non-compliant, wrapped and single-argv exec-form `RUN` arrays."""
-        refresh = "apt-get --error-on=any -o Acquire::Retries=3 update"
-        exec_ok = 'RUN ["apt-get", "--error-on=any", "-o", "Acquire::Retries=3", "update"]\n'
+        refresh = "apt-get --error-on=any -o Acquire::Retries=30 update"
+        exec_ok = 'RUN ["apt-get", "--error-on=any", "-o", "Acquire::Retries=30", "update"]\n'
         for container_path in (
             "Dockerfile",
             "Containerfile",
@@ -1772,9 +1807,9 @@ class AptUpdateFailClosedContract(DisposableRepoTestCase):
             with self.subTest(container_path=container_path):
                 self.assertEqual(apt_update_problems(Path(container_path), exec_ok), [])
         for compliant in (
-            'run ["apt-get", "--error-on=any", "-o", "Acquire::Retries=3", "update"]\n',
+            'run ["apt-get", "--error-on=any", "-o", "Acquire::Retries=30", "update"]\n',
             f'RUN ["sh", "-c", "{refresh}"]\n',
-            'RUN ["sudo", "apt-get", "--error-on=any", "-o", "Acquire::Retries=3", "update"]\n',
+            'RUN ["sudo", "apt-get", "--error-on=any", "-o", "Acquire::Retries=30", "update"]\n',
             f'RUN ["env", "-S", "{refresh}"]\n',
         ):
             with self.subTest(compliant=compliant):
@@ -1784,7 +1819,7 @@ class AptUpdateFailClosedContract(DisposableRepoTestCase):
             'RUN ["sh", "-c", "apt-get update"]\n',
             'RUN ["sudo", "apt-get", "update"]\n',
             'RUN ["env", "-S", "apt-get update"]\n',
-            'RUN ["apt-get", "--error-on=any", "-o", "Acquire::Retries=3", "update", '
+            'RUN ["apt-get", "--error-on=any", "-o", "Acquire::Retries=30", "update", '
             '"&&", "-o", "Acquire::Retries=0"]\n',
         ):
             with self.subTest(non_compliant=non_compliant):
@@ -1795,7 +1830,7 @@ class AptUpdateFailClosedContract(DisposableRepoTestCase):
 
     def test_containerfile_exec_run_boundaries_and_yaml(self) -> None:
         """Accept `--flag` prefixes, fall back on invalid JSON, and leave YAML unchanged."""
-        exec_args = '["apt-get", "--error-on=any", "-o", "Acquire::Retries=3", "update"]'
+        exec_args = '["apt-get", "--error-on=any", "-o", "Acquire::Retries=30", "update"]'
         for compliant in (
             f"RUN --mount=type=cache,target=/var/cache/apt {exec_args}\n",
             f"RUN --mount=type=cache,target=/var/cache/apt --network=default {exec_args}\n",
@@ -1831,11 +1866,11 @@ class AptUpdateFailClosedContract(DisposableRepoTestCase):
     def test_boundary_two_updates_on_one_line(self) -> None:
         """Reject a line holding two update calls unless both carry fail-closed flags."""
         for text in (
-            "apt-get update && apt-get --error-on=any -o Acquire::Retries=3 update\n",
-            "apt-get --error-on=any -o Acquire::Retries=3 update && apt-get update\n",
-            "apt-get --error-on=any -o Acquire::Retries=3 update; apt update\n",
-            "apt-get --error-on=any -o Acquire::Retries=3 update || apt-get update\n",
-            "(apt-get --error-on=any -o Acquire::Retries=3 update) & (apt-get update)\n",
+            "apt-get update && apt-get --error-on=any -o Acquire::Retries=30 update\n",
+            "apt-get --error-on=any -o Acquire::Retries=30 update && apt-get update\n",
+            "apt-get --error-on=any -o Acquire::Retries=30 update; apt update\n",
+            "apt-get --error-on=any -o Acquire::Retries=30 update || apt-get update\n",
+            "(apt-get --error-on=any -o Acquire::Retries=30 update) & (apt-get update)\n",
         ):
             with self.subTest(text=text):
                 self.track({"boundary.sh": text})
@@ -1844,8 +1879,8 @@ class AptUpdateFailClosedContract(DisposableRepoTestCase):
                     [f"boundary.sh:1: {APT_UPDATE_MESSAGE}"],
                 )
         both_compliant = (
-            "apt-get --error-on=any -o Acquire::Retries=3 update "
-            "&& apt-get update --error-on=any -o Acquire::Retries=3\n"
+            "apt-get --error-on=any -o Acquire::Retries=30 update "
+            "&& apt-get update --error-on=any -o Acquire::Retries=30\n"
         )
         self.track({"boundary.sh": both_compliant})
         self.assertEqual(apt_update_contract_problems(self.root), [])
@@ -1861,7 +1896,7 @@ class AptUpdateFailClosedContract(DisposableRepoTestCase):
             "#!/usr/bin/env bash\n"
             "apt-get \\\n"
             "  --error-on=any \\\n"
-            "  -o Acquire::Retries=3 \\\n"
+            "  -o Acquire::Retries=30 \\\n"
             "  update\n"
         )
         self.track({"split.sh": compliant_split})
@@ -1877,28 +1912,33 @@ class AptUpdateFailClosedContract(DisposableRepoTestCase):
         )
 
     def test_effective_acquire_retries_and_option_spellings(self) -> None:
-        """Require positive final Acquire::Retries and forbid APT::Update::Error-Mode overrides."""
+        """Require the pinned final Acquire::Retries and forbid APT::Update::Error-Mode overrides."""
         for compliant in (
-            "apt-get --error-on=any -o Acquire::Retries=0 -o Acquire::Retries=3 update\n",
-            "apt-get --error-on=any -oAcquire::Retries=3 update\n",
-            "apt-get --error-on=any --option Acquire::Retries=3 update\n",
-            "apt-get --error-on=any --option=Acquire::Retries=3 update\n",
+            "apt-get --error-on=any -o Acquire::Retries=0 -o Acquire::Retries=30 update\n",
+            "apt-get --error-on=any -o Acquire::Retries=3 -o Acquire::Retries=30 update\n",
+            "apt-get --error-on=any -oAcquire::Retries=30 update\n",
+            "apt-get --error-on=any --option Acquire::Retries=30 update\n",
+            "apt-get --error-on=any --option=Acquire::Retries=30 update\n",
         ):
             with self.subTest(compliant=compliant):
                 self.assertEqual(apt_update_problems(Path("s.sh"), compliant), [])
         for non_compliant in (
-            "apt-get --error-on=any -o Acquire::Retries=3 -o Acquire::Retries=0 update\n",
-            "apt-get --error-on=any -o Acquire::Retries=3 --option=Acquire::Retries=0 update\n",
-            "apt-get --error-on=any -o Acquire::Retries=3 -o acquire::retries=0 update\n",
+            "apt-get --error-on=any -o Acquire::Retries=3 update\n",
+            "apt-get --error-on=any -o Acquire::Retries=31 update\n",
+            "apt-get --error-on=any -o Acquire::Retries=030 update\n",
+            "apt-get --error-on=any -o Acquire::Retries=30 -o Acquire::Retries=3 update\n",
+            "apt-get --error-on=any -o Acquire::Retries=30 -o Acquire::Retries=0 update\n",
+            "apt-get --error-on=any -o Acquire::Retries=30 --option=Acquire::Retries=0 update\n",
+            "apt-get --error-on=any -o Acquire::Retries=30 -o acquire::retries=0 update\n",
             "apt-get --error-on=any -o Acquire::Retries= update\n",
             "apt-get --error-on=any -o Acquire::Retries update\n",
-            "apt-get update -- --error-on=any -o Acquire::Retries=3\n",
-            "apt-get --error-on=any -o Acquire::Retries=3 -o APT::Update::Error-Mode=persistent update\n",
-            "apt-get --error-on=any -o Acquire::Retries=3 -oAPT::Update::Error-Mode=any update\n",
-            "apt-get --error-on=any -o Acquire::Retries=3 --option APT::Update::Error-Mode=persistent update\n",
-            "apt-get --error-on=any -o Acquire::Retries=3 --option=apt::update::error-mode=persistent update\n",
-            "apt-get -o APT::Update::Error-Mode=persistent --error-on=any -o Acquire::Retries=3 update\n",
-            "apt-get --error-on=any -o Acquire::Retries=3 --error-on=persistent update\n",
+            "apt-get update -- --error-on=any -o Acquire::Retries=30\n",
+            "apt-get --error-on=any -o Acquire::Retries=30 -o APT::Update::Error-Mode=persistent update\n",
+            "apt-get --error-on=any -o Acquire::Retries=30 -oAPT::Update::Error-Mode=any update\n",
+            "apt-get --error-on=any -o Acquire::Retries=30 --option APT::Update::Error-Mode=persistent update\n",
+            "apt-get --error-on=any -o Acquire::Retries=30 --option=apt::update::error-mode=persistent update\n",
+            "apt-get -o APT::Update::Error-Mode=persistent --error-on=any -o Acquire::Retries=30 update\n",
+            "apt-get --error-on=any -o Acquire::Retries=30 --error-on=persistent update\n",
         ):
             with self.subTest(non_compliant=non_compliant):
                 self.assertEqual(
@@ -1908,7 +1948,7 @@ class AptUpdateFailClosedContract(DisposableRepoTestCase):
 
     def test_nested_shell_work_list_and_unbalanced_quotes(self) -> None:
         """Inspect nested sh/bash -c command strings up to 8 work items and reject bad quotes."""
-        nested = "apt-get --error-on=any -o Acquire::Retries=3 update"
+        nested = "apt-get --error-on=any -o Acquire::Retries=30 update"
         for _ in range(MAX_APT_WORK_ITEMS - 1):
             nested = f"sh -c {shlex.quote(nested)}"
         self.assertEqual(apt_update_problems(Path("s.sh"), nested + "\n"), [])
@@ -1918,7 +1958,7 @@ class AptUpdateFailClosedContract(DisposableRepoTestCase):
             [f"s.sh:1: {APT_NESTING_MESSAGE}"],
         )
         for unbalanced in (
-            "bash -c 'apt-get --error-on=any -o Acquire::Retries=3 update\n",
+            "bash -c 'apt-get --error-on=any -o Acquire::Retries=30 update\n",
             'bash -c "apt-get \'update"\n',
         ):
             with self.subTest(unbalanced=unbalanced):
@@ -1930,7 +1970,7 @@ class AptUpdateFailClosedContract(DisposableRepoTestCase):
 
     def test_hosted_runner_sudo_refresh_contract(self) -> None:
         """Require hosted workflow and action refreshes to use apt-install-cached.sh."""
-        refresh = "apt-get --error-on=any -o Acquire::Retries=3 update"
+        refresh = "apt-get --error-on=any -o Acquire::Retries=30 update"
         for hosted_path in (
             ".github/workflows/build.yml",
             ".github/workflows/extra.yaml",
@@ -1979,7 +2019,7 @@ class AptUpdateFailClosedContract(DisposableRepoTestCase):
     def test_hosted_yaml_folded_run_contract(self) -> None:
         """Require hosted multi-line `run` refreshes to use literal `|` blocks."""
         workflow = Path(".github/workflows/ci.yml")
-        refresh = "apt-get --error-on=any -o Acquire::Retries=3 update"
+        refresh = "apt-get --error-on=any -o Acquire::Retries=30 update"
         for refused in (
             "steps:\n  - run: >-\n      sudo apt-get\n      update\n",
             "steps:\n  - run: >\n      sudo apt-get\n      update\n",
@@ -2017,7 +2057,7 @@ class AptUpdateFailClosedContract(DisposableRepoTestCase):
         """Expand `env` split-string flags before apt detection and hosted sudo inheritance."""
         workflow = Path(".github/workflows/ci.yml")
         script = Path("s.sh")
-        refresh = "apt-get --error-on=any -o Acquire::Retries=3 update"
+        refresh = "apt-get --error-on=any -o Acquire::Retries=30 update"
         self.assertEqual(
             apt_update_problems(workflow, "run: sudo env -S 'bash -c \"apt-get update\"'\n"),
             [f".github/workflows/ci.yml:1: {APT_UPDATE_MESSAGE}"],
@@ -2060,7 +2100,7 @@ class AptUpdateFailClosedContract(DisposableRepoTestCase):
     def test_env_split_string_quotes_and_bounds(self) -> None:
         """Report unbalanced quotes inside `env -S` strings and cap chained `-S` passes."""
         script = Path("s.sh")
-        refresh = "apt-get --error-on=any -o Acquire::Retries=3 update"
+        refresh = "apt-get --error-on=any -o Acquire::Retries=30 update"
         for unbalanced in ("env -S 'apt-get update\n", "env -S 'apt-get \"update'\n"):
             with self.subTest(unbalanced=unbalanced):
                 self.assertEqual(
@@ -2392,11 +2432,11 @@ class FailClosedCIContract(unittest.TestCase):
     def test_fuzz_workflows_have_adequate_timeout_budget(self) -> None:
         fuzz_wf = (WORKFLOWS / "fuzz.yml").read_text(encoding="utf-8")
         fuzz_job = workflow_job(fuzz_wf, "fuzz")
-        self.assertRegex(fuzz_job, r"(?m)^    timeout-minutes: 45\s*$")
+        self.assertRegex(fuzz_job, r"(?m)^    timeout-minutes: 59\s*$")
 
         sanitizers_wf = (WORKFLOWS / "sanitizers.yml").read_text(encoding="utf-8")
         sanitizer_fuzz_job = workflow_job(sanitizers_wf, "fuzz-nightly")
-        self.assertRegex(sanitizer_fuzz_job, r"(?m)^    timeout-minutes: 55\s*$")
+        self.assertRegex(sanitizer_fuzz_job, r"(?m)^    timeout-minutes: 69\s*$")
 
     def test_semgrep_advisory_preserves_failure_outcome(self) -> None:
         workflow = (WORKFLOWS / "security-scans.yml").read_text(encoding="utf-8")
@@ -2507,6 +2547,7 @@ class InstallStepContract(unittest.TestCase):
 
     RETRY_FLAGS = ("--tries=5", "--retry-connrefused", "--waitretry=5", "--timeout=30")
     ARCHIVE_INSTALL_CALL = "apt-get install -y -q clang-22 lldb-22 lld-22 clangd-22 clang-tidy-22"
+    REFRESH_CALL = "apt-get --error-on=any -o Acquire::Retries=30 update"
 
     def installer_commands(self, workflow: str) -> list[list[str]]:
         """Return tokenized shared LLVM installer calls from workflow run steps."""
@@ -2561,11 +2602,22 @@ class InstallStepContract(unittest.TestCase):
             workflow = yaml.safe_dump({"jobs": {"job": {"steps": [{"run": command}]}}})
             self.assertEqual(len(self.installer_commands(workflow)), 1)
 
+    def installer_tools(self) -> tuple[str, str]:
+        """Locate the host tools needed to build the installer fixture."""
+        bash = shutil.which("bash")
+        checksum = shutil.which("sha256sum")
+        if bash is None or checksum is None:
+            self.skipTest("bash and sha256sum required for the Ubuntu installer")
+        return bash, checksum
+
     def write_installer_stubs(self, stubs: Path, bash: str, checksum: str) -> Path:
         """Write the installer tool stubs and return the path to their call log."""
         calls = stubs / "calls"
+        # A caller's rm wrapper can find this same stub again on the isolated PATH.
+        rm = shutil.which("rm", path=os.defpath) or "/bin/rm"
+        py = shlex.quote(str(Path(sys.executable).resolve()))
         check_sources = (
-            'for file in "$APT_SOURCES_DIR"/*microsoft* "$APT_SOURCES_DIR"/*azure*; do\n'
+            'for file in "$APT_SOURCES_DIR"/{microsoft-prod.list,azure-cli.sources}; do\n'
             '  if [[ -e $file ]]; then echo "refusing refresh: Microsoft/Azure sources remain" >&2; exit 91; fi\n'
             "done\n"
             "[[ -f $APT_SOURCES_DIR/oneAPI.list && -f $APT_SOURCES_DIR/ubuntu.sources ]] || exit 92\n"
@@ -2577,12 +2629,32 @@ class InstallStepContract(unittest.TestCase):
             + "fi\n"
             + "if [[ $1 == install && ! -e $STUBS/archive-attempt ]]; then\n"
             '  : > "$STUBS/archive-attempt"\n  exit "$FAKE_ARCHIVE_INSTALL"\nfi\n',
-            "apt-cache": '[[ $2 != "$FAKE_MISSING" ]] || exit 100\nexit "$FAKE_APT_CACHE"\n',
+            "apt-cache": "if [[ $1 == policy ]]; then\n"
+            '  if [[ $FAKE_UBUNTU_INDEX == 1 ]]; then echo "     release o=Ubuntu,a=resolute"; fi\n'
+            "  exit 0\nfi\n"
+            '[[ $2 != "$FAKE_MISSING" ]] || exit 100\nexit "$FAKE_APT_CACHE"\n',
             "wget": '[[ -z $FAKE_SIGNAL ]] || kill -s "$FAKE_SIGNAL" "$PPID"\n'
             'printf "%s" "$FAKE_PAYLOAD" > "$2"\nexit "$FAKE_WGET"\n',
-            "bash": "apt-get --error-on=any -o Acquire::Retries=3 update -q\n",
+            "bash": "apt-get --error-on=any -o Acquire::Retries=30 update -q\n",
             "sudo": 'exec "$@"\n',
-            "rm": f'exec {shlex.quote(shutil.which("rm") or "/bin/rm")} "$@"\n',
+            "tee": 'while IFS= read -r line; do printf "%s\\n" "$line"; done\n',
+            "rm": f"root={shlex.quote(str(stubs.resolve()))}\n"
+            "options=1\n"
+            "for arg do\n"
+            "  if (( options )); then\n"
+            "    case $arg in --) options=0; continue ;; -?*) continue ;; esac\n"
+            "  fi\n"
+            # rm unlinks a final symlink itself, even when it points back inside the case.
+            f"  if ! {py} -I -c 'import os, sys\n"
+            "root, arg = sys.argv[1:]\n"
+            'parent = os.path.realpath(os.path.dirname(arg) or ".")\n'
+            "target = os.path.realpath(arg)\n"
+            "sys.exit(target == root or os.path.commonpath((root, parent, target)) != root)'"
+            ' "$root" "$arg"; then\n'
+            '    echo "refusing rm outside $root: $arg" >&2; exit 1\n'
+            "  fi\n"
+            "done\n"
+            f'exec {shlex.quote(rm)} "$@"\n',
             "sha256sum": f'exec {shlex.quote(checksum)} "$@"\n',
         }
         for tool, body in bodies.items():
@@ -2594,7 +2666,8 @@ class InstallStepContract(unittest.TestCase):
             stub.chmod(0o755)
         (stubs / "mktemp").write_text(f'#!{bash}\necho "$STUBS/installer"\n', encoding="utf-8")
         (stubs / "mktemp").chmod(0o755)
-        (stubs / "dirname").symlink_to(shutil.which("dirname") or "/usr/bin/dirname")
+        for tool in ("awk", "dirname", "grep"):
+            (stubs / tool).symlink_to(shutil.which(tool) or f"/usr/bin/{tool}")
         shutil.copy(ROOT / "scripts/ci/apt-install-cached.sh", stubs)
         return calls
 
@@ -2602,12 +2675,40 @@ class InstallStepContract(unittest.TestCase):
         """Create the controlled APT source files."""
         sources = stubs / "sources"
         sources.mkdir()
-        for name in ("oneAPI.list", "ubuntu.sources"):
-            (sources / name).touch()
+        (sources / "oneAPI.list").write_text(
+            "deb https://apt.repos.intel.com/oneapi all main\n", encoding="utf-8"
+        )
+        (sources / "ubuntu.sources").write_text(
+            "URIs: http://azure.archive.ubuntu.com/ubuntu/\n", encoding="utf-8"
+        )
         if source_files:
-            for name in ("microsoft-prod.list", "azure-cli.sources"):
-                (sources / name).touch()
+            (sources / "microsoft-prod.list").write_text(
+                "deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n",
+                encoding="utf-8",
+            )
+            (sources / "azure-cli.sources").write_text(
+                "URIs: https://packages.microsoft.com/repos/azure-cli/\n", encoding="utf-8"
+            )
         return sources
+
+    @staticmethod
+    def pin_stub_digest(script: str, payload: str) -> str:
+        """Substitute only the reviewed digest, never the verification command."""
+        return re.sub(
+            r"(?m)^LLVM_INSTALLER_SHA256=[0-9a-f]{64}$",
+            "LLVM_INSTALLER_SHA256=" + hashlib.sha256(payload.encode()).hexdigest(),
+            script,
+        )
+
+    @staticmethod
+    def recorded_calls(calls: Path, directory: str) -> list[str]:
+        """Read the stub call log with the temporary directory shown as <stubs>."""
+        if not calls.exists():
+            return []
+        return [
+            line.replace(directory, "<stubs>")
+            for line in calls.read_text(encoding="utf-8").splitlines()
+        ]
 
     def run_installer(
         self,
@@ -2622,19 +2723,12 @@ class InstallStepContract(unittest.TestCase):
         fake_signal: str = "",
         source_files: bool = True,
         apt_update: int = 0,
+        ubuntu_index: bool = True,
     ) -> tuple[int, str, list[str]]:
-        """Execute only controlled stub tools and the real checksum utility."""
-        bash = shutil.which("bash")
-        checksum = shutil.which("sha256sum")
-        if bash is None or checksum is None:
-            self.skipTest("bash and sha256sum required for the Ubuntu installer")
+        """Run the installer with only the case's stub directory on PATH."""
+        bash, checksum = self.installer_tools()
         payload = "stub installer\n"
-        # Substitute only the reviewed digest, never the verification command.
-        script = re.sub(
-            r"(?m)^LLVM_INSTALLER_SHA256=[0-9a-f]{64}$",
-            "LLVM_INSTALLER_SHA256=" + hashlib.sha256(payload.encode()).hexdigest(),
-            script,
-        )
+        script = self.pin_stub_digest(script, payload)
         with tempfile.TemporaryDirectory() as directory:
             stubs = Path(directory)
             calls = self.write_installer_stubs(stubs, bash, checksum)
@@ -2653,6 +2747,7 @@ class InstallStepContract(unittest.TestCase):
                         "CALLS": str(calls),
                         "STUBS": directory,
                         "APT_SOURCES_DIR": str(sources),
+                        "APT_SOURCES_LIST": str(stubs / "sources.list"),
                         "FAKE_APT_UPDATE": str(apt_update),
                         "FAKE_APT_CACHE": str(apt_cache),
                         "FAKE_WGET": str(wget),
@@ -2660,19 +2755,115 @@ class InstallStepContract(unittest.TestCase):
                         "FAKE_ARCHIVE_INSTALL": str(archive_install),
                         "FAKE_PAYLOAD": "corrupt\n" if corrupt else payload,
                         "FAKE_SIGNAL": fake_signal,
+                        "FAKE_UBUNTU_INDEX": str(int(ubuntu_index)),
                     },
                     capture_output=True,
                     text=True,
                     check=False,
                     timeout=10,
                 )
-            recorded = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
-            recorded = [line.replace(directory, "<stubs>") for line in recorded]
+            recorded = self.recorded_calls(calls, directory)
         return result.returncode, result.stdout + result.stderr, recorded
 
     def installer(self) -> str:
         """Read and return the shared LLVM installer script."""
         return (ROOT / "scripts/ci/install-llvm.sh").read_text(encoding="utf-8")
+
+    def test_rm_stub_bypasses_caller_guard(self) -> None:
+        """A caller's rm guard would rediscover the stub on the installer's isolated PATH."""
+        with tempfile.TemporaryDirectory() as directory:
+            guard = Path(directory) / "rm"
+            guard.write_text(
+                "#!/bin/sh\n"
+                'if [ -n "$RM_GUARD_ACTIVE" ]; then echo "rm guard loop" >&2; exit 93; fi\n'
+                "export RM_GUARD_ACTIVE=1\n"
+                "IFS=:; set -f\n"
+                "for dir in $PATH; do\n"
+                '  if [ "$dir/rm" != "$0" ] && [ -x "$dir/rm" ]; then exec "$dir/rm" "$@"; fi\n'
+                "done\n"
+                "exit 127\n",
+                encoding="utf-8",
+            )
+            guard.chmod(0o755)
+            path = directory + os.pathsep + os.environ.get("PATH", os.defpath)
+            with mock.patch.object(os, "environ", {**os.environ, "PATH": path}):
+                status, output, calls = self.run_installer(self.installer())
+        self.assertEqual(status, 0, output)
+        self.assertIn("rm -f -- <stubs>/sources/microsoft-prod.list", calls)
+
+    def test_rm_stub_without_gnu_realpath(self) -> None:
+        """Keep removals confined when the system realpath rejects GNU's -m option."""
+        bash, checksum = self.installer_tools()
+        with tempfile.TemporaryDirectory() as directory:
+            tools = Path(directory)
+            (tools / "rm").symlink_to(shutil.which("rm", path=os.defpath) or "/bin/rm")
+            realpath = tools / "realpath"
+            realpath.write_text(
+                '#!/bin/sh\nif [ "$1" = -m ]; then echo "unsupported -m" >&2; exit 1; fi\n',
+                encoding="utf-8",
+            )
+            realpath.chmod(0o755)
+            stubs = tools / "case"
+            stubs.mkdir()
+            with mock.patch("os.defpath", directory):
+                calls = self.write_installer_stubs(stubs, bash, checksum)
+
+            inside = stubs / "remove me"
+            outside = tools / "keep me"
+            for operand in (inside, outside):
+                with self.subTest(operand=operand):
+                    operand.touch()
+                    result = run_command(
+                        [stubs / "rm", "-f", "--", stubs / "missing", operand],
+                        allowed_executables=(stubs / "rm",),
+                        env={"PATH": str(stubs), "CALLS": str(calls)},
+                        capture_output=True,
+                        text=True,
+                        timeout_seconds=10,
+                    )
+                    if operand == inside:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertFalse(inside.exists())
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertEqual(
+                            result.stderr, f"refusing rm outside {stubs.resolve()}: {outside}\n"
+                        )
+                        self.assertTrue(outside.exists())
+
+    def test_rm_stub_refuses_outside_target(self) -> None:
+        """Refuse the entire removal when a later operand escapes the case directory."""
+        bash, checksum = self.installer_tools()
+        with tempfile.TemporaryDirectory() as directory:
+            stubs = Path(directory) / "case"
+            outside = Path(directory) / "case-other"
+            stubs.mkdir()
+            outside.mkdir()
+            calls = self.write_installer_stubs(stubs, bash, checksum)
+            inside = stubs / "first"
+            target = outside / "keep me"
+            escape = stubs / "escape"
+            escape.symlink_to(target)
+            (outside / "-link").symlink_to(inside)
+            for operand in (target, escape, Path("-link")):
+                with self.subTest(operand=operand):
+                    inside.touch()
+                    target.touch()
+                    result = run_command(
+                        [stubs / "rm", "-rf", "--", inside, operand],
+                        allowed_executables=(stubs / "rm",),
+                        cwd=outside,
+                        env={"PATH": str(stubs), "STUBS": str(stubs), "CALLS": str(calls)},
+                        capture_output=True,
+                        text=True,
+                        timeout_seconds=10,
+                    )
+                    self.assertTrue(
+                        (outside / operand).exists(), (result.returncode, result.stderr)
+                    )
+                    self.assertTrue(inside.exists())
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("refusing rm outside", result.stderr)
 
     def test_installer_fixture_keeps_lf_with_windows_default(self) -> None:
         """Check that the fixture script runs with LF even when writes default to CRLF."""
@@ -2698,8 +2889,26 @@ class InstallStepContract(unittest.TestCase):
                         self.installer(), source=source, source_files=source_files
                     )
                     self.assertEqual(status, 0, output)
-                    self.assertTrue(any(call.startswith("rm -f ") for call in calls))
-                    self.assertIn("apt-get --error-on=any -o Acquire::Retries=3 update -q", calls)
+                    drops = [call for call in calls if call.startswith("rm -f -- <stubs>/sources/")]
+                    self.assertEqual(len(drops), 2 if source_files else 0)
+                    self.assertLess(calls.index(self.REFRESH_CALL), calls.index("apt-cache policy"))
+
+    def test_missing_ubuntu_index_stops_both_installer_modes(self) -> None:
+        """Stop after the Ubuntu refresh retry and before any install or fallback lookup."""
+        for source in ("--source=archive-first", "--source=apt.llvm.org"):
+            with self.subTest(source=source):
+                status, output, calls = self.run_installer(
+                    self.installer(), source=source, source_files=False, ubuntu_index=False
+                )
+                self.assertEqual(status, 69, (output, calls))
+                self.assertIn("apt-install-cached: no Ubuntu package index after refresh", output)
+                self.assertEqual(calls.count(self.REFRESH_CALL), 2)
+                self.assertFalse(
+                    any(
+                        call.startswith(("apt-cache show", "apt-get install", "wget"))
+                        for call in calls
+                    )
+                )
 
     def test_distribution_archive_needs_no_llvm_org(self) -> None:
         """Check archive success, a five-package install request and no logged wget call."""
@@ -2810,7 +3019,7 @@ class InstallStepContract(unittest.TestCase):
             with self.subTest(apt_update=apt_update):
                 status, output, calls = self.run_installer(script, apt_update=apt_update)
                 self.assertEqual(status, apt_update, output)
-                self.assertIn("apt-get --error-on=any -o Acquire::Retries=3 update -q", calls)
+                self.assertIn(self.REFRESH_CALL, calls)
                 package_calls = [
                     call
                     for call in calls
@@ -2847,15 +3056,14 @@ class InstallStepContract(unittest.TestCase):
     def test_refresh_check_rejects_a_fallback_on_refresh_failure(self) -> None:
         """Reject masking a refresh failure or routing it to fallback."""
         script = self.installer()
-        refresh = "  apt-get --error-on=any -o Acquire::Retries=3 update -q"
-        available = "  archive_available=1\n"
+        refresh = '"$BASH" "$(dirname "${BASH_SOURCE[0]}")/apt-install-cached.sh" refresh'
         for mutation, anchor, replacement in (
             ("fail-open", f"{refresh}\n", f"{refresh} || true\n"),
             ("mask-interrupt", f"{refresh}\n", f"{refresh} || [[ $? -eq 143 ]]\n"),
             (
                 "fallback-on-refresh-failure",
-                f"{refresh}\n{available}",
-                f"{available}{refresh} || archive_available=0\n",
+                f"{refresh}\n",
+                f"{refresh} || source_mode=--source=apt.llvm.org\n",
             ),
         ):
             with self.subTest(mutation=mutation):
@@ -2935,7 +3143,8 @@ class InstallStepContract(unittest.TestCase):
         """Require explicit fallback without lookup, or exit 2 with an empty log for unknowns."""
         status, _, calls = self.run_installer(self.installer(), source="--source=apt.llvm.org")
         self.assertEqual(status, 0)
-        self.assertFalse([call for call in calls if call.startswith("apt-cache")])
+        self.assertIn("apt-cache policy", calls)
+        self.assertFalse([call for call in calls if call.startswith("apt-cache show")])
         self.assertIn("bash <stubs>/installer 22", calls)
         status, _, calls = self.run_installer(self.installer(), source="--source=unknown")
         self.assertEqual((status, calls), (2, []))
