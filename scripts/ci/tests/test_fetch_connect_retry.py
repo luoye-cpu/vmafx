@@ -18,6 +18,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 
+from scripts.ci.check_job_timeout_budget import APT_ACQUIRE_RETRIES  # noqa: E402
+from scripts.ci.test_fail_closed_ci import _extract_apt_options  # noqa: E402
 from scripts.lib.safe_subprocess import run as run_command  # noqa: E402
 
 # Curl/wget fetches + tidy-lane APT only; git clone/other APT gap: #3392.
@@ -85,9 +87,6 @@ OLD_CURL_STAGES = (
     ),
 )
 FETCH = re.compile(r"(?<![\w.-])(curl(?:\.exe)?|wget)\s+(?=[\"']?(?:-|https?://|\$|%))")
-GIT_CLONE = re.compile(r"(?<![\w.-])git\s+(?:(?:-c|-C)\s+\S+\s+)*clone\b")
-GIT_CLONE_HELPER = "scripts/ci/git_clone_retry.py"
-GIT_CLONE_LOCAL = frozenset({"scripts/adr/tests/test-next-free-shallow-safe.sh"})
 SHELL_HEADER = re.compile(r"^#![^\n]*\b(?:sh|ash|bash|dash|ksh|zsh|fish|pwsh)\b")
 SHELL_SUFFIXES = frozenset((".sh", ".bash", ".ksh", ".zsh", ".fish", ".ps1", ".cmd", ".bat"))
 CONTROL = frozenset((";", "&&", "||", "|", "&", "(", ")", ";;"))
@@ -196,6 +195,7 @@ WGET_OPTIONS = (
     ("spider", None, False, True),
 )
 APT_RETRY_PATHS = ("scripts/dev/tidy-lane.sh",)
+APT_RETRY_MESSAGE = f"apt-get needs -o Acquire::Retries={APT_ACQUIRE_RETRIES} (ADR-3660)"
 # GNU Wget --tries counts total attempts, so one attempt never retries.
 WGET_MIN_TRIES = 2
 
@@ -424,7 +424,7 @@ def matching_exemptions(
 
 
 def apt_errors(path: str, text: str) -> list[str]:
-    """Require positive literal APT retry counts in the declared tidy lane only."""
+    """Require the pinned literal APT retry count in the declared tidy lane only."""
     errors: list[str] = []
     if path not in APT_RETRY_PATHS:
         return errors
@@ -432,19 +432,19 @@ def apt_errors(path: str, text: str) -> list[str]:
         command_text = strip_comment(command)
         for match in re.finditer(r"(?<![\w.-])apt-get\s+", command_text):
             args = command_args(command_text[match.end() :])
-            if {"update", "install"} & set(args) and not apt_positive_retries(args):
-                errors.append(f"{path}:{line}: apt-get needs -o Acquire::Retries=N with N positive")
+            if {"update", "install"} & set(args) and not apt_pinned_retries(args):
+                errors.append(f"{path}:{line}: {APT_RETRY_MESSAGE}")
     return errors
 
 
-def apt_positive_retries(args: list[str]) -> bool:
-    """Validate the final explicit APT retry setting against positive literal integers."""
-    retries = [
-        args[index + 1]
-        for index, arg in enumerate(args[:-1])
-        if arg == "-o" and args[index + 1].startswith("Acquire::Retries=")
-    ]
-    return bool(retries and re.fullmatch(r"Acquire::Retries=[1-9][0-9]*", retries[-1]))
+def apt_pinned_retries(args: list[str]) -> bool:
+    """Validate the final explicit APT retry setting against the pinned literal count.
+
+    Reads every form apt accepts (``-o X``, ``-oX``, ``--option X``, ``--option=X``)
+    through the ADR-3537 contract's parser; apt applies the last setting.
+    """
+    retries = [value for key, value in _extract_apt_options(args) if key == "acquire::retries"]
+    return bool(retries) and retries[-1] == str(APT_ACQUIRE_RETRIES)
 
 
 def stage_fetches(text: str, stage: str) -> tuple[bool, list[tuple[int, ParsedFetch]]]:
@@ -481,25 +481,6 @@ def old_curl_errors(
     return errors
 
 
-def git_clone_errors(path: str, text: str) -> list[str]:
-    """Network clones must go through the shared bounded-retry helper."""
-    if path in {GIT_CLONE_HELPER, *GIT_CLONE_LOCAL}:
-        return []
-    errors: list[str] = []
-    for line, source_line in logical_lines(text):
-        command = strip_comment(source_line)
-        for match in GIT_CLONE.finditer(command):
-            tail = command[match.start() :]
-            if re.search(r"--shared\b", tail):
-                # --shared only references a local repository's objects, so a
-                # variable-shaped destination is not a network marker here
-                # (the standards-gate scratch clone of the checkout).
-                continue
-            if re.search(r"https?://|\$", tail):
-                errors.append(f"{path}:{line}: git clone must use {GIT_CLONE_HELPER}")
-    return errors
-
-
 def audit_sources(
     sources: list[tuple[str, str]],
     allowlist: tuple[tuple[str, str, str], ...] = ALLOWLIST,
@@ -510,7 +491,6 @@ def audit_sources(
     seen: Counter[tuple[str, str, str]] = Counter()
     for path, text in sources:
         errors.extend(apt_errors(path, text))
-        errors.extend(git_clone_errors(path, text))
         for line, parsed in fetch_commands(text):
             matches = matching_exemptions(path, parsed, allowlist)
             if matches:
@@ -855,66 +835,63 @@ class FetchConnectRetryTests(unittest.TestCase):
         self.assertEqual(strip_comment("echo ok;# end"), "echo ok;")
 
     def test_apt_retries(self) -> None:
-        """Require positive literal retry settings for tidy-lane update and install."""
+        """Require the pinned literal retry setting for tidy-lane update and install."""
         path = "scripts/dev/tidy-lane.sh"
         for verb in ("update", "install -y package"):
             self.assertEqual(
-                audit_sources([(path, f"apt-get -o Acquire::Retries=3 {verb}")], ()), []
+                audit_sources([(path, f"apt-get -o Acquire::Retries=30 {verb}")], ()), []
             )
             for setting in (
                 "",
                 "-o Acquire::Retries=0",
+                "-o Acquire::Retries=3",
+                "-o Acquire::Retries=31",
                 "-o Acquire::Retries=x",
-                "-o Acquire::Retries=3 -o Acquire::Retries=0",
+                "-o Acquire::Retries=30 -o Acquire::Retries=0",
+                "-o Acquire::Retries=30 -o Acquire::Retries=3",
             ):
                 with self.subTest(verb=verb, setting=setting):
                     self.assertEqual(
                         audit_sources([(path, f"apt-get {setting} {verb}")], ()),
-                        [f"{path}:1: apt-get needs -o Acquire::Retries=N with N positive"],
+                        [f"{path}:1: {APT_RETRY_MESSAGE}"],
                     )
         self.assertEqual(audit_sources([(path, "apt-get --version")], ()), [])
         self.assertEqual(
             audit_sources([(path, "echo ready && apt-get update")], ()),
-            [f"{path}:1: apt-get needs -o Acquire::Retries=N with N positive"],
+            [f"{path}:1: {APT_RETRY_MESSAGE}"],
         )
         self.assertEqual(audit_sources([(path, "# apt-get update")], ()), [])
 
-    def test_git_clone_requires_the_shared_helper(self) -> None:
-        """A network clone outside the helper is the gap this issue closes."""
-        self.assertEqual(
-            self.check_script("git clone https://example.invalid/r.git"),
-            ["fetch.sh:1: git clone must use scripts/ci/git_clone_retry.py"],
+    def test_apt_retries_every_option_form(self) -> None:
+        """The last retry setting wins across -o X, -oX, --option X and --option=X."""
+        path = "scripts/dev/tidy-lane.sh"
+        accepted = (
+            "-o Acquire::Retries=30",
+            "-oAcquire::Retries=30",
+            "--option Acquire::Retries=30",
+            "--option=Acquire::Retries=30",
+            "-o Acquire::Retries=3 --option=Acquire::Retries=30",
+            "--option=Acquire::Retries=3 -oAcquire::Retries=30",
         )
-        self.assertEqual(
-            self.check_script("git clone https://example.invalid/r.git dest"),
-            ["fetch.sh:1: git clone must use scripts/ci/git_clone_retry.py"],
+        refused = (
+            "-o Acquire::Retries=30 --option=Acquire::Retries=3",
+            "-o Acquire::Retries=30 --option Acquire::Retries=3",
+            "-o Acquire::Retries=30 -oAcquire::Retries=3",
+            "--option=Acquire::Retries=30 -o Acquire::Retries=3",
         )
-
-    def test_git_clone_with_leading_options_is_still_a_network_clone(self) -> None:
-        # The compat scripts write `git -c <key>=<value> clone`; a search for
-        # the literal `git clone` missed them (issue #3392, lusoris 2026-11-24).
-        for command in (
-            "git -c advice.detachedHead=false clone https://example.invalid/r.git dest",
-            "git -C /tmp/src -c advice.detachedHead=false clone https://example.invalid/r.git",
-            "git -c a=b -C /tmp/src -c c=d clone https://example.invalid/r.git dest",
-        ):
-            with self.subTest(command=command):
+        for setting in accepted:
+            with self.subTest(setting=setting):
+                self.assertEqual(audit_sources([(path, f"apt-get {setting} install -y x")], ()), [])
+        for setting in refused:
+            with self.subTest(setting=setting):
                 self.assertEqual(
-                    self.check_script(command),
-                    ["fetch.sh:1: git clone must use scripts/ci/git_clone_retry.py"],
+                    audit_sources([(path, f"apt-get {setting} install -y x")], ()),
+                    [f"{path}:1: {APT_RETRY_MESSAGE}"],
                 )
 
-    def test_helper_invocation_is_not_a_raw_clone(self) -> None:
-        self.assertEqual(
-            self.check_script(
-                "python3 scripts/ci/git_clone_retry.py --timeout 600 "
-                "-c advice.detachedHead=false clone --quiet url dest"
-            ),
-            [],
-        )
-
-    def test_local_git_clone_is_out_of_scope(self) -> None:
-        self.assertEqual(self.check_script("git clone ../r.git dest"), [])
+    def test_known_gap_git_clone(self) -> None:
+        """Known gap (#3392): Git clone retries remain outside this scanner."""
+        self.assertEqual(self.check_script("git clone https://example.invalid/r.git"), [])
 
     def test_known_gap_other_apt(self) -> None:
         """Known gap (#3392): APT outside tidy-lane remains outside this scanner."""

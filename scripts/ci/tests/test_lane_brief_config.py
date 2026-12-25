@@ -38,12 +38,19 @@ STAGES = frozenset({"impl", "fix", "review", "audit", "research"})
 FIX_CLAUSES = (
     "mypy --no-site-packages --disable-error-code=import-not-found",
     "*.md change: markdownlint-cli2",
+    "changelog-fragment-no-lint-directive",
+)
+WINDOWS_C_REVIEW = (
+    "Windows-gated C change: python3 -B scripts/ci/check_windows_c_syntax_new.py --strict "
+    "--outgoing --base-branch origin/master; report diagnostics, 'not checked' lines and any "
+    "zero-file message"
 )
 REVIEW_CLAUSES = (
     "Write nothing in the worktree",
     "return: final message only",
     "grep the test tree for each changed literal",
     "build-option change: meson setup",
+    WINDOWS_C_REVIEW,
 )
 MAX_STAGES = 8
 MAX_ENTRIES = 32
@@ -73,6 +80,7 @@ SAFE_REVIEW_BRIEF = (
     "return: final message only. Put the report in the final message.\n"
     "grep the test tree for each changed literal\n"
     "build-option change: meson setup\n"
+    f"{WINDOWS_C_REVIEW}\n"
 )
 FIX_BRIEF = "task: fix\n\nFix the issue.\n"
 IMPL_BRIEF = (
@@ -168,6 +176,11 @@ class LaneBriefConfigShapeTest(unittest.TestCase):
     def test_review_stage_holds_build_option_clause(self) -> None:
         review = load_config()["required_by_stage"]["review"]
         self.assertIn(REVIEW_CLAUSES[3], review)
+
+    def test_review_stage_holds_windows_c_syntax_clause(self) -> None:
+        """Review the committed merge-base delta in strict mode on a detached checkout."""
+        review = load_config()["required_by_stage"]["review"]
+        self.assertIn(WINDOWS_C_REVIEW, review)
 
     def test_config_change_runs_this_file(self) -> None:
         # A change to the config alone must select the suite that holds this file.
@@ -318,13 +331,21 @@ class LaneBriefReplayTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_fix_missing_markdownlint_names_only_it(self) -> None:
-        result = self.required(FIX_BRIEF + FIX_CLAUSES[0] + "\n", self.repo_worktree())
+        brief = FIX_BRIEF + FIX_CLAUSES[0] + "\n" + FIX_CLAUSES[2] + "\n"
+        result = self.required(brief, self.repo_worktree())
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual(result.stdout.strip(), FIX_CLAUSES[1])
 
+    def test_fix_missing_changelog_directive_hook_names_only_it(self) -> None:
+        brief = FIX_BRIEF + "\n".join(FIX_CLAUSES[:2]) + "\n"
+        result = self.required(brief, self.repo_worktree())
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.strip(), FIX_CLAUSES[2])
+
     def test_fix_brief_with_markdownlint_not_applicable_passes(self) -> None:
         note = "*.md change: markdownlint-cli2 not run, no linted Markdown file touched\n"
-        result = self.required(FIX_BRIEF + FIX_CLAUSES[0] + "\n" + note, self.repo_worktree())
+        brief = FIX_BRIEF + FIX_CLAUSES[0] + "\n" + note + FIX_CLAUSES[2] + "\n"
+        result = self.required(brief, self.repo_worktree())
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_impl_brief_needs_no_stage_clauses(self) -> None:
@@ -353,6 +374,13 @@ class LaneBriefReplayTest(unittest.TestCase):
         result = self.required(brief, self.repo_worktree())
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual(result.stdout.strip(), REVIEW_CLAUSES[3])
+
+    def test_review_missing_windows_c_syntax_names_only_it(self) -> None:
+        """Omitting only the Windows-C syntax review clause reports only that clause."""
+        brief = SAFE_REVIEW_BRIEF.replace(REVIEW_CLAUSES[4], "")
+        result = self.required(brief, self.repo_worktree())
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.strip(), REVIEW_CLAUSES[4])
 
     def test_task_line_counts_on_line_20_only(self) -> None:
         on_20 = self.required(FILLER + UNSAFE_REVIEW_BRIEF, self.repo_worktree())
@@ -387,12 +415,31 @@ class LaneBriefReplayTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_planted_fix_brief_passes_without_the_markdownlint_clause(self) -> None:
-        # Mutation: drop the markdownlint clause and the mypy-only fix brief launches
-        # again, so the refusal above comes from this file and not from the reader alone.
+        # The brief omits only the Markdownlint clause. Dropping it from the config
+        # lets the brief launch again, showing the reader needs this file to refuse it.
         data = load_config()
         data["required_by_stage"]["fix"].remove(FIX_CLAUSES[1])
         mutant = self.worktree(yaml.safe_dump(data, sort_keys=True))
-        result = self.required(FIX_BRIEF + FIX_CLAUSES[0] + "\n", mutant)
+        brief = FIX_BRIEF + FIX_CLAUSES[0] + "\n" + FIX_CLAUSES[2] + "\n"
+        result = self.required(brief, mutant)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_planted_fix_brief_passes_without_the_changelog_directive_clause(self) -> None:
+        # Mutation: drop the hook clause and a fix brief without it launches again.
+        data = load_config()
+        data["required_by_stage"]["fix"].remove(FIX_CLAUSES[2])
+        mutant = self.worktree(yaml.safe_dump(data, sort_keys=True))
+        result = self.required(FIX_BRIEF + "\n".join(FIX_CLAUSES[:2]) + "\n", mutant)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_planted_review_brief_passes_without_the_windows_c_syntax_clause(self) -> None:
+        """Dropping the Windows-C review clause from config lets a brief without it pass."""
+        # Mutation: drop the PR 3725 Windows-C review clause and a brief omitting it passes.
+        data = load_config()
+        data["required_by_stage"]["review"].remove(REVIEW_CLAUSES[4])
+        mutant = self.worktree(yaml.safe_dump(data, sort_keys=True))
+        brief = SAFE_REVIEW_BRIEF.replace(REVIEW_CLAUSES[4], "")
+        result = self.required(brief, mutant)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 

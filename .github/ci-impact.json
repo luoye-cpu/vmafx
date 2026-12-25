@@ -206,6 +206,12 @@
         "ffmpeg-patches/**",
         "gstreamer/*",
         "gstreamer/**",
+        "cmd/vmafx-node/bpf/*.c",
+        "cmd/vmafx-node/bpf/*.h",
+        "pkg/libvmaf/testdata/*.c",
+        "compat/python-vmaf/matlab/**/*.c",
+        "compat/python-vmaf/matlab/**/*.h",
+        "scripts/dev/*.c",
         "model/*",
         "model/**",
         "testdata/*",
@@ -215,7 +221,8 @@
         ".clang-format",
         ".iwyu.imp",
         ".release-please-manifest.json",
-        "release-please-config.json"
+        "release-please-config.json",
+        ".github/actions/netflix-fixtures/action.yml"
       ]
     },
     "python": {
@@ -238,7 +245,8 @@
         "pyproject.toml",
         "noxfile.py",
         "requirements/*",
-        "requirements/**"
+        "requirements/**",
+        ".github/actions/netflix-fixtures/action.yml"
       ]
     },
     "ai": {
@@ -297,7 +305,8 @@
         "core/src/feature/integer_psnr.c",
         "core/src/feature/psnr_score.h",
         "core/src/compat/libvmaf/*",
-        "core/src/compat/libvmaf/**"
+        "core/src/compat/libvmaf/**",
+        ".github/actions/netflix-fixtures/action.yml"
       ]
     },
     "docs": {
@@ -486,6 +495,7 @@
         "scripts/ci/load-build-config.sh",
         "scripts/ci/ocloc_aot_targets.py",
         "scripts/lib/safe_subprocess.py",
+        "scripts/lib/test_safe_subprocess.py",
         "scripts/ci/werror-args.sh",
         "scripts/ci/check_msvc_library_names.py",
         "scripts/ci/run_meson_test.py",
@@ -577,6 +587,7 @@
         "core/test/*adm*",
         "core/test/*gpu*",
         "core/test/*hip*",
+        "core/test/*hsaco*",
         "core/test/*sycl*",
         "core/test/*vulkan*",
         "core/test/dnn/*",
@@ -726,6 +737,7 @@
         "scripts/ci/vmafx_window_pooling.py",
         "scripts/ci/werror-args.sh",
         "scripts/test/fetch-test-yuvs.sh",
+        ".github/actions/netflix-fixtures/action.yml",
         "compat/python-vmaf/tools/retrying_download.py",
         "requirements/locks/build.txt",
         "build-config.env",
@@ -741,7 +753,8 @@
         "scripts/ci/upstream-*.sh",
         "scripts/ci/upstream_consumer_scores.py",
         "scripts/ci/git_clone_retry.py",
-        ".github/workflows/ffmpeg-integration.yml"
+        ".github/workflows/ffmpeg-integration.yml",
+        ".github/actions/netflix-fixtures/action.yml"
       ]
     },
     "ubuntu_dev_images": {
