@@ -374,6 +374,31 @@ class SilentRevertGateTest(unittest.TestCase):
         self.assertIn("dropped", result.stdout)
         self.assertIn("Hand-written prose outside the generated blocks", result.stdout)
 
+    def test_removed_generated_row_does_not_excuse_prose_removal(self) -> None:
+        """A generated row the branch removed is no intent to remove the same prose."""
+        line = "Shared sentence that is both a generated row and prose."
+        prose = f"{line}\n"
+        self.write("docs/credits.md", credits_page("2 entries.", f"| row-zero |\n{line}", prose))
+        start = self.commit("docs: seed the credits page")
+
+        self.write("README.md", "# fixture\n")
+        base = self.commit("docs: add a readme on master")
+
+        git(self.repo, "checkout", "-q", "-b", "feature", start)
+        self.write("docs/credits.md", credits_page("1 entry.", "| row-zero |", prose))
+        self.commit("docs: remove one generated credit")
+
+        git(self.repo, "merge", "--no-commit", "--no-ff", base, check=False)
+        self.write("docs/credits.md", credits_page("1 entry.", "| row-zero |", prose=""))
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "merge master into feature")
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("dropped", result.stdout)
+        self.assertIn("Shared sentence that is both", result.stdout)
+
     def test_hardware_needs_begin_marker_is_generated(self) -> None:
         """The `hardware-needs:begin` form is treated like `credits:table`."""
         page = """# Hardware we need

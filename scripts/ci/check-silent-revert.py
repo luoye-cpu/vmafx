@@ -410,7 +410,9 @@ def branch_intent(repo: Repo, merge_base: str, head: str) -> tuple[FileLines, Fi
     removed: FileLines = collections.defaultdict(Lines)
     revs = repo.out("rev-list", "--no-merges", f"{merge_base}..{head}").split()
     for rev in revs:
-        commit_added, commit_removed = diff_pair(repo, f"{rev}^", rev)
+        # The merge effect leaves generated rows out, so the intent must too: a
+        # removed row would otherwise excuse the loss of the same line of prose.
+        commit_added, commit_removed = diff_pair(repo, f"{rev}^", rev, skip_generated=True)
         for path, lines in commit_added.items():
             added[path] += lines
         for path, lines in commit_removed.items():
