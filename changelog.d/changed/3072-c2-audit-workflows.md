@@ -1,5 +1,5 @@
 - **The repeated MSVC C11-atomics flag has one meson-side owner.**
-  `core/meson.build` adds `/experimental:c11atomics` as an MSVC project
+  [`core/meson.build`](core/meson.build) adds `/experimental:c11atomics` as an MSVC project
   argument (cl.exe only) instead of the four workflow steps and the Windows
   tester bundle script injecting it through `CFLAGS`/`CXXFLAGS`; the icx-cl
   SYCL builds keep going without it, as the SYCL leg already does (#3072).
