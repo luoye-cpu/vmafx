@@ -292,6 +292,31 @@ static char *load_hdr_vmaf_model(VmafContext *vmaf, VmafModel **model)
     return NULL;
 }
 
+/* Feeds two 10-bit pairs, flushes and checks the pooled HDR score. */
+static char *score_ten_bit_pairs(VmafContext *vmaf, VmafModel *model)
+{
+    int err = 0;
+    for (unsigned i = 0; i < 2; i++) {
+        VmafPicture ref;
+        VmafPicture dist;
+        err = vmaf_picture_alloc(&ref, VMAF_PIX_FMT_YUV420P, 10, 320, 180);
+        mu_assert("problem during vmaf_picture_alloc(ref)", !err);
+        err = vmaf_picture_alloc(&dist, VMAF_PIX_FMT_YUV420P, 10, 320, 180);
+        mu_assert("problem during vmaf_picture_alloc(dist)", !err);
+        err = vmaf_read_pictures(vmaf, &ref, &dist, i);
+        mu_assert("10-bit input should convert into the 16-bit pool", !err);
+    }
+
+    err = vmaf_read_pictures(vmaf, NULL, NULL, 0);
+    mu_assert("problem during vmaf_read_pictures flush", !err);
+
+    double score = 0;
+    err = vmaf_score_pooled(vmaf, model, VMAF_POOL_METHOD_MEAN, &score, 0, 1);
+    mu_assert("problem during vmaf_score_pooled", !err);
+    mu_assert("HDR score should be finite and non-negative", score >= 0 && score <= 100);
+    return NULL;
+}
+
 /* A conversion_target model converts a 10-bit host input to a 16-bit target.
  * The CUDA pool describes the target, not the input: the frames are checked
  * against it after the conversion. This is the HDR-VMAF host-convert/upload
@@ -320,24 +345,7 @@ static char *test_cuda_pool_may_match_conversion_target(void)
     VmafModel *model = NULL;
     mu_assert_msg(load_hdr_vmaf_model(vmaf, &model));
 
-    for (unsigned i = 0; i < 2; i++) {
-        VmafPicture ref;
-        VmafPicture dist;
-        err = vmaf_picture_alloc(&ref, VMAF_PIX_FMT_YUV420P, 10, 320, 180);
-        mu_assert("problem during vmaf_picture_alloc(ref)", !err);
-        err = vmaf_picture_alloc(&dist, VMAF_PIX_FMT_YUV420P, 10, 320, 180);
-        mu_assert("problem during vmaf_picture_alloc(dist)", !err);
-        err = vmaf_read_pictures(vmaf, &ref, &dist, i);
-        mu_assert("10-bit input should convert into the 16-bit pool", !err);
-    }
-
-    err = vmaf_read_pictures(vmaf, NULL, NULL, 0);
-    mu_assert("problem during vmaf_read_pictures flush", !err);
-
-    double score = 0;
-    err = vmaf_score_pooled(vmaf, model, VMAF_POOL_METHOD_MEAN, &score, 0, 1);
-    mu_assert("problem during vmaf_score_pooled", !err);
-    mu_assert("HDR score should be finite and non-negative", score >= 0 && score <= 100);
+    mu_assert_msg(score_ten_bit_pairs(vmaf, model));
 
     err = vmaf_close(vmaf);
     mu_assert("problem during vmaf_close", !err);
@@ -382,6 +390,15 @@ static char *test_cuda_pool_rejects_a_larger_pair(void)
     return NULL;
 }
 
+static char *run_pool_extent_tests(void)
+{
+    mu_run_test(test_cuda_pool_rejects_a_larger_pair);
+#ifdef HAVE_ZIMG
+    mu_run_test(test_cuda_pool_may_match_conversion_target);
+#endif
+    return NULL;
+}
+
 char *run_tests(void)
 {
     mu_run_test(test_cuda_no_init);
@@ -390,10 +407,7 @@ char *run_tests(void)
     mu_run_test(test_cuda_picture_preallocation_method_host_pinned);
     mu_run_test(test_cuda_picture_preallocation_method_device);
     mu_run_test(test_cuda_cli_preallocate_pinned_pool);
-    mu_run_test(test_cuda_pool_rejects_a_larger_pair);
-#ifdef HAVE_ZIMG
-    mu_run_test(test_cuda_pool_may_match_conversion_target);
-#endif
+    mu_assert_msg(run_pool_extent_tests());
     return NULL;
 }
 
