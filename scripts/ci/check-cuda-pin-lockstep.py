@@ -307,6 +307,11 @@ def drifted(sites: list[Site], version: str) -> list[Site]:
     return [site for site in sites if not matches_expected(site, version)]
 
 
+def missing_metadata(sites: list[Site]) -> list[str]:
+    """Exact apt pins the installer requires that no site assigns."""
+    return sorted(EXACT_METADATA_KINDS - {site.kind for site in sites})
+
+
 def rewrite(root: Path, sites: list[Site], version: str) -> list[str]:
     """Rewrite the derived spellings in place; return the edits made."""
     edits: list[str] = []
@@ -363,6 +368,8 @@ def _main(argv: Sequence[str] | None = None) -> int:
             f"{site.where} {site.kind} pin reads '{site.value}'; "
             f"CUDA_VERSION={version} requires '{want}'  |  {site.text}"
         )
+    for kind in missing_metadata(sites):
+        problems.append(f"build-config.env has no {kind} pin; install-cuda-toolkit.sh requires it")
     for site in find_unrecognised(root, sites):
         problems.append(
             f"{site.where} names CUDA version '{site.value}' in a spelling this gate "

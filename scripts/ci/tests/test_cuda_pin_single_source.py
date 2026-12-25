@@ -513,6 +513,22 @@ class CudaPinGate(unittest.TestCase):
                 self.assertIn(f"{kind} pin reads", result.stderr)
                 self.assertIn(path, result.stderr)
 
+    def test_a_missing_exact_pin_fails(self) -> None:
+        """The installer refuses a lock without one of these, so the gate does too."""
+        for name, kind in (
+            ("CUDA_APT_LOCK_RELEASE", "apt-lock-release"),
+            ("CUDA_APT_TOOLKIT_VERSION", "apt-toolkit-version"),
+            ("CUDA_APT_NVCC_VERSION", "apt-nvcc-version"),
+            ("CUDA_APT_CUDART_VERSION", "apt-cudart-version"),
+            ("CUDA_APT_NVTX_VERSION", "apt-nvtx-version"),
+        ):
+            with self.subTest(kind=kind):
+                self.setUp()
+                self.edit("build-config.env", f'{name}="{self.pin(name)}"\n', "")
+                result = self.gate()
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"build-config.env has no {kind} pin", result.stderr)
+
     def test_renovate_release_bump_fails_until_exact_metadata_is_refreshed(self) -> None:
         self.edit(
             "build-config.env",

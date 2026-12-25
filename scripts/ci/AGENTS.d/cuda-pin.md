@@ -13,7 +13,8 @@ area: release
 One CUDA release = eight literals across two files. Authority =
 `build-config.env` `CUDA_VERSION`; that file also records apt package
 series, release-review latch, and exact toolkit/nvcc/cudart/nvtx Debian versions.
-`check-cuda-pin-lockstep.py` checks all eight, `--write` derives only apt
+`check-cuda-pin-lockstep.py` checks all eight, fails on missing exact apt pin,
+`--write` derives only apt
 series and OCI-description spellings, and residual sweep fails on any CUDA
 release literal in unrecognised spelling.
 Never narrow sweep to silence new site: teach gate its shape and

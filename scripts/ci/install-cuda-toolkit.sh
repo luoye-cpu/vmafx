@@ -264,8 +264,10 @@ case "$mode" in
     require_installed_version "cuda-cudart-${series}" "$CUDA_APT_CUDART_VERSION"
     require_installed_version "cuda-nvtx-${series}" "$CUDA_APT_NVTX_VERSION"
     verify_builder_layout
-    verify_runtime_layout
+    # Before verify_runtime_layout, which repoints ${cuda_current}: a rejected
+    # toolkit must not become the one other consumers of that link see.
     verify_nvtx_layout
+    verify_runtime_layout
 
     if [ -n "${GITHUB_PATH:-}" ]; then
       echo "${cuda_home}/bin" >>"$GITHUB_PATH"
@@ -311,8 +313,10 @@ case "$mode" in
     require_installed_version "cuda-cudart-${series}" "$CUDA_APT_CUDART_VERSION"
     require_installed_version "cuda-nvtx-${series}" "$CUDA_APT_NVTX_VERSION"
     verify_builder_layout
-    verify_runtime_layout
+    # Before verify_runtime_layout, which repoints ${cuda_current}: a rejected
+    # toolkit must not become the one other consumers of that link see.
     verify_nvtx_layout
+    verify_runtime_layout
     echo "install-cuda-toolkit: CUDA ${CUDA_VERSION} full development toolkit" \
       "(toolkit ${CUDA_APT_TOOLKIT_VERSION}, nvcc ${CUDA_APT_NVCC_VERSION}," \
       "cudart ${CUDA_APT_CUDART_VERSION}, nvtx ${CUDA_APT_NVTX_VERSION}) from ${distro}"

@@ -173,7 +173,8 @@ One release is named in eight places across two files:
 
 `scripts/ci/check-cuda-pin-lockstep.py` inventories all eight on every commit,
 checks the release-valued sites against `CUDA_VERSION`, requires the component
-versions to remain in its major/minor series, and fails on a CUDA release
+versions to remain in its major/minor series, fails when one of the five exact
+apt pins is missing, and fails on a CUDA release
 literal
 in any spelling it does not recognise (including any reintroduced `nvidia/cuda`
 image tag), so an untracked copy cannot appear quietly. The component build

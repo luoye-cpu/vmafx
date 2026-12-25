@@ -272,13 +272,16 @@ class InstallCudaToolkitTest(unittest.TestCase):
         self.assertNotIn("libcuda1", install)
 
     def test_missing_nvtx_header_fails_closed(self) -> None:
+        """A rejected toolkit also never becomes the target of the shared link."""
         host = FakeHost(self.tempdir)
-        (
-            host.prefix / f"cuda-{DOTTED}" / "targets/x86_64-linux/include/nvtx3/nvToolsExt.h"
-        ).unlink()
-        result = host.run("--builder")
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("nvtx3/nvToolsExt.h", result.stderr)
+        header = f"cuda-{DOTTED}/targets/x86_64-linux/include/nvtx3/nvToolsExt.h"
+        (host.prefix / header).unlink()
+        for mode in ("--builder", "--mode=full"):
+            with self.subTest(mode=mode):
+                result = host.run(mode)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("nvtx3/nvToolsExt.h", result.stderr)
+                self.assertFalse(any(call.startswith("ln -sfn ") for call in host.calls()))
 
     def test_installed_version_mismatch_fails_closed(self) -> None:
         package = f"cuda-nvcc-{SERIES}"
