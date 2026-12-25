@@ -50,7 +50,7 @@ hip_sources += files(
     # T7-10b first real kernel: float_psnr_hip (ADR-0254). Registered under
     # `#if HAVE_HIP` in feature_extractor.c. With `enable_hipcc=true` the
     # HSACO blob is embedded and the kernel runs on device; without it
-    # init() returns -ENOSYS (same scaffold-posture as the other consumers).
+    # init() returns -ENOSYS.
     '../feature/hip/float_psnr_hip.c',
     # integer_vif_hip: real HIP port of the integer VIF extractor.
     # Eight kernels in integer_vif/vif_statistics.hip (four vertical +
@@ -61,7 +61,7 @@ hip_sources += files(
     # CUDA twin `feature/cuda/float_adm_cuda.c` — 4-stage DWT+CSF+CM
     # pipeline, 16 launches per frame, host double-precision reduction.
     # With `enable_hipcc=true` the HSACO blob runs on device; without it
-    # init() returns -ENOSYS.
+    # submit() returns -ENOSYS.
     '../feature/hip/float_adm_hip.c',
     # integer_cambi_hip: HIP port of CAMBI extractor.
     # Registered as #if HAVE_HIP entry in feature_extractor.c.
@@ -73,10 +73,9 @@ hip_sources += files(
     # `core/src/feature/feature_extractor.cpp` adds the extern + registry
     # entry for each so `vmaf_get_feature_extractor_by_name` resolves.
     #
-    # Scaffold posture: without `enable_hipcc=true` each init() returns
-    # -ENOSYS (same contract as the prior consumers); with hipcc the
-    # HSACO blob runs where the kernel is real, otherwise the extractor
-    # surfaces "found but runtime not ready" through dispatch.
+    # Without `enable_hipcc=true` init() returns -ENOSYS, except in
+    # float_vif_hip.c and integer_psnr_hvs_hip.c: their init() succeeds
+    # and submit() returns -ENOSYS. With it the HSACO blobs run on device.
     '../feature/hip/float_vif_hip.c',
     '../feature/hip/integer_adm_hip.c',
     '../feature/hip/integer_ms_ssim_hip.c',

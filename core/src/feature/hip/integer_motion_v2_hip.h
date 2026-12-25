@@ -15,8 +15,8 @@
  *  `cuModuleLoadData` + `cuLaunchKernel`.
  *
  *  When `enable_hipcc=false` (default on non-ROCm CI agents),
- *  the symbol is not available and the feature init() returns -ENOSYS,
- *  identical to the pre-runtime scaffold posture.
+ *  the symbol is not available: the feature init() still succeeds, and
+ *  submit() and collect() return -ENOSYS.
  */
 #ifndef FEATURE_INTEGER_MOTION_V2_HIP_H_
 #define FEATURE_INTEGER_MOTION_V2_HIP_H_

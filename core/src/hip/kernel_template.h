@@ -18,10 +18,12 @@
  *  helpers `vmaf_hip_kernel_lifecycle_init/_close`,
  *  `vmaf_hip_kernel_readback_alloc/_free`,
  *  `vmaf_hip_kernel_submit_pre_launch`,
+ *  `vmaf_hip_kernel_submit_post_record`,
  *  `vmaf_hip_kernel_collect_wait` are declared here and defined in
  *  `core/src/hip/kernel_template.c`; since the T7-10b runtime
- *  PR (ADR-0212) the bodies make real HIP calls. Consumers
- *  call them through the same call-graph the CUDA reference uses.
+ *  PR (ADR-0212) the bodies make real HIP calls. An extractor calls
+ *  the helpers it needs, not always all of them: some manage their own
+ *  streams and buffers and call none.
  *
  *  Why a paired .c instead of inline `static inline` helpers like the
  *  CUDA template? Two reasons:
@@ -29,10 +31,9 @@
  *    1. The CUDA helpers are inline because they unwrap straight onto
  *       `cu_state->f->cuStreamCreateWithPriority` etc. — every call
  *       resolves at compile time against the `CudaFunctions` driver
- *       table. The HIP helpers receive their runtime handles as
- *       `uintptr_t` (see the lifecycle struct below), so the bodies
- *       call HIP directly; keeping them non-inline concentrates the
- *       helpers' own HIP calls in one place.
+ *       table. The HIP helpers call the HIP runtime API, which needs
+ *       `<hip/hip_runtime_api.h>`; inline bodies would pull that header
+ *       into every consumer of this one.
  *    2. Splitting declaration from definition keeps those calls in
  *       kernel_template.c and every consumer on stable signatures, so
  *       a body change does not recompile every consumer TU.
