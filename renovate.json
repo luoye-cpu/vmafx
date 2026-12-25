@@ -783,12 +783,16 @@
     },
     {
       "customType": "regex",
-      "description": "ONNX Runtime CPU NuGet package tracked through scripts/ci/ort-nuget-pins.json (ADR-3561). A bump lands on the `tracked.cpu` anchor; the guard refuses a version without a size/sha256 pin, so run `python3 scripts/ci/ort_nuget_install.py --package cpu --print-pin <version>` and add the entry before merging.",
+      "description": "ONNX Runtime CPU NuGet package (ADR-3561). One update raises the `tracked.cpu` anchor in scripts/ci/ort-nuget-pins.json and ORT_VERSION in the consumers listed in `consumers.cpu.follows`; the guard refuses a difference between them. It also refuses a version without a size/sha256 pin, so run `python3 scripts/ci/ort_nuget_install.py --package cpu --print-pin <version>` and add the entry before merging.",
       "managerFilePatterns": [
-        "/^scripts/ci/ort-nuget-pins\\.json$/"
+        "/^scripts/ci/ort-nuget-pins\\.json$/",
+        "/^\\.github/workflows/go-ci\\.yml$/",
+        "/^dev/Containerfile$/"
       ],
       "matchStrings": [
-        "\"tracked\":\\s*\\{[^}]*\"cpu\":\\s*\"(?<currentValue>[0-9.]+)\""
+        "\"tracked\":\\s*\\{[^}]*\"cpu\":\\s*\"(?<currentValue>[0-9.]+)\"",
+        "ORT_VERSION: \"(?<currentValue>[0-9.]+)\"",
+        "ARG ORT_VERSION=(?<currentValue>[0-9.]+)"
       ],
       "datasourceTemplate": "nuget",
       "depNameTemplate": "Microsoft.ML.OnnxRuntime",
@@ -796,12 +800,14 @@
     },
     {
       "customType": "regex",
-      "description": "ONNX Runtime GPU NuGet package tracked through scripts/ci/ort-nuget-pins.json (ADR-3561). A bump lands on the `tracked.gpu` anchor; run `python3 scripts/ci/ort_nuget_install.py --package gpu --print-pin <version>` and add the printed size/sha256 entry before merging.",
+      "description": "ONNX Runtime GPU NuGet package (ADR-3561). One update raises the `tracked.gpu` anchor in scripts/ci/ort-nuget-pins.json and ORT_VERSION of the GPU step listed in `consumers.gpu.follows`; the guard refuses a difference between them. Run `python3 scripts/ci/ort_nuget_install.py --package gpu --print-pin <version>` and add the printed size/sha256 entry before merging.",
       "managerFilePatterns": [
-        "/^scripts/ci/ort-nuget-pins\\.json$/"
+        "/^scripts/ci/ort-nuget-pins\\.json$/",
+        "/^\\.github/workflows/tests-and-quality-gates\\.yml$/"
       ],
       "matchStrings": [
-        "\"tracked\":\\s*\\{[^}]*\"gpu\":\\s*\"(?<currentValue>[0-9.]+)\""
+        "\"tracked\":\\s*\\{[^}]*\"gpu\":\\s*\"(?<currentValue>[0-9.]+)\"",
+        "ORT_VERSION: \"(?<currentValue>[0-9.]+)\"\\n\\s*run: \\|\\n(?:[^\\n]*\\n){0,6}?[^\\n]*ort_nuget_install\\.py --package gpu "
       ],
       "datasourceTemplate": "nuget",
       "depNameTemplate": "Microsoft.ML.OnnxRuntime.Gpu.Linux",

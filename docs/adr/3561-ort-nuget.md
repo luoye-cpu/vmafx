@@ -124,12 +124,16 @@ a `defaults`, `run` or `shell` key on that path repeats.
 
 ### Status update 2026-11-20: Renovate tracks the NuGet pins
 
-The follow-up above is resolved. `renovate.json` now tracks the
-`tracked.cpu` and `tracked.gpu` anchors in
-`scripts/ci/ort-nuget-pins.json` with the `nuget` datasource, so a bump
-changes only the anchor and never rewrites a tarball digest. The guard
-still refuses a tracked version without a size/SHA-256 pin; the update
-path is `python3 scripts/ci/ort_nuget_install.py --package cpu|gpu
---print-pin <version>`, then add the entry and raise the consumer
-`ORT_VERSION` sites. The helper command moved to `dev/Containerfile:744`
-after the unused `ARG ORT_SHA256` was removed.
+The follow-up above is resolved. `renovate.json` tracks the `tracked.cpu`
+and `tracked.gpu` anchors in `scripts/ci/ort-nuget-pins.json` with the
+`nuget` datasource. One update raises an anchor together with `ORT_VERSION`
+in the consumers that follow it (`consumers.<package>.follows`): the Go CI
+job and the dev container for CPU, the coverage job for GPU. A consumer on
+another version is declared under `consumers.<package>.held` with that
+version and a reason. `scripts/ci/check_ort_tarball_pins.py` refuses a
+follower that differs from its anchor, a held entry that differs from its
+consumer and an undeclared consumer. It still refuses a tracked version
+without a size/SHA-256 pin; add one with
+`python3 scripts/ci/ort_nuget_install.py --package cpu|gpu
+--print-pin <version>` before the update merges. No update rewrites a digest.
+The unused `ARG ORT_SHA256` of `dev/Containerfile` is removed.
