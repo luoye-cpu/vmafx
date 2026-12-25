@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""The NVTX include comes from Meson's CUDA dependency, for both consumers."""
+"""The NVTX include comes from the toolkit of the nvcc on PATH, for both consumers."""
 
 from __future__ import annotations
 
@@ -48,10 +48,17 @@ class NvtxIncludeSingleSource(unittest.TestCase):
         self.assertNotIn("/usr/local/cuda/include", text)
         self.assertNotIn("/opt/cuda/include", text)
 
-    def test_the_toolkit_comes_from_mesons_cuda_dependency(self) -> None:
+    def test_the_include_comes_from_the_toolkit_of_the_nvcc_on_path(self) -> None:
         text = MESON.read_text(encoding="utf-8")
         self.assertIn("dependency('cuda', required : false)", text)
         self.assertIn("nvcc = find_program('nvcc', required : false)", text)
+        self.assertIn("cuda_root = fs.parent(fs.parent(nvcc.full_path()))", text)
+        self.assertIn(
+            "nvtx_include_dir = cuda_root / 'targets' / 'x86_64-linux' / 'include'\n"
+            "    if not fs.is_dir(nvtx_include_dir)\n"
+            "        nvtx_include_dir = cuda_root / 'include'\n",
+            text,
+        )
         self.assertIn(
             "nvtx_dependency = declare_dependency(include_directories : include_directories(nvtx_include_dir))",
             text,
@@ -60,6 +67,11 @@ class NvtxIncludeSingleSource(unittest.TestCase):
         self.assertNotIn("get_compile_args()", text)
         self.assertNotIn("get_link_args()", text)
         self.assertIn("cc.has_header('nvtx3/nvToolsExt.h'", text)
+
+    def test_a_missing_nvcc_is_reported_as_a_path_problem(self) -> None:
+        text = MESON.read_text(encoding="utf-8")
+        self.assertIn("nvcc was not found; put the bin directory of the CUDA toolkit on PATH", text)
+        self.assertNotIn("nvcc was not found; set CUDA_PATH", text)
 
     def test_both_consumers_share_the_one_dependency(self) -> None:
         text = MESON.read_text(encoding="utf-8")

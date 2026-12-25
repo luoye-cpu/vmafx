@@ -274,7 +274,7 @@ if is_nvtx_enabled
     endif
     nvcc = find_program('nvcc', required : false)
     if not nvcc.found()
-        error('enable_nvtx=true but nvcc was not found; set CUDA_PATH or install the toolkit')
+        error('enable_nvtx=true but nvcc was not found; put the bin directory of the CUDA toolkit on PATH')
     endif
     fs = import('fs')
     cuda_root = fs.parent(fs.parent(nvcc.full_path()))
@@ -283,7 +283,7 @@ if is_nvtx_enabled
         nvtx_include_dir = cuda_root / 'include'
     endif
     if not fs.is_dir(nvtx_include_dir)
-        error('enable_nvtx=true but the CUDA toolkit include directory was not found under ' + cuda_root)
+        error('enable_nvtx=true but the CUDA toolkit include directory was not found under ' + cuda_root + '; the first nvcc on PATH must be the one in the bin directory of the toolkit, not a link or wrapper')
     endif
     nvtx_dependency = declare_dependency(include_directories : include_directories(nvtx_include_dir))
     if not cc.has_header('nvtx3/nvToolsExt.h', dependencies : nvtx_dependency)
