@@ -3,3 +3,4 @@
   and the conventional toolkit roots, instead of hardcoding
   `/usr/local/cuda/include` for both NVTX consumers. The Ubuntu CUDA
   build-matrix leg now configures `-Denable_nvtx=true` (issue 3091).
+  See [`test_cuda_pin_single_source.py`](scripts/ci/tests/test_cuda_pin_single_source.py).
