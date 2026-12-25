@@ -9,3 +9,6 @@
   around the ID, so `{ #id }` and mixed lists such as `{ .class #id }` anchor exactly
   like `{#id}`, and the spaced form no longer leaks into the heading slug. A planted
   link to an ID that does not exist is still reported.
+  Anchors are now collected where Python-Markdown would create them: braces in running
+  text or followed by more heading text define none, and a repeated heading is numbered
+  around explicit IDs.
