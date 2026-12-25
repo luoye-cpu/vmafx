@@ -48,7 +48,7 @@ MAX_YAML_NODES = 9_240
 # Measured 159 entries under .github; allow six times that total before stopping.
 MAX_GITHUB_ENTRIES = 1_024
 WORKFLOW_DIRECTORY_DEPTH = 2
-ACTION_DIRECTORY_MIN_DEPTH = 3
+ACTION_DIRECTORY_MIN_DEPTH = 2
 
 STEP_PREFIX = "jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - "
 STEP_LINE_SHIFT = 4
@@ -579,6 +579,7 @@ class AptInstallRecommendsTest(unittest.TestCase):
             for rel in (
                 "actions/a/action.yaml",
                 "actions/a/nested/action.yml",
+                "actions/action.yml",
                 "workflows/x.yaml",
             )
         ]
@@ -602,6 +603,26 @@ class AptInstallRecommendsTest(unittest.TestCase):
                 for p in paths
             ],
         )
+
+    def test_github_as_a_plain_file_holds_no_yaml(self) -> None:
+        github = self.root / "plain"
+        github.write_text("not a directory", encoding="utf-8")
+        self.assertEqual(_github_yaml_files(github), (set(), []))
+
+    def test_scan_error_while_iterating_is_a_finding(self) -> None:
+        class BrokenScan:
+            def __iter__(self) -> "BrokenScan":
+                return self
+
+            def __next__(self) -> os.DirEntry[str]:
+                raise OSError(5, "Input/output error")
+
+            def close(self) -> None:
+                """Match the scandir iterator protocol."""
+
+        github = self.root / ".github"
+        walked = _github_yaml_files(github, scandir=lambda _: BrokenScan())
+        self.assertEqual(walked, (set(), [f"{github}: cannot scan directory: Input/output error"]))
 
     def test_only_step_level_run_keys_are_commands(self) -> None:
         cases = (
