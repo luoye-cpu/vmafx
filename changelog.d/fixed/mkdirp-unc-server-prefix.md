@@ -5,4 +5,4 @@
   `mkdir("\\server")`; the exact root is reported as already existing, and
   incomplete UNC roots (`\\server`, `\\?\UNC\server`) are rejected with an error
   instead of success. See
-  [test_mkdirp_root.cpp](https://github.com/VMAFx/vmafx/blob/master/core/test/test_mkdirp_root.cpp).
+  [test_mkdirp_root.cpp](core/test/test_mkdirp_root.cpp).
