@@ -258,8 +258,15 @@ defined (issue 2748); PIE is carried by the build itself:
 artifacts and fails a release whose staged binaries lack the resulting
 properties (the PIE flag for executables, a SONAME for shared objects,
 PT_GNU_RELRO with BIND_NOW, `__stack_chk_fail` and `__*_chk` imports, no
-build-tree run path); the supply-chain release job runs it on every staged
-file. Windows (MSVC) and macOS are out of scope.
+build-tree run path). The supply-chain release job runs it on the native
+bundle only: `vmaf`, `libvmaf.so*` and `libvmafx.so*`. It does not run on the
+container images or the wheels, nor on the staged `libzimg.so.2`, which is a
+distribution library. Windows (MSVC) and macOS are out of scope.
+
+**Not covered.** The SYCL feature translation units are compiled by `icpx` in
+Meson custom targets (`sycl_common_args` in `core/src/meson.build`), which the
+native file's compile arguments do not reach: their host objects get neither
+fortify nor the stack protector from it.
 
 Target. valgrind memcheck on release-candidate audit.
 
