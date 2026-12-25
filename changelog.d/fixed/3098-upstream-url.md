@@ -3,4 +3,4 @@
   option is the single runtime reader for the parity script and the
   licence-provenance, upstream-watcher and ffmpeg-integration jobs, so
   no workflow or script repeats the clone URL and an explicit mirror may
-  override it without changing Netflix's provenance identity (issue 3098).
+  override it without changing Netflix's provenance identity (issue 3098; [pin reader tests](scripts/ci/tests/test_upstream_parity_pin.py)).
