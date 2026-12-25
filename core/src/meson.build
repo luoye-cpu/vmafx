@@ -274,7 +274,7 @@ if is_nvtx_enabled
     endif
     nvcc = find_program('nvcc', required : false)
     if not nvcc.found()
-        error('enable_nvtx=true but nvcc was not found; set CUDA_PATH or install the toolkit')
+        error('enable_nvtx=true but nvcc was not found; add the bin directory of the CUDA toolkit to PATH')
     endif
     fs = import('fs')
     cuda_root = fs.parent(fs.parent(nvcc.full_path()))

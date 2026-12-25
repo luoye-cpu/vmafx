@@ -5,12 +5,12 @@ Copyright 2026 Lusoris
 SPDX-License-Identifier: EUPL-1.2
 
 CUDA is not an image tag; it is a coordinated pin. One release is named in
-seven sites across two files, including exact apt metadata:
+eight sites across two files, including exact apt metadata:
 
   * ``CUDA_VERSION="13.4.2"`` in ``build-config.env`` -- the authority.
   * ``cuda-toolkit-13-4`` -- the apt package series in ``CUDA_APT_PACKAGE``.
-  * ``CUDA_APT_LOCK_RELEASE`` plus exact toolkit, nvcc, and cudart Debian
-    versions verified from NVIDIA's repository for this release.
+  * ``CUDA_APT_LOCK_RELEASE`` plus exact toolkit, nvcc, cudart and nvtx
+    Debian versions verified from NVIDIA's repository for this release.
   * ``"VMAFX production CUDA 13.4.2 runtime"`` -- the published OCI description
     label on the CUDA runtime image. The residual sweep below is what found
     this one; it was in no inventory of the pin.
