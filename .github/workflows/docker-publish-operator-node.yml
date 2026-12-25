@@ -21,7 +21,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  COSIGN_VERSION: "3.1.5"
   REGISTRY: ghcr.io
   OPERATOR_IMAGE: ${{ github.repository_owner }}/vmafx-operator
   SERVER_IMAGE: ${{ github.repository_owner }}/vmafx-server
@@ -323,7 +322,7 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
         with:
-          cosign-release: "v${{ env.COSIGN_VERSION }}"
+          cosign-release: "v3.1.7"
 
       - name: Sign image (keyless OIDC via Sigstore)
         run: |
@@ -618,7 +617,7 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
         with:
-          cosign-release: "v${{ env.COSIGN_VERSION }}"
+          cosign-release: "v3.1.7"
 
       - name: Sign image (keyless OIDC via Sigstore)
         run: |
@@ -915,7 +914,7 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
         with:
-          cosign-release: "v${{ env.COSIGN_VERSION }}"
+          cosign-release: "v3.1.7"
 
       - name: Sign image (keyless OIDC via Sigstore)
         run: |
@@ -1210,7 +1209,7 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
         with:
-          cosign-release: "v${{ env.COSIGN_VERSION }}"
+          cosign-release: "v3.1.7"
 
       - name: Sign image (keyless OIDC via Sigstore)
         run: |
@@ -1370,7 +1369,7 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
         with:
-          cosign-release: "v${{ env.COSIGN_VERSION }}"
+          cosign-release: "v3.1.7"
 
       - name: Sign image (keyless OIDC via Sigstore)
         run: |
@@ -1469,7 +1468,7 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
         with:
-          cosign-release: "v${{ env.COSIGN_VERSION }}"
+          cosign-release: "v3.1.7"
 
       - name: Verify signatures before pull
         run: |
