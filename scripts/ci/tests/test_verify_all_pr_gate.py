@@ -12,17 +12,27 @@ the command fails.
 
 from __future__ import annotations
 
+import hashlib
+import os
 import re
+import shutil
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
 
 import yaml  # type: ignore[import-untyped]
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from scripts.lib.safe_subprocess import run as run_command
+
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = ROOT / ".github" / "workflows" / "standards-gate.yml"
 BUILD_CONFIG = ROOT / "build-config.env"
 JOB_ID = "verify-all"
+HEAD = "a" * 40
 SHA_PIN = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
 
 
@@ -46,6 +56,48 @@ def job() -> dict[str, Any]:
 
 def step(name: str) -> dict[str, Any]:
     return next(s for s in job()["steps"] if s.get("name") == name)
+
+
+def run_verify_step(
+    scratch: Path, *, make_exit: int, checked_out: str = HEAD
+) -> tuple[int, dict[str, str], bytes]:
+    """Run the step's own script with stand-ins for git and make."""
+    stubs = scratch / "bin"
+    stubs.mkdir()
+    for name, body in (
+        ("git", f"echo {checked_out}"),
+        ("make", f"echo gate output\nexit {make_exit}"),
+    ):
+        stub = stubs / name
+        stub.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        stub.chmod(0o755)
+    script = scratch / "step.sh"
+    script.write_text(step("Run make verify-all and publish its log")["run"], encoding="utf-8")
+    bash = shutil.which("bash")
+    assert bash is not None
+    done = run_command(
+        [bash, "--noprofile", "--norc", "-e", "-o", "pipefail", str(script)],
+        allowed_executables=(bash,),
+        check=False,
+        timeout_seconds=30,
+        capture_output=True,
+        env={
+            "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
+            "HEAD_SHA": HEAD,
+            "RUNNER_TEMP": str(scratch),
+            "GITHUB_STEP_SUMMARY": str(scratch / "summary.md"),
+        },
+    )
+    out = scratch / "verify-all"
+    receipt = out / "verify-all-receipt.txt"
+    if not receipt.exists():
+        return done.returncode, {}, b""
+    lines = receipt.read_text(encoding="utf-8").splitlines()
+    return (
+        done.returncode,
+        dict(line.split("=", 1) for line in lines),
+        (out / "verify-all.log").read_bytes(),
+    )
 
 
 class VerifyAllPullRequestJob(unittest.TestCase):
@@ -93,11 +145,12 @@ class VerifyAllPullRequestJob(unittest.TestCase):
         self.assertIn("sh .config/lefthook/engine.sh ci filter", filter_step["run"])
         self.assertIn("--env", filter_step["run"])
         self.assertEqual(filter_step["id"], "filter")
-        self.assertIn("github.event.pull_request.base.sha", filter_step["env"]["BASE_SHA"])
-        self.assertIn("github.event.merge_group.base_sha", filter_step["env"]["BASE_SHA"])
-        self.assertIn("github.event.before", filter_step["env"]["BASE_SHA"])
-        self.assertIn("github.event.pull_request.head.sha", filter_step["env"]["HEAD_SHA"])
-        self.assertIn("github.event.merge_group.head_sha", filter_step["env"]["HEAD_SHA"])
+        self.assertEqual(
+            filter_step["env"]["BASE_SHA"], "${{ github.event.pull_request.base.sha }}"
+        )
+        self.assertEqual(
+            filter_step["env"]["HEAD_SHA"], "${{ github.event.pull_request.head.sha }}"
+        )
 
         verify = step("Run make verify-all and publish its log")
         self.assertEqual(verify["if"], "steps.filter.outputs.run_audit == 'true'")
@@ -126,6 +179,28 @@ class VerifyAllPullRequestJob(unittest.TestCase):
         self.assertIn('exit "$status"', run)
         self.assertEqual(verify["shell"], "bash")
         self.assertEqual(verify["timeout-minutes"], 25)
+
+    def test_no_step_hides_a_failure(self) -> None:
+        self.assertNotIn("continue-on-error", job())
+        for step_definition in job()["steps"]:
+            self.assertNotIn("continue-on-error", step_definition, step_definition.get("name"))
+
+    def test_the_step_ends_with_the_status_of_make_and_writes_the_receipt(self) -> None:
+        for code in (0, 7):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as scratch:
+                status, receipt, log = run_verify_step(Path(scratch), make_exit=code)
+                self.assertEqual(status, code)
+                self.assertEqual(log, b"gate output\n")
+                self.assertEqual(receipt["exit_code"], str(code))
+                self.assertEqual(receipt["head"], HEAD)
+                self.assertEqual(receipt["log_sha256"], hashlib.sha256(log).hexdigest())
+                self.assertEqual(receipt["log_lines"], "1")
+
+    def test_the_step_refuses_another_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            status, receipt, _ = run_verify_step(Path(scratch), make_exit=0, checked_out="b" * 40)
+        self.assertEqual(status, 2)
+        self.assertEqual(receipt, {})
 
     def test_it_uploads_the_log_and_receipt_even_on_failure(self) -> None:
         uploads = [s for s in job()["steps"] if "upload-artifact" in s.get("uses", "")]
