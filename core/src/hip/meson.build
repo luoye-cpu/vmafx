@@ -74,7 +74,7 @@ hip_sources += files(
     # entry for each so `vmaf_get_feature_extractor_by_name` resolves.
     #
     # Without `enable_hipcc=true` init() returns -ENOSYS, except in
-    # float_vif_hip.c and integer_psnr_hvs_hip.c: their init() succeeds
+    # float_vif_hip.c and integer_psnr_hvs_hip.c: their init() can succeed
     # and submit() returns -ENOSYS. With it the HSACO blobs run on device.
     '../feature/hip/float_vif_hip.c',
     '../feature/hip/integer_adm_hip.c',

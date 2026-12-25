@@ -29,7 +29,7 @@
  *  fvif_sum_rows().
  *
  *  When `HAVE_HIPCC` is defined (enable_hipcc=true at configure time) the
- *  kernels are built and run. Without it init() succeeds, and submit()
+ *  kernels are built and run. Without it init() can succeed, and submit()
  *  and collect() return -ENOSYS.
  *
  *  The raw planes (ref_raw, dis_raw) come from the context's shared frame

@@ -44,10 +44,10 @@
  *    U and V planes too and adds their scores, as compute_motion() does.
  *
  *  When `HAVE_HIPCC` is defined (enable_hipcc=true at configure time),
- *  the real HIP Module API path is active. Without it init() succeeds,
+ *  the real HIP Module API path is active. Without it init() can succeed,
  *  and submit() and collect() return -ENOSYS. `motion_force_zero` needs
- *  no kernel: with it set, both succeed and write zero scores in every
- *  build.
+ *  no kernel, and init() loads none for it: after a successful init(),
+ *  both succeed and write zero scores in every build.
  *
  *  HIP adaptation notes vs CUDA twin:
  *  - The kernels reduce nothing across a wave: the blur writes one sample per

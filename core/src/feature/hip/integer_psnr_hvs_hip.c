@@ -31,7 +31,7 @@
  *  rounds differently from the CPU.
  *
  *  Without `HAVE_HIPCC` (CPU-only builds, `enable_hip=true` but
- *  `enable_hipcc=false`), init() succeeds, and submit() and collect()
+ *  `enable_hipcc=false`), init() can succeed, and submit() and collect()
  *  return -ENOSYS.
  */
 

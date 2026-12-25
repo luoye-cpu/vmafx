@@ -17,7 +17,7 @@
  *  (`float_psnr_hip`).
  *
  *  Without `HAVE_HIPCC` (CPU-only builds, `enable_hip=true` but
- *  `enable_hipcc=false`), init() succeeds, and submit() and collect()
+ *  `enable_hipcc=false`), init() can succeed, and submit() and collect()
  *  return -ENOSYS.
  *
  *  Algorithm (mirrors CPU `integer_psnr.c`):

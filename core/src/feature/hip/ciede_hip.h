@@ -16,7 +16,7 @@
  *  `cuModuleLoadData` + `cuLaunchKernel`.
  *
  *  When `enable_hipcc=false` (default on non-ROCm CI agents),
- *  the symbol is not available: the feature init() still succeeds, and
+ *  the symbol is not available: the feature init() can still succeed, and
  *  submit() and collect() return -ENOSYS.
  */
 #ifndef FEATURE_CIEDE_HIP_H_
