@@ -61,3 +61,17 @@ def test_the_vmaf_executable_is_position_independent() -> None:
     target = re.search(r"(?ms)^vmaf = executable\(\n(.*?)^\)", text)
     assert target, "core/tools/meson.build: no `vmaf = executable(` target"
     assert re.search(r"(?m)^\s*pie : true,$", target.group(1))
+
+
+def test_the_sycl_link_of_the_vmaf_executable_passes_fpie() -> None:
+    # icpx builds its offload wrapper object at link time: without -fPIE there,
+    # `pie : true` fails with "creating DT_TEXTREL in a PIE".
+    text = (ROOT / "core/tools/meson.build").read_text(encoding="utf-8")
+    block = re.search(
+        r"(?ms)^if get_option\('enable_sycl'\) and cxx\.get_argument_syntax\(\) == 'gcc'\n(.*?)^endif",
+        text,
+    )
+    assert block, "core/tools/meson.build: no gcc-syntax SYCL link block"
+    assert re.search(r"(?m)^\s*vmaf_cli_link_args \+= \['-fPIE'\]$", block.group(1))
+    target = re.search(r"(?ms)^vmaf = executable\(\n(.*?)^\)", text)
+    assert target and "link_args : vmaf_cli_link_args," in target.group(1)
