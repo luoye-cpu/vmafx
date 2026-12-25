@@ -141,7 +141,10 @@ func execRunner(ctx context.Context, argv []string, limit int) (CommandResult, e
 
 	err := cmd.Run()
 	result := CommandResult{Stdout: stdout.String(), Stderr: stderr.String()}
-	if err == nil {
+	// Wait reports ErrWaitDelay only for a child that exited successfully:
+	// a descendant still holding the pipes does not turn that run into a
+	// failure.
+	if err == nil || errors.Is(err, exec.ErrWaitDelay) {
 		return result, nil
 	}
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {

@@ -114,7 +114,7 @@ class ScoreResult:
 # stderr through a pipe, so a real run carries no banner. VMAFx mode spells it
 # ``VMAFX version``, hence the optional ``X``. See ``version_from_report`` and
 # ``probe_vmaf_version`` for the reads that do work on a piped run (#3733).
-_VMAF_VERSION_RE = re.compile(r"VMAFX? version[: ]+(\S+)")
+_VMAF_VERSION_RE = re.compile(r"^VMAFX? version[: ]+(\S+)", re.MULTILINE)
 _VERSION_TOKEN_RE = re.compile(r"^[vV]?[0-9]+\.[0-9]+")
 
 # ``vmaf --version`` is cheap but a crash-heavy run would otherwise re-probe
@@ -753,7 +753,8 @@ def _run_vmaf_once(
     version = report_version
     if not version:
         match = _VMAF_VERSION_RE.search(stderr)
-        version = match.group(1) if match else ""
+        if match and _VERSION_TOKEN_RE.match(match.group(1)):
+            version = match.group(1)
     if not version:
         version = probe_vmaf_version(vmaf_bin, runner_fn)
     return ScoreResult(

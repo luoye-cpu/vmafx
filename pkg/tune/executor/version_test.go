@@ -524,3 +524,47 @@ func TestVMAFVersionFromReportRejectsNonStrings(t *testing.T) {
 		t.Errorf("missing version = %q, want empty", got)
 	}
 }
+
+// probeStub writes an executable shell script standing in for a tool.
+func probeStub(t *testing.T, body string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell script stubs are required")
+	}
+	bin := filepath.Join(t.TempDir(), "vmaf")
+	execstub.Write(t, bin, []byte("#!/bin/sh\n"+body+"\n"))
+	return bin
+}
+
+// TestExecRunnerCapsOnlyTheVersionProbe keeps a noisy `--version` from growing
+// the capture without bound while other runs keep their full output.
+func TestExecRunnerCapsOnlyTheVersionProbe(t *testing.T) {
+	t.Parallel()
+
+	const written = vmafProbeMaxBytes + 4096
+	bin := probeStub(t, fmt.Sprintf("head -c %d /dev/zero\nhead -c %d /dev/zero >&2", written, written))
+	for arg, want := range map[string]int{"--version": vmafProbeMaxBytes, "--json": written} {
+		res, err := ExecRunner(context.Background(), []string{bin, arg})
+		if err != nil || res.ExitCode != 0 {
+			t.Fatalf("ExecRunner %s = (exit %d, %v)", arg, res.ExitCode, err)
+		}
+		if len(res.Stdout) != want || len(res.Stderr) != want {
+			t.Errorf("%s captured %d/%d bytes, want %d", arg, len(res.Stdout), len(res.Stderr), want)
+		}
+	}
+}
+
+// TestExitZeroWithHeldPipesIsSuccess: a child that exits 0 while a descendant
+// still holds the pipes succeeded, for encode, score and probe runs alike.
+func TestExitZeroWithHeldPipesIsSuccess(t *testing.T) {
+	t.Parallel()
+
+	bin := probeStub(t, "sleep 5 &\necho 3.2.1")
+	res, err := ExecRunner(context.Background(), []string{bin, "--json"})
+	if err != nil || res.ExitCode != 0 || res.Stdout != "3.2.1\n" {
+		t.Errorf("ExecRunner = (%q, exit %d, %v), want (3.2.1, 0, nil)", res.Stdout, res.ExitCode, err)
+	}
+	if got := ProbeVMAFVersion(context.Background(), bin, nil); got != "3.2.1" {
+		t.Errorf("probed version = %q, want 3.2.1", got)
+	}
+}

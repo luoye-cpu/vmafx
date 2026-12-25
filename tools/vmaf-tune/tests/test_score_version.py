@@ -84,6 +84,31 @@ def test_vmafx_banner_form_is_parsed(tmp_path: Path) -> None:
     assert result.vmaf_binary_version == "3.2.1"
 
 
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "error: expected VMAF version 9.9 or newer\n",
+        "VMAF version mismatch\n",
+    ],
+)
+def test_banner_read_ignores_diagnostics(tmp_path: Path, stderr: str) -> None:
+    """Only a line-leading banner with a version-shaped token counts, as in Go."""
+
+    def _runner(cmd: list[str], **kw: Any) -> Any:
+        return SimpleNamespace(returncode=1, stdout="", stderr=stderr)
+
+    result = run_score(_request(tmp_path), vmaf_bin="vmaf-diag", runner=_runner, workdir=tmp_path)
+    assert result.vmaf_binary_version == "unknown"
+
+
+def test_banner_is_found_after_earlier_lines(tmp_path: Path) -> None:
+    def _runner(cmd: list[str], **kw: Any) -> Any:
+        return SimpleNamespace(returncode=1, stdout="", stderr="warning\nVMAF version 3.2.1\n")
+
+    result = run_score(_request(tmp_path), vmaf_bin="vmaf-late", runner=_runner, workdir=tmp_path)
+    assert result.vmaf_binary_version == "3.2.1"
+
+
 def test_failed_run_falls_back_to_the_version_probe(tmp_path: Path) -> None:
     """A crash row still names the binary that produced it."""
     binary = tmp_path / "vmaf-probe"

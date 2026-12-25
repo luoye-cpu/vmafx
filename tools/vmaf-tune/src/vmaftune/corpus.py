@@ -1158,11 +1158,7 @@ def _verify_near_dup_spot(sweep: _Sweep, cached: CachedResult) -> bool:
         return False
 
 
-def _cached_row(
-    sweep: _Sweep,
-    preset: str,
-    crf: int,
-) -> dict[str, Any] | None:
+def _cached_row(sweep: _Sweep, preset: str, crf: int) -> dict[str, Any] | None:
     """Return the cache-hit row of one cell; ``None`` on a miss or without a cache.
 
     An entry without a stored row is a miss: a row rebuilt from the

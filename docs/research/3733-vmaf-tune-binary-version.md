@@ -7,7 +7,8 @@
 
 ## Summary
 
-`vmafx-tune` wrote `"vmaf_binary_version": "unknown"` on every real row. Both
+`vmafx-tune auto --execute` and `vmaf-tune` wrote
+`"vmaf_binary_version": "unknown"` on every real row. Both
 drivers — the Go executor (`pkg/tune/executor/executor.go`) and the Python
 scorer (`tools/vmaf-tune/src/vmaftune/score.py`) — parsed `VMAF version[: ]+(\S+)`
 out of the scoring subprocess's stderr. Two independent facts make that read
@@ -22,6 +23,11 @@ impossible on a real run:
 The existing tests faked the banner into stderr, so they passed while the
 product never captured a version. This note records the three candidate reads
 and why the shipped order is report → banner → probe.
+
+The Go `vmafx-tune corpus` and `recommend` subcommands have their own drivers
+(`pkg/corpus`, `pkg/scorecli`) and are not covered: see
+`T-TUNE-GO-CORPUS-BINARY-VERSION-UNKNOWN-2026-12-24` in
+[`docs/state.md`](../state.md).
 
 ## Candidates
 

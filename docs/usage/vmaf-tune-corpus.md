@@ -164,6 +164,9 @@ Capture happens when a row is scored. A cache hit replays the sidecar's stored
 value, so an entry written before this lookup existed can still read
 `"unknown"`; clearing the encode cache makes the next run probe it again.
 
+The Go `vmafx-tune corpus` subcommand does not use this lookup yet: it reads
+the banner only, so its piped rows record `"unknown"`.
+
 ### HDR provenance (v3+)
 
 | Key | Type | Description |
