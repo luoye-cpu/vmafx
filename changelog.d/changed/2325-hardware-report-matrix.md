@@ -5,4 +5,5 @@
   same machine, linking the older report from the newest row. A device's
   Exactness is its twin-measurement status, its Result fails when the device or
   its state rows fail, a Metal row also fails when the Metal gate fails, and a
-  second card of the same model in one report keeps its own row.
+  second card of the same model in one report keeps its own row
+  ([page tests](tools/rc1-tester/tests/test_hw_reports_gate.py)).
