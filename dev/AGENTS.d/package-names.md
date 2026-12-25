@@ -1,5 +1,6 @@
 ---
 paths:
+  - scripts/ci/tests/test_ci_impact.py
   - scripts/ci/tests/test_shfmt_setup_pin.py
   - dev/Containerfile
   - scripts/ci/install-cuda-toolkit.sh
