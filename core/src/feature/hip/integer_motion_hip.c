@@ -13,8 +13,9 @@
  *  (integer_motion_sad_hip.h), and host-side motion2 / motion3 scoring.
  *  Without `HAVE_HIPCC` init() can succeed, and submit() and collect()
  *  return -ENOSYS. `motion_force_zero` runs no kernel: after a successful
- *  init(), both succeed and write zero scores in every build. init() itself
- *  does its full setup first, and loads the kernels when they are built in.
+ *  init(), both succeed, and collect() writes zero scores, in every build.
+ *  init() itself does its full setup first, and loads the kernels when they
+ *  are built in.
  *
  *  Provided features (the CPU `motion` set):
  *    VMAF_integer_feature_motion_sad_score  (every frame, like the CPU)

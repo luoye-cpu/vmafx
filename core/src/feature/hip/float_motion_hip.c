@@ -47,7 +47,7 @@
  *  the real HIP Module API path is active. Without it init() can succeed,
  *  and submit() and collect() return -ENOSYS. `motion_force_zero` needs
  *  no kernel, and init() loads none for it: after a successful init(),
- *  both succeed and write zero scores in every build.
+ *  both succeed, and collect() writes zero scores, in every build.
  *
  *  HIP adaptation notes vs CUDA twin:
  *  - The kernels reduce nothing across a wave: the blur writes one sample per

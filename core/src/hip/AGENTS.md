@@ -137,7 +137,7 @@ hip/
 ## Build
 
 ```bash
-# CPU-only HIP build (no ROCm SDK required — scaffold -ENOSYS posture):
+# HIP build without device kernels (needs the HIP runtime, not hipcc):
 meson setup build -Denable_hip=true -Denable_hipcc=false \
     -Denable_cuda=false -Denable_sycl=false libvmaf
 ninja -C build

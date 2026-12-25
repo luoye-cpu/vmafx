@@ -50,12 +50,12 @@ hip_sources += files(
     # T7-10b first real kernel: float_psnr_hip (ADR-0254). Registered under
     # `#if HAVE_HIP` in feature_extractor.c. With `enable_hipcc=true` the
     # HSACO blob is embedded and the kernel runs on device; without it
-    # init() returns -ENOSYS.
+    # init() fails.
     '../feature/hip/float_psnr_hip.c',
     # integer_vif_hip: real HIP port of the integer VIF extractor.
     # Eight kernels in integer_vif/vif_statistics.hip (four vertical +
     # four horizontal, one per scale); compiled to HSACO when
-    # enable_hipcc=true. Without it init() returns -ENOSYS.
+    # enable_hipcc=true. Without it init() fails.
     '../feature/hip/integer_vif_hip.c',
     # T7-10b batch-2 twelfth consumer: float_adm_hip (ADR-0468). Mirrors the
     # CUDA twin `feature/cuda/float_adm_cuda.c` — 4-stage DWT+CSF+CM
@@ -73,7 +73,7 @@ hip_sources += files(
     # `core/src/feature/feature_extractor.cpp` adds the extern + registry
     # entry for each so `vmaf_get_feature_extractor_by_name` resolves.
     #
-    # Without `enable_hipcc=true` init() returns -ENOSYS, except in
+    # Without `enable_hipcc=true` init() fails, except in
     # float_vif_hip.c and integer_psnr_hvs_hip.c: their init() can succeed
     # and submit() returns -ENOSYS. With it the HSACO blobs run on device.
     '../feature/hip/float_vif_hip.c',
@@ -86,18 +86,14 @@ hip_sources += files(
     # twins, device-resident since ADR-1384: both run the one SpEED chain of
     # speed_hip_pipeline.c (kernels: feature/hip/speed/speed_pipeline.hip),
     # with no host stage and one wait per frame. Without enable_hipcc=true
-    # init() returns -ENOSYS (scaffold posture).
+    # init() fails.
     '../feature/hip/speed_chroma_hip.c',
     '../feature/hip/speed_temporal_hip.c',
     '../feature/hip/speed_hip_pipeline.c',
-    # ADR-0537: weak fallback definitions for HSACO blob symbols whose
-    # .hip kernel sources don't yet build standalone via `hipcc --genco`
-    # (currently the four integer_adm kernels). Keeps the link succeed
-    # under `enable_hipcc=true`; xxd-embedded real blobs override these
-    # weak symbols at link time once the corresponding kernel is added
-    # to `hip_kernel_sources` in src/meson.build. The file is now
-    # committed alongside this reference (PR #1297 removed a dangling
-    # version of this entry; this PR adds the actual file).
+    # ADR-0537: place for weak fallback definitions of HSACO blob symbols
+    # whose .hip kernel source does not build with `hipcc --genco` yet. It
+    # defines none today: all kernels, the four integer_adm ones included
+    # (ADR-0539), are in `hip_kernel_sources` in src/meson.build.
     '../feature/hip/hip_hsaco_stubs.c',
     # Note: speed_chroma_hip.c and speed_temporal_hip.c are already included
     # above (ADR-0964 / ADR-1384 block). The ADR-0852 duplicate wiring
