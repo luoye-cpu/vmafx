@@ -24,7 +24,8 @@ Derivation notes.
   #1082, the first merge of an outside contributor, 2026-10-21). The earliest
   ``mergedAt`` per author decides; bots and maintainers are excluded; the
   fetch fails when it reaches the page limit instead of truncating.
-- Bots are the logins ending in ``[bot]``; they are excluded from first
+- Bots are the authors GitHub marks as apps (``is_bot``, ``app/<slug>`` or
+  ``<slug>[bot]``); they are excluded from first
   responses and first merges, and the report lists every login treated as a
   bot so the rule is auditable.
 """
@@ -54,13 +55,29 @@ LIST_LIMIT = 2000
 # window is undercounted silently unless the cap fails loudly.
 SEARCH_RESULT_CAP = 1000
 AGING_DAYS = 30
+BOT_PREFIX = "app/"
 BOT_SUFFIX = "[bot]"
 _LOGIN = re.compile(r"@([A-Za-z0-9][A-Za-z0-9-]{0,38})")
 
 
-def is_bot(login: str) -> bool:
-    """The bot rule the report states: any login ending in ``[bot]``."""
-    return login.endswith(BOT_SUFFIX)
+def is_bot(author: dict[str, Any]) -> bool:
+    """Whether GitHub marks ``author`` as an app.
+
+    ``gh issue list`` and ``gh pr list`` name an app ``app/<slug>`` and set
+    ``is_bot``; the REST comment and review payloads use ``<slug>[bot]``.
+    """
+    login = str(author["login"])
+    return bool(author.get("is_bot")) or login.startswith(BOT_PREFIX) or login.endswith(BOT_SUFFIX)
+
+
+def is_maintainer(login: str, maintainers: set[str]) -> bool:
+    """Whether ``login`` is listed; GitHub logins compare without case."""
+    return login.casefold() in {name.casefold() for name in maintainers}
+
+
+def iso_date(text: str) -> str:
+    """Argparse type: a ``YYYY-MM-DD`` date, refused before any query runs."""
+    return datetime.datetime.strptime(text, "%Y-%m-%d").date().isoformat()
 
 
 def maintainer_logins() -> list[str]:
@@ -249,7 +266,7 @@ def first_response(
     candidates = []
     for event in (*comments, *reviews):
         login = str(event["author"])
-        if is_bot(login) or login not in maintainers:
+        if is_bot({"login": login}) or not is_maintainer(login, maintainers):
             continue
         candidates.append(datetime.datetime.fromisoformat(str(event["createdAt"])))
     if not candidates:
@@ -290,7 +307,7 @@ def first_time_contributors(
     earliest: dict[str, datetime.datetime] = {}
     for row in merged:
         login = str(row["author"]["login"])
-        if is_bot(login) or login in maintainers or not row.get("mergedAt"):
+        if is_bot(row["author"]) or is_maintainer(login, maintainers) or not row.get("mergedAt"):
             continue
         moment = datetime.datetime.fromisoformat(str(row["mergedAt"]))
         if login not in earliest or moment < earliest[login]:
@@ -307,8 +324,8 @@ def first_time_contributors(
 
 def _bots_seen(window_items: list[dict[str, Any]], merged: list[dict[str, Any]]) -> list[str]:
     """Every login the bot rule matched, listed so the rule is auditable."""
-    logins = {str(row["author"]["login"]) for row in (*window_items, *merged)}
-    return sorted(login for login in logins if is_bot(login))
+    authors = (row["author"] for row in (*window_items, *merged))
+    return sorted({str(author["login"]) for author in authors if is_bot(author)})
 
 
 def _window_counts(window_items: list[dict[str, Any]], flag: str) -> dict[str, int]:
@@ -483,13 +500,20 @@ def main(argv: list[str] | None = None) -> int:
     today = datetime.datetime.now(datetime.timezone.utc)
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repo", default="", help="OWNER/REPO; default: gh's current repository")
-    parser.add_argument("--since", required=True, help="window start, YYYY-MM-DD (inclusive)")
     parser.add_argument(
-        "--until", default="", help="window end, YYYY-MM-DD (inclusive; default today)"
+        "--since", type=iso_date, required=True, help="window start, YYYY-MM-DD (inclusive)"
+    )
+    parser.add_argument(
+        "--until",
+        type=iso_date,
+        default="",
+        help="window end, YYYY-MM-DD (inclusive; default today)",
     )
     parser.add_argument("--format", choices=("markdown", "json"), default="markdown")
     args = parser.parse_args(argv)
     until = args.until or today.date().isoformat()
+    if args.since > until:
+        parser.error(f"--since {args.since} is after --until {until}")
     repo = args.repo or run_gh(["repo", "view", "--json", "nameWithOwner"])["nameWithOwner"]
 
     maintainers = maintainer_logins()

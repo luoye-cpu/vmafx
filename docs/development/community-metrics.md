@@ -12,8 +12,8 @@ For a date window `--since` .. `--until` (inclusive):
 | Metric | Definition |
 | --- | --- |
 | Opened / closed | Issues and pull requests created or closed inside the window (a pair both opened and closed inside the window is counted once, in both groups). |
-| Maintainer first response | For every item **opened** in the window: the earliest comment or review authored by a maintainer — the `@logins` of [MAINTAINERS.md](https://github.com/vidiko/vmafx/blob/master/MAINTAINERS.md) — that is not authored by a bot. Reported as the median and the 90th percentile in days, over the items that have one. An item with none is a stated `no response yet` row — never zero, never dropped. A response arriving after the item was closed still counts and its row is marked `post-close`. |
-| Bots | Every login ending in `[bot]` seen in the window or the merged history. They are excluded from first responses and first merges, and the report lists the logins it treated as bots so the rule is auditable. |
+| Maintainer first response | For every item **opened** in the window: the earliest comment or review authored by a maintainer — the `@logins` of [MAINTAINERS.md](https://github.com/vidiko/vmafx/blob/master/MAINTAINERS.md) — that is not authored by a bot. Logins compare without case, as GitHub treats them. Reported as the median and the 90th percentile in days, over the items that have one. An item with none is a stated `no response yet` row — never zero, never dropped. A response arriving after the item was closed still counts and its row is marked `post-close`. |
+| Bots | Every author that GitHub marks as an app, seen in the window or the merged history: `is_bot` or an `app/` login in the listings, a login ending in `[bot]` in comments and reviews. They are excluded from first responses and first merges, and the report lists the logins it treated as bots so the rule is auditable. |
 | Open `good first issue` / `help wanted` | Current open counts for the two labels (a snapshot, not window-scoped). |
 | Aging pull requests | Open pull requests older than 30 days, with their age. |
 | First merged pull request | Authors whose **earliest merge** falls inside the window, derived from the whole merged history — never from `author_association`, which GitHub computes at query time (a merged pull request's author always reads `CONTRIBUTOR`; measured on #1082, 2026-10-21). Bots and maintainers are excluded. The merged-history fetch fails when it reaches its page limit instead of truncating, because a truncated history would misreport exactly this number. |
@@ -24,7 +24,8 @@ For a date window `--since` .. `--until` (inclusive):
 python3 scripts/dev/community_metrics.py --since 2026-10-01
 ```
 
-`--until 2026-10-31` bounds the window's end (default: today) and
+`--until 2026-10-31` bounds the window's end (default: today). A malformed
+date, or a start after the end, is refused before any query runs.
 `--format json` switches the report to JSON. `--repo OWNER/REPO` overrides
 the repository (default: the `gh` current repository). The script reads the
 GitHub API through the `gh` CLI — no token handling of its own — and prints

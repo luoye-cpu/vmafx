@@ -14,8 +14,11 @@ a maintainer's plain reply would be invisible).
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import importlib.util
+import io
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -32,6 +35,7 @@ assert _spec is not None and _spec.loader is not None, f"cannot load {_script}"
 community_metrics = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(community_metrics)
 
+# MAINTAINERS.md spells the login with a capital; the API returns lowercase.
 MAINTAINERS = ["Lusoris"]
 SINCE, UNTIL = "2026-10-01", "2026-10-31"
 _UNANSWERED_NUMBER, _POST_CLOSE_NUMBER = 2, 3
@@ -39,8 +43,9 @@ _UNANSWERED_NUMBER, _POST_CLOSE_NUMBER = 2, 3
 _CONVERSATION_NUMBER = 5
 
 
-def _author(login: str) -> dict[str, str]:
-    return {"login": login}
+def _author(login: str) -> dict[str, Any]:
+    """The author object of ``gh issue list`` and ``gh pr list``."""
+    return {"login": login, "is_bot": login.startswith("app/")}
 
 
 def _gh_row(
@@ -71,11 +76,11 @@ def _comment(login: str, created: str) -> dict[str, Any]:
 ISSUES_CREATED = [
     _gh_row(1, "outsider", "2026-10-02T00:00:00Z", "2026-10-05T00:00:00Z"),
     _gh_row(2, "other", "2026-10-03T00:00:00Z"),
-    _gh_row(4, "renovate[bot]", "2026-10-04T00:00:00Z"),
+    _gh_row(4, "app/renovate", "2026-10-04T00:00:00Z"),
 ]
 ISSUES_CLOSED = [
     _gh_row(1, "outsider", "2026-10-02T00:00:00Z", "2026-10-05T00:00:00Z"),
-    _gh_row(4, "renovate[bot]", "2026-10-04T00:00:00Z", "2026-10-06T00:00:00Z"),
+    _gh_row(4, "app/renovate", "2026-10-04T00:00:00Z", "2026-10-06T00:00:00Z"),
 ]
 PRS_CREATED = [
     _gh_row(3, "outsider", "2026-10-06T00:00:00Z", "2026-10-20T00:00:00Z", title="a pr"),
@@ -95,8 +100,8 @@ MERGED: list[dict[str, Any]] = [
     {"author": _author("newcomer"), "mergedAt": "2026-10-20T00:00:00Z"},
     {"author": _author("early"), "mergedAt": "2026-08-30T00:00:00Z"},
     {"author": _author("late"), "mergedAt": "2026-11-15T00:00:00Z"},
-    {"author": _author("dependabot[bot]"), "mergedAt": "2026-10-09T00:00:00Z"},
-    {"author": _author("Lusoris"), "mergedAt": "2026-10-10T00:00:00Z"},
+    {"author": _author("app/dependabot"), "mergedAt": "2026-10-09T00:00:00Z"},
+    {"author": _author("lusoris"), "mergedAt": "2026-10-10T00:00:00Z"},
 ]
 # Open pull requests: the aging metric is window-independent, so one PR
 # created long before the window must surface in it and a recent one must
@@ -110,14 +115,14 @@ OPEN_PULL_REQUESTS: list[dict[str, Any]] = [
 # lands after its close (post-close); PR 5's plain conversation comment —
 # served by the issues endpoint — is its first response.
 COMMENTS: dict[int, list[dict[str, Any]]] = {
-    1: [_comment("Lusoris", "2026-10-03T12:00:00Z")],  # 1.5 d
+    1: [_comment("lusoris", "2026-10-03T12:00:00Z")],  # 1.5 d
     2: [],  # no response
     4: [_comment("renovate[bot]", "2026-10-04T01:00:00Z")],  # bot: not a response
-    5: [_comment("Lusoris", "2026-10-08T00:00:00Z")],  # 1.0 d, conversation comment
+    5: [_comment("lusoris", "2026-10-08T00:00:00Z")],  # 1.0 d, conversation comment
 }
 REVIEWS: dict[int, list[dict[str, Any]]] = {
-    3: [{"user": {"login": "Lusoris"}, "submitted_at": "2026-10-25T00:00:00Z"}],  # after close
-    5: [{"user": {"login": "Lusoris"}, "submitted_at": None}],  # PENDING: not a response
+    3: [{"user": {"login": "lusoris"}, "submitted_at": "2026-10-25T00:00:00Z"}],  # after close
+    5: [{"user": {"login": "lusoris"}, "submitted_at": None}],  # PENDING: not a response
 }
 OPEN_LABELS = {"good first issue": 2, "help wanted": 1}
 
@@ -208,8 +213,8 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(first["post_close"], 1)
         self.assertEqual(report["open_by_label"], OPEN_LABELS)
         self.assertEqual([c["login"] for c in report["first_time_contributors"]], ["newcomer"])
-        self.assertIn("renovate[bot]", report["bots_seen"])
-        self.assertIn("dependabot[bot]", report["bots_seen"])
+        self.assertIn("app/renovate", report["bots_seen"])
+        self.assertIn("app/dependabot", report["bots_seen"])
 
     def test_pr_conversation_comment_is_the_first_response(self) -> None:
         # The maintainer answered pull request 5 with a plain comment — the
@@ -322,6 +327,65 @@ class PipelineTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 community_metrics.fetch_open_label_counts("vidiko/vmafx")
 
+    def test_app_authors_are_bots_in_both_api_forms(self) -> None:
+        for author in (
+            {"login": "app/renovate"},
+            {"login": "renovate[bot]"},
+            {"login": "some-app", "is_bot": True},
+        ):
+            with self.subTest(author=author):
+                self.assertTrue(community_metrics.is_bot(author))
+        self.assertFalse(community_metrics.is_bot({"login": "lusoris", "is_bot": False}))
+
+    def test_first_of_several_responses_counts(self) -> None:
+        item = _gh_row(9, "a", "2026-10-02T00:00:00Z")
+        comments = [
+            {"author": "lusoris", "createdAt": f"2026-10-0{day}T00:00:00Z"} for day in (6, 3, 5)
+        ]
+        response = community_metrics.first_response(item, comments, [], set(MAINTAINERS))
+        assert response is not None
+        self.assertEqual(response["responder_seconds"], 86400.0)
+
+    def test_merge_on_the_last_day_is_inside_the_window(self) -> None:
+        report: dict[str, Any] = community_metrics.compute_report(
+            repo="r",
+            since=SINCE,
+            until=UNTIL,
+            now=datetime.datetime(2026, 11, 8, tzinfo=datetime.timezone.utc),
+            window_items=[],
+            merged=[{"author": _author("last-day"), "mergedAt": "2026-10-31T18:00:00Z"}],
+            open_pull_requests=[],
+            responses={},
+            maintainers=MAINTAINERS,
+            open_labels={},
+        )
+        self.assertEqual([c["login"] for c in report["first_time_contributors"]], ["last-day"])
+
+    def test_main_counts_answers_of_the_listed_maintainer(self) -> None:
+        # End to end with the real MAINTAINERS.md: its spelling must match the
+        # logins the API returns, or every item reads "no response yet".
+        out = io.StringIO()
+        argv = ["--repo", "vidiko/vmafx", "--since", SINCE, "--until", UNTIL, "--format", "json"]
+        with mock.patch.object(community_metrics, "run_gh", GhFixture()):
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(community_metrics.main(argv), 0)
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["first_response"]["answered"], 3)
+        self.assertEqual([c["login"] for c in report["first_time_contributors"]], ["newcomer"])
+
+    def test_main_refuses_a_bad_window_before_any_query(self) -> None:
+        for argv in (
+            ["--repo", "r", "--since", "2026-13-01"],
+            ["--repo", "r", "--since", UNTIL, "--until", SINCE],
+        ):
+            fixture = GhFixture()
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()):
+                with mock.patch.object(community_metrics, "run_gh", fixture):
+                    with self.assertRaises(SystemExit) as caught:
+                        community_metrics.main(argv)
+                self.assertEqual(caught.exception.code, 2)
+                self.assertEqual(fixture.calls, [])
+
     def test_percentile_boundaries(self) -> None:
         self.assertIsNone(community_metrics.percentile([], 90))
         self.assertEqual(community_metrics.percentile([7.0], 90), 7.0)
@@ -329,8 +393,8 @@ class PipelineTest(unittest.TestCase):
 
     def test_markdown_reports_the_bot_rule(self) -> None:
         text = community_metrics.render_markdown(self.run_pipeline())
-        self.assertIn("renovate[bot]", text)
-        self.assertIn("dependabot[bot]", text)
+        self.assertIn("app/renovate", text)
+        self.assertIn("app/dependabot", text)
 
 
 if __name__ == "__main__":
