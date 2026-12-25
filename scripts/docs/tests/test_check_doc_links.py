@@ -471,7 +471,9 @@ ANCHOR_CASES = {
 }
 
 
-@pytest.mark.parametrize(("source", "expected"), ANCHOR_CASES.values(), ids=ANCHOR_CASES.keys())
+@pytest.mark.parametrize(  # type: ignore[untyped-decorator]  # pytest is untyped for the mypy gate (--no-site-packages)
+    ("source", "expected"), ANCHOR_CASES.values(), ids=ANCHOR_CASES.keys()
+)
 def test_anchors_fixed_expectations(tmp_path: Path, source: str, expected: set[str]) -> None:
     """Verify the collected anchors without needing the renderer."""
     page = tmp_path / "page.md"
@@ -479,7 +481,9 @@ def test_anchors_fixed_expectations(tmp_path: Path, source: str, expected: set[s
     assert extract_anchors(page) == expected
 
 
-@pytest.mark.parametrize(("source", "expected"), ANCHOR_CASES.values(), ids=ANCHOR_CASES.keys())
+@pytest.mark.parametrize(  # type: ignore[untyped-decorator]  # pytest is untyped for the mypy gate (--no-site-packages)
+    ("source", "expected"), ANCHOR_CASES.values(), ids=ANCHOR_CASES.keys()
+)
 def test_anchors_match_renderer(source: str, expected: set[str]) -> None:
     """Verify the expectations are what Python-Markdown renders."""
     markdown = pytest.importorskip("markdown")

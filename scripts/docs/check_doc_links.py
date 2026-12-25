@@ -224,14 +224,13 @@ def _text_line_ids(line: str, masked: str, previous: str, following: str) -> Ite
         # HISS-02: bounded by the number of table cells on the line.
         for match in _CELL_LIST_RE.finditer(masked):
             yield _attr_list_id(match.group(1))
+    last: re.Match[str] | None = None
     if _HEADERLIKE_NEXT_RE.match(following):
-        match = _HEADER_LIST_RE.search(masked)
+        last = _HEADER_LIST_RE.search(masked)
     elif previous.strip() and not _HEADING_RE.match(previous):
-        match = _BLOCK_LIST_RE.match(masked)
-    else:
-        match = None
-    if match:
-        yield _attr_list_id(match.group(1))
+        last = _BLOCK_LIST_RE.match(masked)
+    if last:
+        yield _attr_list_id(last.group(1))
 
 
 def _unique_id(slug: str, used: set[str]) -> str:
