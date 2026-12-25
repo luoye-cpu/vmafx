@@ -132,7 +132,11 @@ two frame periods (33 ms at 60 fps) of the submit of its last frame
   registers no `timing` test; its `fast` run keeps every other check. The
   coverage and sanitizer jobs therefore run the harness without the
   budget, and the release-built CPU legs, the merge train and
-  `make test-timing` on a default (release) build hold it.
+  `make test-timing` on a default (release) build hold it. In CI every
+  whole-suite step passes `--no-suite timing`, and the CPU legs run the
+  `timing` suite in a step of its own with `--num-processes 1`;
+  `scripts/ci/tests/test_timing_suite_runs_alone.py` fails a workflow that
+  runs it next to other tests (issue 3896).
   `test_timing_suite_plain_builds` (`fast`) reads each build's Meson
   introspection and fails if an instrumented build registers a `timing`
   test or a plain optimised Linux build lacks
@@ -246,6 +250,9 @@ Non-focused runs accept any `--base`/`--head` pair.
   `.github/workflows/tests-and-quality-gates.yml`.
 - Recorded gaps: default exit 0; `--strict` -> exit 1 for unrun suite or
   unmatched path. Test failure = 1; usage/I/O/dirty checkout = 2.
+- A failed suite lists the first 10 `FAILED <nodeid>` lines. Each line carries
+  the pytest `<failure>` / `<error>` message and a bounded tail of the traceback;
+  message and traceback sizes are capped so a large failure cannot flood the log.
 - Before execution: every changed path + selected test matches HEAD in index
   AND worktree. The registry `.github/test-suites.json` must also match HEAD
   in both places before loading, except with `--list`.
