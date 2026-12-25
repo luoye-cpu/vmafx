@@ -12,19 +12,26 @@ import shutil
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import date, timedelta
 from http.client import HTTPConnection
 from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from typing import Any
+from unittest.mock import MagicMock, patch
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 
 from scripts.docs import check_accessibility as gate  # noqa: E402
+from scripts.lib.safe_subprocess import (  # noqa: E402
+    CommandOutputLimitExceeded,
+    CommandTimedOut,
+    CommandValidationError,
+)
 
 
 class TemporaryFiles(unittest.TestCase):
@@ -77,7 +84,7 @@ class Configuration(TemporaryFiles):
         self.assertIn("--force-dark-mode", defaults["chromeLaunchConfig"]["args"])
         self.assertEqual(defaults["chromeLaunchConfig"]["executablePath"], "chrome")
         self.assertEqual(len(config["urls"]), 6)
-        dark_urls = gate.site_urls("http://127.0.0.1:1234/", True)
+        dark_urls: tuple[Any, ...] = gate.site_urls("http://127.0.0.1:1234/", True)
         self.assertIn("check field #__palette_1", dark_urls[0]["actions"])
         self.assertIn(
             "wait for element body[data-md-color-scheme=slate] to be added", dark_urls[0]["actions"]
@@ -106,6 +113,7 @@ class Configuration(TemporaryFiles):
                 ("search/search_index.json", b'{"docs": []}'),
             ):
                 parsed = urlparse(url)
+                assert parsed.hostname is not None
                 connection = HTTPConnection(parsed.hostname, parsed.port, timeout=5)
                 try:
                     connection.request("GET", "/" + path)
@@ -171,6 +179,7 @@ class SearchSuggestionContrast(unittest.TestCase):
         css = (ROOT / "docs/stylesheets/vmafx.css").read_text(encoding="utf-8")
         rule = re.search(r"^\.md-search__suggest \{\s*color: var\((--[\w-]+)\);", css, re.M)
         self.assertIsNotNone(rule)
+        assert rule is not None
         for scheme in ("default", "slate"):
             blocks = re.findall(
                 rf'^\[data-md-color-scheme="{scheme}"\] \{{(.*?)^\}}', css, re.M | re.S
@@ -186,10 +195,10 @@ class SearchSuggestionContrast(unittest.TestCase):
             self.assertGreaterEqual((high + 0.05) / (low + 0.05), 4.5, (scheme, colors))
 
 
-def fake_pa11y(returncode: int, stdout: str, stderr: str = ""):
+def fake_pa11y(returncode: int, stdout: str, stderr: str = "") -> Callable[..., SimpleNamespace]:
     """Stand in for run_command: write the child's streams to the files given."""
 
-    def run(*_args: object, **kwargs: object) -> SimpleNamespace:
+    def run(*_args: object, **kwargs: Any) -> SimpleNamespace:
         kwargs["stdout"].write(stdout.encode())
         kwargs["stderr"].write(stderr.encode())
         return SimpleNamespace(returncode=returncode)
@@ -206,7 +215,9 @@ class Runner(TemporaryFiles):
             "process.exit(2);\n",
             encoding="utf-8",
         )
-        report = gate.run_pa11y(str(entry), shutil.which("node"), self.directory / "config.json")
+        report: dict[str, Any] = gate.run_pa11y(
+            str(entry), shutil.which("node"), self.directory / "config.json"
+        )
         self.assertEqual(len(report["results"]["u"][0]["message"]), 1 << 20)
 
     def test_json_findings_survive_pa11y_exit_statuses(self) -> None:
@@ -366,11 +377,11 @@ class Main(TemporaryFiles):
         self.fixture = self.directory / "fixture.html"
         self.fixture.write_text("fixture", encoding="utf-8")
         self.allowlist_path = self.allowlist([])
-        self.configs: list[dict[str, object]] = []
+        self.configs: list[dict[str, Any]] = []
 
     def report(
-        self, fixture: bool = False, issues: list[dict[str, object]] | None = None
-    ) -> dict[str, object]:
+        self, fixture: bool = False, issues: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
         if fixture:
             return {
                 "results": {self.fixture.as_uri(): [{"code": rule} for rule in gate.PLANTED_RULES]}
@@ -383,9 +394,9 @@ class Main(TemporaryFiles):
         }
 
     def invoke(
-        self, reports: list[dict[str, object]], failure: Exception | None = None
-    ) -> tuple[int, str, object]:
-        def canned(pa11y: str, node: str | None, config: Path) -> dict[str, object]:
+        self, reports: list[dict[str, Any]], failure: Exception | None = None
+    ) -> tuple[int, str, MagicMock]:
+        def canned(pa11y: str, node: str | None, config: Path) -> dict[str, Any]:
             self.configs.append(json.loads(config.read_text(encoding="utf-8")))
             if failure is not None:
                 raise failure
@@ -464,13 +475,13 @@ class Main(TemporaryFiles):
         self.assertEqual(rc, 0)
         self.assertIn("1 exception(s)", output)
 
-    def contrast_issue(self, needs_review: bool | None, rule: str) -> dict[str, object]:
-        issue: dict[str, object] = {"code": rule, "selector": "p", "message": "contrast"}
+    def contrast_issue(self, needs_review: bool | None, rule: str) -> dict[str, Any]:
+        issue: dict[str, Any] = {"code": rule, "selector": "p", "message": "contrast"}
         if needs_review is not None:
             issue["runnerExtras"] = {"needsFurtherReview": needs_review}
         return issue
 
-    def scan_one(self, issue: dict[str, object]) -> tuple[int, str]:
+    def scan_one(self, issue: dict[str, Any]) -> tuple[int, str]:
         reports = [self.report(True), self.report(issues=[issue]), self.report()]
         rc, output, _ = self.invoke(reports)
         return rc, output
@@ -572,9 +583,9 @@ class Main(TemporaryFiles):
 
     def test_process_setup_timeout_and_output_limit_exit_two(self) -> None:
         failures = (
-            gate.CommandValidationError("executable unavailable"),
-            gate.CommandTimedOut(("node",), 1, "", ""),
-            gate.CommandOutputLimitExceeded(("node",), 10, "", ""),
+            CommandValidationError("executable unavailable"),
+            CommandTimedOut(("node",), 1, "", ""),
+            CommandOutputLimitExceeded(("node",), 10, "", ""),
         )
         for failure in failures:
             with self.subTest(failure=type(failure).__name__):
