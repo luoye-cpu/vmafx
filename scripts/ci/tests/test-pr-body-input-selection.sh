@@ -42,7 +42,7 @@
 # `--skip-invariants`, so their budget measures the fd-0 decision instead of
 # the tree scans — the measured cause is out of the window. A 124 whose
 # output carries the gate's `PR body from ...` line decided what fd 0 was
-# inside the budget, so the case is re-run once with a 60 s budget and judged
+# inside the budget, so the case is re-run once with twice the budget and judged
 # as usual: a slow case that completes with its expected verdict passes, a
 # second timeout is HUNG, because a hang after the decision is still a hang.
 # A 124 without the line never reached the decision and is HUNG outright.
@@ -111,14 +111,15 @@ fail() {
 # regression this file exists to catch — but a 124 whose output carries the
 # gate's `PR body from ...` line decided what fd 0 was inside the budget, so
 # the kill landed on post-decision work or on load (issue #3457): the case is
-# re-run once with the re-run budget (default 60 s) and judged as usual — a
+# re-run once with the re-run budget (default twice the first) and judged as usual — a
 # slow case that completes with its expected verdict passes, a second timeout
 # is HUNG, because a hang after the decision is still a hang. expected="hung"
 # is the planted negative control: the case must time out (either shape) and
 # is reported as HUNG; anything else fails.
 run_case() {
-  local expected="$1" name="$2" snippet="$3" budget="${4:-${hang_bound_s}}" rerun_budget="${5:-60}"
+  local expected="$1" name="$2" snippet="$3" budget="${4:-${hang_bound_s}}" rerun_budget="${5:-}"
   local out="" code=0 rerun=""
+  rerun_budget="${rerun_budget:-$((budget * 2))}"
   out="$(cd "${repo_root}" && timeout "${budget}" env -u PR_BODY bash -c "${snippet}" 2>&1)" || code=$?
   printf '%s' "${out}" >"${work}/last-output.txt"
   if [ "${code}" -eq 124 ] && grep -qiE -- 'PR body from' "${work}/last-output.txt"; then
@@ -285,7 +286,7 @@ echo "--- scripts/ci/ffmpeg-patches-surface-check.sh ---"
 
 # Every surface case passes --skip-invariants (issue #3457): the #2435
 # invariant tree scans run before the PR-body stage in this gate and are
-# the seconds of real work that outran the 12 s hang budget under a
+# the seconds of real work that outran the former 12 s hang budget under a
 # parallel pre-push run. This test measures the fd-0 decision, not the
 # tree scans; the scans keep their own coverage in the pre-push
 # affected-tests hook and the gate's own python suite.
@@ -467,9 +468,12 @@ echo "--- planted hangs (issue #3457): the HUNG verdict stays armed ---"
 #   - portable: the gate's stdin is a pipe whose writer never writes, so
 #     `cat` blocks on read in every environment;
 #   - decision-line: the gate prints its PR-body decision and then blocks,
-#     which is exactly the shape the 60 s re-run exists to judge — the
+#     which is exactly the shape the re-run exists to judge — the
 #     first kill carries the decision line, so this case exercises the
 #     re-run, and its second timeout must land on HUNG;
+#   - slow but working: the gate prints its decision, outlives the first
+#     budget and completes inside the default re-run budget, so it must
+#     pass; without the re-run, or with a shorter one, it is HUNG;
 #   - the exact pre-fix repro (`PR_BODY="$(cat)"` on a closed fd 0): on
 #     Linux the command-substitution pipe takes the freed descriptor 0 and
 #     `cat` reads the pipe it writes to. MSYS reports EBADF on a closed fd
@@ -481,6 +485,9 @@ run_case hung "planted: a gate blocked on a silent stdin is reported as HUNG" \
 
 run_case hung "planted: a gate that prints the decision line and then blocks on stdin is reported as HUNG" \
   "echo 'planted-gate: PR body from empty (closed stdin), diff from env'; sleep 90 2>/dev/null | cat" 2 4
+
+run_case 0 "planted: a slow gate that decided and then completes passes on the re-run" \
+  "echo 'planted-gate: PR body from empty (closed stdin), diff from env'; sleep 5" 4
 
 probe_code=0
 # shellcheck disable=SC2016  # the planted snippet must reach the probe unexpanded
