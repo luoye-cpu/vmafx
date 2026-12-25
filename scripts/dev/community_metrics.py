@@ -537,7 +537,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--until",
         type=iso_date,
-        default="",
+        default=None,
         help="window end, YYYY-MM-DD (inclusive; default today)",
     )
     parser.add_argument("--format", choices=("markdown", "json"), default="markdown")

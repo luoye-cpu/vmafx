@@ -131,6 +131,14 @@ REVIEWS: dict[int, list[dict[str, Any]]] = {
 OPEN_LABELS = {"good first issue": 2, "help wanted": 1}
 
 
+class LastDayClock(datetime.datetime):
+    """A clock that stands at noon of the window's last day."""
+
+    @classmethod
+    def now(cls, tz: datetime.tzinfo | None = None) -> LastDayClock:
+        return cls.fromisoformat(f"{UNTIL}T12:00:00+00:00")
+
+
 class GhFixture:
     """Answer every gh query the pipeline makes, from the recorded shapes."""
 
@@ -393,6 +401,20 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(report["first_response"]["answered"], 3)
         self.assertEqual(report["first_response"]["not_measured"], 2)
         self.assertEqual([c["login"] for c in report["first_time_contributors"]], ["newcomer"])
+
+    def test_main_without_until_ends_the_window_today(self) -> None:
+        # The documented short form. argparse sends a string default through
+        # ``type``, so a default of "" refused every call without ``--until``.
+        out = io.StringIO()
+        argv = ["--repo", "vidiko/vmafx", "--since", SINCE, "--format", "json"]
+        with (
+            mock.patch.object(community_metrics.datetime, "datetime", LastDayClock),
+            mock.patch.object(community_metrics, "run_gh", GhFixture()),
+            contextlib.redirect_stdout(out),
+        ):
+            self.assertEqual(community_metrics.main(argv), 0)
+        window = json.loads(out.getvalue())["window"]
+        self.assertEqual(window, {"since": SINCE, "until": UNTIL})
 
     def test_main_refuses_a_bad_window_before_any_query(self) -> None:
         for argv in (
