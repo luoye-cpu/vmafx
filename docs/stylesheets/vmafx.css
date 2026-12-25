@@ -300,6 +300,12 @@ body {
   color: var(--vx-ink-fg-2);
 }
 
+/* The search suggestion completes the query, so it is text to read:
+ * Material's lighter tone leaves it at 2.6:1 on white. */
+.md-search__suggest {
+  color: var(--md-default-fg-color--light);
+}
+
 .md-tabs {
   background-color: var(--vx-ink);
   color: var(--vx-ink-fg);
