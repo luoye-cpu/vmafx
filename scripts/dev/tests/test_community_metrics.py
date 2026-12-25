@@ -41,6 +41,7 @@ SINCE, UNTIL = "2026-10-01", "2026-10-31"
 _UNANSWERED_NUMBER, _POST_CLOSE_NUMBER = 2, 3
 # Pull request 5 is the conversation-comment case (see COMMENTS/REVIEWS).
 _CONVERSATION_NUMBER = 5
+_MAINTAINER_NUMBER, _BOT_NUMBER = 6, 4
 
 
 def _author(login: str) -> dict[str, Any]:
@@ -77,6 +78,8 @@ ISSUES_CREATED = [
     _gh_row(1, "outsider", "2026-10-02T00:00:00Z", "2026-10-05T00:00:00Z"),
     _gh_row(2, "other", "2026-10-03T00:00:00Z"),
     _gh_row(4, "app/renovate", "2026-10-04T00:00:00Z"),
+    # The maintainer's own issue, with an own note one minute later.
+    _gh_row(_MAINTAINER_NUMBER, "lusoris", "2026-10-05T00:00:00Z"),
 ]
 ISSUES_CLOSED = [
     _gh_row(1, "outsider", "2026-10-02T00:00:00Z", "2026-10-05T00:00:00Z"),
@@ -119,6 +122,7 @@ COMMENTS: dict[int, list[dict[str, Any]]] = {
     2: [],  # no response
     4: [_comment("renovate[bot]", "2026-10-04T01:00:00Z")],  # bot: not a response
     5: [_comment("lusoris", "2026-10-08T00:00:00Z")],  # 1.0 d, conversation comment
+    6: [_comment("lusoris", "2026-10-05T00:01:00Z")],  # own item: answers nobody
 }
 REVIEWS: dict[int, list[dict[str, Any]]] = {
     3: [{"user": {"login": "lusoris"}, "submitted_at": "2026-10-25T00:00:00Z"}],  # after close
@@ -175,7 +179,7 @@ class PipelineTest(unittest.TestCase):
             open_pull_requests = community_metrics.fetch_open_pull_requests("vidiko/vmafx")
             responses: dict[int, dict[str, Any] | None] = {}
             for item in window_items:
-                if not item["opened_in_window"]:
+                if not community_metrics.awaits_response(item, set(MAINTAINERS)):
                     continue
                 comments, reviews = community_metrics.fetch_first_response_inputs(
                     "vidiko/vmafx", item
@@ -199,12 +203,14 @@ class PipelineTest(unittest.TestCase):
 
     def test_positive_expected_medians_and_counts(self) -> None:
         report = self.run_pipeline()
-        self.assertEqual(report["opened"], {"issues": 3, "pull_requests": 2})
+        self.assertEqual(report["opened"], {"issues": 4, "pull_requests": 2})
         self.assertEqual(report["closed"], {"issues": 2, "pull_requests": 2})
         first = report["first_response"]
-        self.assertEqual(first["population"], len(ISSUES_CREATED) + len(PRS_CREATED))
+        # Every opened item but the maintainer's own and the bot's.
+        self.assertEqual(first["population"], len(ISSUES_CREATED) + len(PRS_CREATED) - 2)
+        self.assertEqual(first["not_measured"], 2)
         self.assertEqual(first["answered"], 3)
-        self.assertEqual(first["no_response_yet"], 2)
+        self.assertEqual(first["no_response_yet"], 1)
         # answered: 1.0 d (pr 5, conversation comment), 1.5 d (issue 1) and
         # 19 d (pr 3, post-close review); the median of the three, and the
         # linear-interpolated p90: 1.5 + 0.8 * (19 - 1.5)
@@ -232,6 +238,20 @@ class PipelineTest(unittest.TestCase):
         self.assertIn(11, aging)  # created 2026-09-01, outside the window
         self.assertNotIn(12, aging)  # created 2026-10-20, 19 days old
         self.assertGreater(aging[11], 30)
+
+    def test_items_of_maintainers_and_bots_have_no_response_time(self) -> None:
+        # The listed login is "Lusoris", the API says "lusoris": the rule must
+        # hold without case, and also when a response was computed.
+        report = self.run_pipeline()
+        numbers = [row["number"] for row in report["first_response"]["items"]]
+        self.assertNotIn(_MAINTAINER_NUMBER, numbers)
+        self.assertNotIn(_BOT_NUMBER, numbers)
+        text = community_metrics.render_markdown(report)
+        self.assertIn("2 opened by maintainers or bots, not measured", text)
+
+    def test_titles_cannot_mention_or_link(self) -> None:
+        self.assertEqual(community_metrics._code("ping @a `x` #1"), "`ping @a 'x' #1`")
+        self.assertIn("`a pr`", community_metrics.render_markdown(self.run_pipeline()))
 
     def test_unanswered_is_a_stated_row_never_zero(self) -> None:
         report = self.run_pipeline()
@@ -265,7 +285,7 @@ class PipelineTest(unittest.TestCase):
         )
         self.assertEqual(report["opened"], {"issues": 0, "pull_requests": 0})
         self.assertIsNone(report["first_response"]["median_days"])
-        self.assertIn("none", community_metrics.render_markdown(report))
+        self.assertIn("- Median none, p90 none", community_metrics.render_markdown(report))
 
     def test_single_item_is_its_own_median(self) -> None:
         item: dict[str, Any] = {
@@ -371,6 +391,7 @@ class PipelineTest(unittest.TestCase):
                 self.assertEqual(community_metrics.main(argv), 0)
         report = json.loads(out.getvalue())
         self.assertEqual(report["first_response"]["answered"], 3)
+        self.assertEqual(report["first_response"]["not_measured"], 2)
         self.assertEqual([c["login"] for c in report["first_time_contributors"]], ["newcomer"])
 
     def test_main_refuses_a_bad_window_before_any_query(self) -> None:

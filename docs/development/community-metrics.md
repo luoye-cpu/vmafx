@@ -12,7 +12,7 @@ For a date window `--since` .. `--until` (inclusive):
 | Metric | Definition |
 | --- | --- |
 | Opened / closed | Issues and pull requests created or closed inside the window (a pair both opened and closed inside the window is counted once, in both groups). |
-| Maintainer first response | For every item **opened** in the window: the earliest comment or review authored by a maintainer — the `@logins` of [MAINTAINERS.md](https://github.com/vidiko/vmafx/blob/master/MAINTAINERS.md) — that is not authored by a bot. Logins compare without case, as GitHub treats them. Reported as the median and the 90th percentile in days, over the items that have one. An item with none is a stated `no response yet` row — never zero, never dropped. A response arriving after the item was closed still counts and its row is marked `post-close`. |
+| Maintainer first response | For every item **opened** in the window by a person who is not a maintainer: the earliest comment or review authored by a maintainer — the `@logins` of [MAINTAINERS.md](https://github.com/vidiko/vmafx/blob/master/MAINTAINERS.md) — that is not authored by a bot. Logins compare without case, as GitHub treats them. Reported as the median and the 90th percentile in days, over the items that have one. An item with none is a stated `no response yet` row — never zero, never dropped. A response arriving after the item was closed still counts and its row is marked `post-close`. Items that a maintainer or a bot opened are left out, because a note on an own item answers nobody and a bot does not wait; the report states how many there were. |
 | Bots | Every author that GitHub marks as an app, seen in the window or the merged history: `is_bot` or an `app/` login in the listings, a login ending in `[bot]` in comments and reviews. They are excluded from first responses and first merges, and the report lists the logins it treated as bots so the rule is auditable. |
 | Open `good first issue` / `help wanted` | Current open counts for the two labels (a snapshot, not window-scoped). |
 | Aging pull requests | Open pull requests older than 30 days, with their age. |
@@ -43,6 +43,7 @@ python3 -m unittest scripts.dev.tests.test_community_metrics
 The fixtures cover the acceptance cases of issue #2554: expected medians and
 counts, an item with no maintainer response (stated, never zero), an empty
 window, a single item, an answer arriving after close, a pull request whose
-first response is a plain conversation comment, an aging pull request created
-outside the window, the first-merge derivation ignoring `author_association`,
-and every listing failing at its result cap instead of truncating.
+first response is a plain conversation comment, an issue a maintainer or a bot
+opened, an aging pull request created outside the window, the first-merge
+derivation ignoring `author_association`, and every listing failing at its
+result cap instead of truncating.

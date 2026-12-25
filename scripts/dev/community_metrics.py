@@ -336,10 +336,26 @@ def _window_counts(window_items: list[dict[str, Any]], flag: str) -> dict[str, i
     }
 
 
+def awaits_response(item: dict[str, Any], maintainers: set[str]) -> bool:
+    """True for an item opened inside the window by a person who is no maintainer.
+
+    A maintainer's note on an item of their own answers nobody, and a bot does
+    not wait for an answer, so such items stay out of the response times.
+    """
+    author = item["author"]
+    return (
+        bool(item["opened_in_window"])
+        and not is_bot(author)
+        and not is_maintainer(str(author["login"]), maintainers)
+    )
+
+
 def _response_rows(
-    window_items: list[dict[str, Any]], responses: dict[int, dict[str, Any] | None]
+    window_items: list[dict[str, Any]],
+    responses: dict[int, dict[str, Any] | None],
+    maintainers: set[str],
 ) -> list[dict[str, Any]]:
-    """One detail row per item opened inside the window, answered or not."""
+    """One detail row per item that awaits a response, answered or not."""
     return [
         {
             "number": int(item["number"]),
@@ -349,11 +365,13 @@ def _response_rows(
             "response": responses.get(int(item["number"])),
         }
         for item in window_items
-        if item["opened_in_window"]
+        if awaits_response(item, maintainers)
     ]
 
 
-def _first_response_summary(response_rows: list[dict[str, Any]]) -> dict[str, Any]:
+def _first_response_summary(
+    response_rows: list[dict[str, Any]], not_measured: int
+) -> dict[str, Any]:
     """Counts, median and p90 days of the first responses; the rows ride along."""
     answered = [
         row["response"]["responder_seconds"] / 86400.0 for row in response_rows if row["response"]
@@ -361,6 +379,7 @@ def _first_response_summary(response_rows: list[dict[str, Any]]) -> dict[str, An
     p90 = percentile(answered, 90)
     return {
         "population": len(response_rows),
+        "not_measured": not_measured,
         "answered": len(answered),
         "no_response_yet": sum(1 for row in response_rows if row["response"] is None),
         "median_days": round(statistics.median(answered), 2) if answered else None,
@@ -403,6 +422,8 @@ def compute_report(
     """The pure core: every number of the report from the fetched shapes."""
     window_start = datetime.datetime.fromisoformat(f"{since}T00:00:00+00:00")
     window_end = datetime.datetime.fromisoformat(f"{until}T23:59:59+00:00")
+    response_rows = _response_rows(window_items, responses, set(maintainers))
+    opened = sum(1 for item in window_items if item["opened_in_window"])
     return {
         "repo": repo,
         "window": {"since": since, "until": until},
@@ -411,13 +432,22 @@ def compute_report(
         "bots_seen": _bots_seen(window_items, merged),
         "opened": _window_counts(window_items, "opened_in_window"),
         "closed": _window_counts(window_items, "closed_in_window"),
-        "first_response": _first_response_summary(_response_rows(window_items, responses)),
+        "first_response": _first_response_summary(response_rows, opened - len(response_rows)),
         "open_by_label": open_labels,
         "aging_pull_requests": _aging_pull_requests(open_pull_requests, now),
         "first_time_contributors": first_time_contributors(
             merged, window_start, window_end, set(maintainers)
         ),
     }
+
+
+def _days(value: float | None) -> str:
+    return "none" if value is None else f"{value} d"
+
+
+def _code(title: str) -> str:
+    """A title as inline code, so an ``@login`` or ``#1`` in it stays plain text."""
+    return "`" + title.replace("`", "'") + "`"
 
 
 def render_markdown(report: dict[str, Any]) -> str:
@@ -433,9 +463,10 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"{report['closed']['pull_requests']} pull requests",
         f"- Maintainer first response (population {report['first_response']['population']}): "
         f"{report['first_response']['answered']} answered, "
-        f"{report['first_response']['no_response_yet']} no response yet",
-        f"- Median {report['first_response']['median_days']} d, "
-        f"p90 {report['first_response']['p90_days']} d"
+        f"{report['first_response']['no_response_yet']} no response yet; "
+        f"{report['first_response']['not_measured']} opened by maintainers or bots, not measured",
+        f"- Median {_days(report['first_response']['median_days'])}, "
+        f"p90 {_days(report['first_response']['p90_days'])}"
         f" ({report['first_response']['post_close']} post-close)",
         f"- Open `good first issue`: {report['open_by_label'].get('good first issue', 0)},"
         f" open `help wanted`: {report['open_by_label'].get('help wanted', 0)}",
@@ -462,7 +493,7 @@ def render_markdown(report: dict[str, Any]) -> str:
             else "no response yet"
         )
         lines.append(
-            f"- #{row['number']} {row['kind']} [{row['state']}]: {detail} — {row['title']}"
+            f"- #{row['number']} {row['kind']} [{row['state']}]: {detail} — {_code(row['title'])}"
         )
     return "\n".join(lines) + "\n"
 
@@ -522,7 +553,7 @@ def main(argv: list[str] | None = None) -> int:
     open_pull_requests = fetch_open_pull_requests(repo)
     responses: dict[int, dict[str, Any] | None] = {}
     for item in window_items:
-        if not item["opened_in_window"]:
+        if not awaits_response(item, set(maintainers)):
             continue
         comments, reviews = fetch_first_response_inputs(repo, item)
         responses[int(item["number"])] = first_response(item, comments, reviews, set(maintainers))
