@@ -30,7 +30,6 @@
     "340976456+vmafx-release-bot[bot]@users.noreply.github.com"
   ],
   "osvVulnerabilityAlerts": true,
-  "dependencyDashboardOSVVulnerabilitySummary": "all",
   "prCreation": "immediate",
   "ignorePaths": [
     "python/requirements.txt",
@@ -90,7 +89,7 @@
       "groupName": "Intel NEO compute stack (matched set)",
       "automerge": false,
       "addLabels": [
-        "hold"
+        "manual-review"
       ]
     },
     {
@@ -122,7 +121,7 @@
       "groupName": "GitHub Actions (major)",
       "automerge": false,
       "addLabels": [
-        "hold"
+        "manual-review"
       ]
     },
     {
@@ -140,7 +139,7 @@
       "groupName": "OpenSSF Scorecard action (gate identity)",
       "automerge": false,
       "addLabels": [
-        "hold"
+        "manual-review"
       ]
     },
     {
@@ -191,7 +190,35 @@
         "pytest-timeout",
         "python-discovery",
         "pyyaml",
-        "virtualenv"
+        "shellcheck-py",
+        "virtualenv",
+        "ziglang"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "The ShellCheck hook rev (https://github.com/shellcheck-py/shellcheck-py in .pre-commit-config.yaml; Renovate pre-commit manager depType \"repository\" and depName \"shellcheck-py/shellcheck-py\", https://docs.renovatebot.com/modules/manager/pre-commit/) is coupled to the shellcheck-py additional_dependencies pins on the actionlint and composite-action hooks in .pre-commit-config.yaml and to shellcheck-py in requirements/locks/tooling-tests.in (compiled into requirements/locks/tooling-tests.txt). scripts/ci/tests/test_run_actionlint.py requires the hook rev and additional_dependencies pins to agree, while the pre-commit-python rule above disables Renovate on those additional_dependencies pins until the lock refresh moves them (issue 3656), so the pre-commit manager must not update the hook rev alone.",
+      "matchManagers": [
+        "pre-commit"
+      ],
+      "matchDepTypes": [
+        "repository"
+      ],
+      "matchDepNames": [
+        "shellcheck-py/shellcheck-py"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "The shellcheck-py input pin in requirements/locks/tooling-tests.in (compiled into requirements/locks/tooling-tests.txt, which installs shellcheck on PATH for the tooling suite) is coupled to the ShellCheck hook rev and the shellcheck-py additional_dependencies pins on the actionlint and composite-action hooks in .pre-commit-config.yaml: the input pin, hook rev and additional_dependencies pins move together by hand until the lock refresh owns them (issue 3656), and scripts/lib/pinned_shellcheck.py and scripts/ci/tests/test_run_actionlint.py require the ShellCheck pins to agree.",
+      "matchManagers": [
+        "pip_requirements"
+      ],
+      "matchFileNames": [
+        "requirements/locks/tooling-tests.in"
+      ],
+      "matchPackageNames": [
+        "shellcheck-py"
       ],
       "enabled": false
     },
@@ -240,7 +267,7 @@
       "groupName": "Python (minor)",
       "automerge": false,
       "addLabels": [
-        "hold"
+        "manual-review"
       ]
     },
     {
@@ -260,7 +287,7 @@
       "groupName": "numpy (all managers)",
       "automerge": false,
       "addLabels": [
-        "hold"
+        "manual-review"
       ]
     },
     {
@@ -283,7 +310,7 @@
       "minimumGroupSize": 2,
       "automerge": false,
       "addLabels": [
-        "hold"
+        "manual-review"
       ]
     },
     {
@@ -322,7 +349,7 @@
       "groupName": "Go deps (major)",
       "automerge": false,
       "addLabels": [
-        "hold"
+        "manual-review"
       ]
     },
     {
@@ -353,7 +380,7 @@
       "groupName": "Cargo deps (major)",
       "automerge": false,
       "addLabels": [
-        "hold"
+        "manual-review"
       ]
     },
     {
@@ -380,7 +407,7 @@
       "minimumReleaseAgeBehaviour": "timestamp-optional",
       "automerge": false,
       "addLabels": [
-        "hold"
+        "manual-review"
       ],
       "labels": [
         "dependencies",
@@ -396,7 +423,7 @@
       "groupName": "Renovate self-hosted action",
       "automerge": false,
       "addLabels": [
-        "hold"
+        "manual-review"
       ]
     },
     {
@@ -407,7 +434,7 @@
       "groupName": "ROCm (hip runtime)",
       "automerge": false,
       "addLabels": [
-        "hold"
+        "manual-review"
       ],
       "labels": [
         "dependencies",
@@ -448,7 +475,7 @@
       "groupName": "dev-image pinned deps",
       "automerge": false,
       "addLabels": [
-        "hold"
+        "manual-review"
       ],
       "labels": [
         "dependencies",
@@ -479,6 +506,8 @@
       "description": "praetor-managed files: praetorctl adopt ships their updates and praetorctl audit locks them byte for byte",
       "matchFileNames": [
         ".github/workflows/praetor-docs.yml",
+        "tools/jscpd/package.json",
+        "tools/jscpd/package-lock.json",
         "tools/markdownlint/package.json",
         "tools/markdownlint/package-lock.json",
         "tools/markdownlint/markdownlint-cli2.yaml",
@@ -494,9 +523,6 @@
         "tools/figures/third_party/interfig/upstream/src/svg.ts",
         "tools/figures/third_party/interfig/upstream/src/geometry.ts",
         "tools/figures/third_party/interfig/upstream/src/model.ts",
-        "tools/figures/player/loader.js",
-        "tools/figures/player/player.js",
-        "tools/figures/player/THIRD-PARTY-LICENSES.txt",
         "tools/figures/figures.css",
         "tools/figures/mkdocs_hook.py",
         "tools/figures/astro.mjs",
@@ -594,7 +620,7 @@
       "groupName": "Rust toolchain",
       "automerge": false,
       "addLabels": [
-        "hold"
+        "manual-review"
       ]
     },
     {
@@ -628,7 +654,7 @@
       "groupName": "CI Node.js",
       "automerge": false,
       "addLabels": [
-        "hold"
+        "manual-review"
       ],
       "draftPR": false
     },
@@ -638,13 +664,15 @@
         "github.com/cordanaLLM/praetor",
         "github.com/cordanaLLM/praetor/**",
         "github.com/cordanaLLM/praetor/cmd/standardsctl",
+        "cordanaLLM/praetor",
+        "cordanaLLM/praetor/**",
         "tekmora/praetor",
         "tekmora/praetor/**"
       ],
       "enabled": false
     },
     {
-      "description": "Propose seven-day-old Ubuntu archive dates weekly; image rebuild and manual review required (ADR-3541).",
+      "description": "Propose the latest Monday at least seven days old as Ubuntu archive date; image rebuild and manual review required (ADR-3541).",
       "matchDatasources": [
         "custom.ubuntu-apt-snapshot"
       ],
@@ -657,7 +685,7 @@
       "minimumReleaseAge": "0 days",
       "automerge": false,
       "addLabels": [
-        "hold"
+        "manual-review"
       ],
       "labels": [
         "dependencies",
@@ -959,6 +987,21 @@
       "datasourceTemplate": "pypi",
       "depNameTemplate": "uv",
       "versioningTemplate": "pep440"
+    },
+    {
+      "currentValueTemplate": "HEAD",
+      "customType": "regex",
+      "datasourceTemplate": "git-refs",
+      "depNameTemplate": "praetor-workflow-engine-pin",
+      "description": "praetor workflow engine commit pin: track the engine default branch",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "(?m)^[\\t ]*(PRAETOR_COMMIT)[\\t ]*[:=][\\t ]*[\"']?(?<currentDigest>[0-9a-f]{40})[\"']?[\\t ]*(#[^\\r\\n]*)?\\r?$",
+        "(?m)^[\\t ]*(PRAETOR_REF)[\\t ]*[:=][\\t ]*[\"']?(?<currentDigest>[0-9a-fA-F]{7,40})[\"']?[\\t ]*(#[^\\r\\n]*)?\\r?$"
+      ],
+      "packageNameTemplate": "https://github.com/cordanaLLM/praetor"
     }
   ],
   "vulnerabilityAlerts": {
@@ -986,7 +1029,10 @@
   },
   "draftPR": true,
   "branchConcurrentLimit": 3,
-  "dependencyDashboard": true,
+  "dependencyDashboard": {
+    "enabled": true,
+    "osvVulnerabilitySummary": "all"
+  },
   "customDatasources": {
     "nvidia-cuda-redist": {
       "defaultRegistryUrlTemplate": "https://developer.download.nvidia.com/compute/cuda/redist/",
@@ -996,7 +1042,7 @@
       "defaultRegistryUrlTemplate": "https://snapshot.ubuntu.com/",
       "format": "plain",
       "transformTemplates": [
-        "{\"releases\":[{\"version\": $fromMillis($millis() - 604800000, \"[Y0001][M01][D01]T000000Z\")}]}"
+        "{\"releases\":[{\"version\": $fromMillis($floor(($millis() - 950400000) / 604800000) * 604800000 + 345600000, \"[Y0001][M01][D01]T000000Z\")}]}"
       ]
     }
   }
