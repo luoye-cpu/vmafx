@@ -251,6 +251,11 @@ class WorkflowsFitTheEngineByteBound(unittest.TestCase):
         self.assertTrue(paths)
         self.assertEqual(sorted(keeps_lf(paths)), paths)
 
+    def test_a_new_yaml_workflow_would_keep_lf(self) -> None:
+        """No tracked workflow ends in .yaml today; the attribute covers the next one."""
+        path = ".github/workflows/planned.yaml"
+        self.assertEqual(keeps_lf([path]), {path})
+
     def test_the_measured_size_counts_the_added_carriage_returns(self) -> None:
         """A file marked eol=lf keeps its size; any other grows by a byte per line."""
         sizes = windows_workflow_sizes()
