@@ -230,7 +230,6 @@ class ConfigContract(unittest.TestCase):
             ".dir-locals.el",
             ".fleet/settings.json",
             ".gemini/settings.json",
-            ".github/actions/plan-ci-impact/action.yml",
             ".github/ci-impact.json",
             ".github/workflows/build.yml",
             ".github/workflows/dev-container-build.yml",

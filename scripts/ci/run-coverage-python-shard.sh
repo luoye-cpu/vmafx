@@ -15,8 +15,8 @@
 #   python3 scripts/ci/run_pytest_shard.py --shard I/N -- \
 #     @scripts/ci/pytest-coverage-shard.args
 #
-# The argument file is the single owner of the pytest selection, so a selector
-# edit lands once.
+# The argument file is the single owner of the pytest selection (the same file
+# the four unsharded master steps use), so a future selector edit lands once.
 #
 # The outer `timeout` only keeps a wedged vmaf subprocess from eating the job
 # budget before gcovr runs; it execs the shard runner so its signal still
