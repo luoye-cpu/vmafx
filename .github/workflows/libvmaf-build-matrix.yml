@@ -867,6 +867,7 @@ jobs:
           meson setup core core/build --buildtype release \
             --default-library static --prefix "$MINGW_PREFIX" \
             -Denable_cuda=false -Denable_sycl=false -Denable_float=true \
+            -Dwerror=true \
             $(bash scripts/ci/werror-args.sh "${{ matrix.werror }}")
 
       - name: Build vmaf
