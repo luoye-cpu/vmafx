@@ -56,8 +56,10 @@ warnings=$(mktemp "${TMPDIR:-/tmp}/vmafx-ffmpeg-warnings.XXXXXX") || {
 }
 trap 'rm -f "$warnings"' EXIT
 
+# -a: a NUL byte in the log must not turn the matched lines into a
+# "binary file matches" notice, which the patched-file filter cannot match.
 status=0
-grep -Ei "$pattern" -- "$log" >"$warnings" || status=$?
+grep -aEi "$pattern" -- "$log" >"$warnings" || status=$?
 case $status in
   0) ;;
   1) exit 0 ;;
@@ -69,7 +71,7 @@ esac
 
 if [ -n "$filter" ]; then
   status=0
-  grep -Ff "$filter" -- "$warnings" || status=$?
+  grep -aFf "$filter" -- "$warnings" || status=$?
   case $status in
     0) exit 1 ;;
     1) exit 0 ;;
