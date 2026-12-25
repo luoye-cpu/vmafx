@@ -208,7 +208,12 @@ class VerifyAllPullRequestJob(unittest.TestCase):
         for upload in uploads:
             self.assertIn("always()", upload["if"])
             self.assertIn("steps.verify.outcome != 'skipped'", upload["if"])
-            self.assertEqual(upload["with"]["name"], "verify-all")
+            # A rerun keeps the artifacts of the earlier attempt, and the
+            # action refuses a second artifact of the same name in one run.
+            self.assertEqual(
+                upload["with"]["name"],
+                "verify-all-${{ github.run_id }}-${{ github.run_attempt }}",
+            )
             self.assertEqual(upload["with"]["if-no-files-found"], "error")
             paths = upload["with"]["path"]
             self.assertIn("verify-all/verify-all.log", paths)
