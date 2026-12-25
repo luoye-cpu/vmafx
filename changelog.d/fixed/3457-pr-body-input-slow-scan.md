@@ -6,13 +6,13 @@
   standalone rerun passed (issue #3457). The gate takes a `--skip-invariants` flag that
   skips only those tree scans — the PR-body classification, the diff-set build and the
   intersection verdict run exactly as a full pass — and the selection test passes it in
-  every surface case, so its hang budget (raised to 120 s in #3679) measures the fd-0 decision, not the scans;
+  every surface case, so the 12 s budget measures the fd-0 decision instead of the scans;
   CI never passes the flag, which the gate's python suite pins against every workflow,
   composite action, `.pre-commit-config.yaml` and `lefthook.yml`. `run_case` keeps the
   hang verdict honest: a 124 whose output carries the gate's `PR body from ...` line
-  decided fd 0 inside the budget, so the case is re-run once with twice the budget and
+  decided fd 0 inside the budget, so the case is re-run once with a 60 s budget and
   judged on its verdict — a slow case that completes passes, a second timeout is still
   HUNG — and a 124 without the line never reached the decision and is HUNG outright.
   Planted cases keep the verdict armed: a gate blocked on a silent stdin (portable), one
-  that prints the decision line and then blocks, a slow one that must pass on the re-run, and, where the platform hangs instead
+  that prints the decision line and then blocks, and, where the platform hangs instead
   of reporting EBADF, the exact pre-fix closed-fd-0 `PR_BODY="$(cat)"` repro.
