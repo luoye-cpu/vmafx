@@ -74,10 +74,12 @@ if ! diff -u "${WORK}/golden.norm" "${WORK}/alias.norm" >"${WORK}/alias.diff"; t
   fail "vmafx alias help differs from the vmaf golden transcript"
 fi
 
-# --version is a format contract, not a value: v<major>.<minor>.<patch>,
+# --version is a format contract, not a value: [v]<major>.<minor>.<patch>,
 # an optional semver prerelease (-rc.3), then the optional -<N>-g<sha>
-# describe suffix. (C15-03)
-VER_CORE='v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?(-[0-9]+-g[0-9a-f]+)?'
+# describe suffix. A build that reaches no v*.*.* tag (source tarball,
+# shallow clone) has the Meson project version instead, which has no leading
+# v; see core/include/meson.build. (C15-03)
+VER_CORE='v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?(-[0-9]+-g[0-9a-f]+)?'
 VER_RE="^${VER_CORE}\$"
 "$BIN" --version >"${WORK}/ver.out" 2>"${WORK}/ver.err" ||
   fail "vmaf --version exited non-zero"

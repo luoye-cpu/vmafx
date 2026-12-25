@@ -39,7 +39,8 @@ end-to-end transcript pin can guard those.
   - `test_vmaf_roi_usage.sh` and `test_vmaf_vpl_usage.sh` — the hand-written
     `vmaf_roi` and `vmaf_vpl` usage blocks, as two separate tests so the roi
     golden is a real PASS in every build; the vpl test skips (exit 77)
-    outside Linux SYCL builds and is verified by the Ubuntu SYCL lanes.
+    outside Linux SYCL builds. No CI lane builds `vmaf_vpl` and runs this
+    suite, so today only a local Linux SYCL build checks its golden.
   - `test_vmaf_per_shot.sh` — the `vmaf-perShot` usage block, on both its
     `--help` (stdout, exit 0) and no-args (stderr, exit 1) paths. This one
     test sits in the `slow` suite, where the sidecar smoke it extends already
@@ -60,7 +61,8 @@ end-to-end transcript pin can guard those.
   must regenerate it.
 - The `vmaf --version` output is pinned as a format (semver optionally
   followed by the `-<N>-g<sha>` describe suffix), not a value — the value
-  changes with every commit.
+  changes with every commit. The leading `v` is optional: a build that
+  reaches no version tag reports the Meson project version, which has none.
 
 ## Alternatives considered
 
@@ -87,7 +89,8 @@ end-to-end transcript pin can guard those.
   re-run the tool with the normalised invocation and refresh
   `core/tools/test/golden/`.
 - Closes audit rows C15-01, C15-02, C15-03, C15-07, C15-09, C15-10,
-  C15-11, C15-12 and C15-13 of issue #3214. Rows C15-04/05/06 (JSON Schema,
+  C15-11 and C15-12 of issue #3214. Row C15-13 (`vmaf_vpl`) has its test, but
+  stays open until a CI lane runs it. Rows C15-04/05/06 (JSON Schema,
   XSD and CSV-column validation) stay open — they need new validation
   dependencies, which is a separate decision. Row C15-08 no longer applies:
   master's `test_vmaf_read_error_exit.sh` already greps the user-facing

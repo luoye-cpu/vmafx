@@ -8,9 +8,11 @@
 # print_usage() is a hand-written fprintf block, so nothing else guards it: a
 # wording or flag change would reach users with no test noticing. vmaf_vpl
 # ships only in Linux SYCL builds (VPL + VA-API + Level Zero), so outside
-# them this test skips (exit 77) rather than fails; the golden is verified by
-# the Ubuntu SYCL lanes. The golden embeds the VMAF_DEFAULT_MODEL_VERSION
-# default on purpose — a default-model bump must consciously regenerate it.
+# them this test skips (exit 77) rather than fails. No CI lane builds vmaf_vpl
+# and runs this suite yet, so the golden is only checked by a local Linux SYCL
+# build with libvpl and libva installed. The golden embeds the
+# VMAF_DEFAULT_MODEL_VERSION default on purpose — a default-model bump must
+# consciously regenerate it.
 #
 # Portability: the "Usage:" line embeds argv[0] and is normalised to
 # "Usage: <app> ..."; Windows CRLF is stripped on both sides.
