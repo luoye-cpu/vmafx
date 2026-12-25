@@ -1158,9 +1158,13 @@ class TestOrtGuard(unittest.TestCase):
 
     def test_consumer_declarations_fail_closed(self) -> None:
         build = ".github/workflows/build.yml"
+        # The held version must equal whatever is tracked, or a real bump turns this red.
+        tracked = json.loads((ROOT / "scripts/ci/ort-nuget-pins.json").read_text())["tracked"][
+            "cpu"
+        ]
         cases: tuple[tuple[str, Any], ...] = (
             ("undeclared ONNX Runtime cpu consumer", lambda c: c["cpu"]["held"].pop(build)),
-            ("move it to follows", lambda c: c["cpu"]["held"][build].update(version="1.30.0")),
+            ("move it to follows", lambda c: c["cpu"]["held"][build].update(version=tracked)),
             ("needs version and reason", lambda c: c["cpu"]["held"][build].update(reason=" ")),
             ("declares '1.0.0'", lambda c: c["cpu"]["held"][build].update(version="1.0.0")),
             ("no helper call", lambda c: c["gpu"]["follows"].append(build)),
