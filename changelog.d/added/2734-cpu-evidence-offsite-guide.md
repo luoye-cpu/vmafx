@@ -5,8 +5,8 @@
   the Apple-silicon machine that the evidence row also asks for) and the
   report path (`docs/hardware-reports/`), and states that these reports are
   extra evidence next to the emulated matrix — the cut does not wait for
-  them. The emulation sentence names what the emulated matrix covers and
-  names the AVX-512 dispatch as the level it does not. The
+  them. The emulation sentence says that the emulated
+  matrix is still to come and where the AVX-512 dispatch has run so far. The
   `T-TESTER-WINDOWS-NATIVE-EVIDENCE` and `T-TESTER-APPLE-SILICON-EVIDENCE`
   rows of `docs/state.md` point to it; their opening claims now match the
   tester reports they already record and they carry the reference, branch,
