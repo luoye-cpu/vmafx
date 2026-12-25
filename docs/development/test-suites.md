@@ -99,7 +99,8 @@ nothing else runs on the host. Today that is the live window harness's
 latency budget: a window whose frames are final per frame completes within
 two frame periods (33 ms at 60 fps) of the submit of its last frame
 (`test_vmafx_window_live_timing`). The budget is held for the harness's
-paced cases; the unpaced case — the backpressure case — records and prints
+paced cases and for the stalled-feeder case, whose single window must
+complete within it; the unpaced case — the backpressure case — records and prints
 its latencies without holding the budget, because an unpaced producer fills
 the engine's queue up to the in-flight bound the harness already asserts
 (held textures never exceed `vmafx_context_max_in_flight()`), so its
@@ -117,11 +118,10 @@ the host's load rather than the library (#3839).
   and two frame periods are within the budget while one nanosecond more is
   not. It refuses two planted pacing bugs (a pacer that waits one period
   from now, and a latency taken from a window's first frame). The live
-  harness itself carries `test_budget_gates_paced_only`, which plants a
-  latency inside and one over the budget and asserts the gate fails only
-  the over-budget one, and only for a paced producer in the `timing`
-  suite, so the unpaced case cannot regress into a load-flaky assertion
-  (#3839).
+  harness itself carries `test_budget_gates_paced_only`, which calls the
+  gate `check_windows()` applies to every live window (`latency_gate()`)
+  with planted latencies: only a paced producer over the budget fails, and
+  only with the clock held as in the `timing` suite (#3839).
 - **`timing` runs alone.** Run it after the other suites, one test at a
   time, on a host that does nothing else:
 
@@ -162,8 +162,9 @@ bound goes to `timing` the same way, with its arithmetic tested on a virtual
 clock in `fast`.
 
 Issue 3839 supersedes the budget for the unpaced case of
-`test_vmafx_window_live` alone. Measured at that fix's head (release build,
-budget 33.33 ms, worst latency over all runs): paced windows held the
+`test_vmafx_window_live` alone. Measured on 2026-12-16, before the `timing`
+suite ran alone in CI (#3897) and before backpressure left the engine lock
+(#3906) (release build, budget 33.33 ms, worst latency over all runs): paced windows held the
 budget under every load, the unpaced window left it only when the CPUs
 were oversubscribed — 4 CPUs with 0 busy loops on the same CPUs: paced
 21.00 ms, unpaced 9.42 ms; 4 CPUs with 8 busy loops: paced 20.47 ms,

@@ -162,7 +162,7 @@ We implement window scores with these rules.
 
 The cost named for the chosen option, a submit blocked by backpressure holding the engine lock while the completion thread waits, is removed. `vmafx_submit()` now waits for a free slot in the frame queue (`vmaf_thread_pool_wait_for_space()` in `core/src/thread_pool.c`) before it takes the engine lock, so a window whose frames are final completes while the feeder is held back. `test_window_completes_during_backpressure` in `core/test/test_vmafx_window_live.c` holds the sole worker, waits until the producer blocks on the full queue, and requires the window to complete. The latency budget of decision 9 and its measurement origin are unchanged. Found through a hosted-runner failure of the unpaced live test (issue 3902).
 
-### Status update 2026-12-16: Latency budget held for the paced producer only
+### Status update 2026-12-25: Latency budget held for the paced producer only
 
 Decision item 9's wall-clock budget is held for the paced producer only. Issue 3839 records why
 the unpaced case of `test_vmafx_window_live` is no longer held to the budget: its backlog is

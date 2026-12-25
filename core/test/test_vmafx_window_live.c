@@ -538,10 +538,10 @@ static uint64_t latency_of(const Live *live, const LiveWindow *lw)
 }
 
 /* Whether the wall-clock budget gates a producer: only a paced one, and
- * only in the `timing` suite (#3839). */
-static bool budget_applies(bool paced)
+ * only when the clock is held, as in the `timing` suite (#3839). */
+static bool budget_applies(bool clock_held, bool paced)
 {
-    return timed() && paced;
+    return clock_held && paced;
 }
 
 /* Whether the latency is within the budget; prints both when it is not. */
@@ -557,6 +557,13 @@ static bool within_budget_or_print(uint64_t latency)
     return false;
 }
 
+/* The whole latency gate of check_windows(): true when the budget does not
+ * apply to the producer, else whether the latency is within it. */
+static bool latency_gate(bool clock_held, bool paced, uint64_t latency)
+{
+    return !budget_applies(clock_held, paced) || within_budget_or_print(latency);
+}
+
 static char *check_windows(const Live *live, VmafxContext *offline)
 {
     VlLedger ledger = {{0, 0}, 0, 0}; /* clock windows, windows submitted ahead */
@@ -568,7 +575,7 @@ static char *check_windows(const Live *live, VmafxContext *offline)
      * budget at 22.76 and 23.95 ms of the 33.33 ms while the unpaced case
      * failed on the same base. The unpaced case is the backpressure case:
      * its latencies are recorded and printed below, not held to the clock. */
-    const bool budget = budget_applies(live->paced);
+    const bool clock_held = timed();
     for (unsigned w = 0; w < live->n_windows; w++) {
         const LiveWindow *const lw = &live->windows[w];
         mu_assert("every window completes", lw->done_ns != 0 && lw->result.status == VMAFX_OK);
@@ -578,7 +585,7 @@ static char *check_windows(const Live *live, VmafxContext *offline)
             const uint64_t latency = latency_of(live, lw);
             vl_record(&ledger, lw->ahead, latency);
             mu_assert("within two frame periods of the submit of its last frame",
-                      !budget || within_budget_or_print(latency));
+                      latency_gate(clock_held, live->paced, latency));
         }
     }
     mu_assert("live windows were measured", ledger.measured >= 8u);
@@ -588,9 +595,9 @@ static char *check_windows(const Live *live, VmafxContext *offline)
                   "at most %u of %u\n",
                   live->n_threads, live->paced ? "paced" : "unpaced", live->n_windows,
                   ledger.measured, (double)ledger.worst[1] / 1e6, (double)ledger.worst[0] / 1e6,
-                  budget      ? "held" :
-                  live->paced ? "not held: timing suite" :
-                                "not held: unpaced producer",
+                  budget_applies(clock_held, live->paced) ? "held" :
+                  live->paced                             ? "not held: timing suite" :
+                                                            "not held: unpaced producer",
                   live->worst_in_flight, live->max_in_flight);
     return NULL;
 }
@@ -1557,20 +1564,20 @@ static char *test_fence_wait_forever_and_long_timeouts(void)
     return NULL;
 }
 
-/* Regression for #3839, planted failures: an over-budget latency fails
- * the gate through within_budget_or_print(), which prints the measured
- * latency and the budget to the log, and the budget gates a paced
- * producer only — the unpaced gate stays closed whatever the suite, so
- * an unpaced backlog on a loaded runner cannot fail the test. */
+/* Regression for #3839: the gate check_windows() applies to every live
+ * window, with planted latencies. An unpaced producer passes over the
+ * budget even with the clock held; a paced one fails there, and only
+ * there. The planted failure prints its latency, so it is announced. */
 static char *test_budget_gates_paced_only(void)
 {
-    mu_assert("the budget never gates an unpaced producer", !budget_applies(false));
-    mu_assert("the budget gates a paced producer only in the timing suite",
-              budget_applies(true) == timed());
-    mu_assert("a planted latency inside the budget passes the gate",
-              within_budget_or_print(VL_BUDGET_NS / 2));
-    mu_assert("a planted latency over the budget fails the gate",
-              !within_budget_or_print(VL_BUDGET_NS * 2));
+    const uint64_t within = VL_BUDGET_NS / 2;
+    const uint64_t over = VL_BUDGET_NS * 2;
+    mu_assert("unpaced, clock held: over the budget passes", latency_gate(true, false, over));
+    mu_assert("unpaced, clock not held: over the budget passes", latency_gate(false, false, over));
+    mu_assert("paced, clock not held: over the budget passes", latency_gate(false, true, over));
+    mu_assert("paced, clock held: within the budget passes", latency_gate(true, true, within));
+    (void)fprintf(stderr, "  planted latency, the next line is expected:\n");
+    mu_assert("paced, clock held: over the budget fails", !latency_gate(true, true, over));
     return NULL;
 }
 
