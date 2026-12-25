@@ -47,16 +47,19 @@ CONFIGMAP_DATA_LIMIT = 1024 * 1024
 CHART_TEMPLATES = REPO_ROOT / "deploy" / "helm" / "vmafx" / "templates"
 NODE_BUILD_STEP = "Build vmafx-node image (cpu variant, e2e tag)"
 SERVER_BUILD_STEP = "Build vmafx-server image (cpu variant, e2e tag)"
-IMAGE_NAMES = (
-    "ghcr.io/vidiko/vmafx-operator:e2e-test",
-    "ghcr.io/vidiko/vmafx-node:e2e-test",
-    "ghcr.io/vidiko/vmafx-server:e2e-test",
-    "ghcr.io/vidiko/vmafx-controller:e2e-test",
-    "ghcr.io/vidiko/vmafx-e2e-driver:e2e-test",
+# The images the workflow builds and loads into kind, all under one local tag.
+LOADED_REPOSITORIES = (
+    "ghcr.io/vidiko/vmafx-operator",
+    "ghcr.io/vidiko/vmafx-node",
+    "ghcr.io/vidiko/vmafx-server",
+    "ghcr.io/vidiko/vmafx-controller",
+    "ghcr.io/vidiko/vmafx-e2e-driver",
 )
+LOADED_TAG = "e2e-test"
+IMAGE_NAMES = tuple(f"{repository}:{LOADED_TAG}" for repository in LOADED_REPOSITORIES)
 # The chart's default repositories name the published release images; the
 # cases point the chart at the loaded images by repository.
-IMAGE_REPOSITORIES = frozenset(name.rsplit(":", 1)[0] for name in IMAGE_NAMES)
+IMAGE_REPOSITORIES = frozenset(LOADED_REPOSITORIES)
 # The workflow step that builds each loaded image, in IMAGE_NAMES order.
 BUILD_STEP_IMAGES = (
     ("Build vmafx-operator image (e2e tag)", IMAGE_NAMES[0]),
@@ -354,7 +357,7 @@ class E2ERuntimeContractTest(unittest.TestCase):
                 source = dockerfile.read_text(encoding="utf-8")
                 self.assertIn("--fatal-warnings", source)
                 self.assertIn("tee /tmp/ffmpeg-build.log", source)
-                self.assertIn("check-ffmpeg-build-warnings.sh", source)
+                self.assertIn("grep -Ei '(^|[[:space:]])warning([[:space:]#:])'", source)
                 # The message differs by builder because the scope does. What is
                 # pinned is that a matched warning aborts the build, not one
                 # exact sentence.
@@ -366,15 +369,14 @@ class E2ERuntimeContractTest(unittest.TestCase):
         # files this fork patches rather than all of upstream. Upstream's own
         # diagnostics under one distro's compiler are not a line this fork can
         # hold. The narrowing is only safe while the file list is derived and
-        # non-empty: an empty list would turn the scanner into a gate that always
+        # non-empty: an empty list would turn the grep into a gate that always
         # passes. Both halves are pinned so the scoping cannot decay into a
         # vacuous check.
         for dockerfile in (ROOT_DOCKERFILE, NODE_DOCKERFILE, DEV_CONTAINERFILE):
             with self.subTest(scoped=dockerfile.name):
                 scoped = dockerfile.read_text(encoding="utf-8")
                 self.assertIn("ffmpeg-patches/*.patch", scoped)
-                self.assertIn("check-ffmpeg-build-warnings.sh", scoped)
-                self.assertIn("/tmp/ffmpeg-patched-files.txt", scoped)  # noqa: S108  # nosec B108
+                self.assertIn("grep -Ff /tmp/ffmpeg-patched-files.txt", scoped)
                 self.assertIn("if [ ! -s /tmp/ffmpeg-patched-files.txt ]", scoped)
                 self.assertIn("derived no patched-file list", scoped)
 
