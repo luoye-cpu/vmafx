@@ -8,8 +8,9 @@
  *  The audit-first `-ENOSYS` stubs (ADR-0241) are replaced by real
  *  ROCm HIP runtime calls. The helpers mirror
  *  `core/src/cuda/kernel_template.h`'s inline helpers but are defined
- *  out of line, keeping every HIP call in one TU while consumers stay
- *  on the stable signatures.
+ *  out of line, keeping the helpers' HIP calls in this TU while their
+ *  consumers stay on the stable signatures. Feature TUs also call HIP
+ *  directly for their own kernels.
  */
 
 #include <assert.h>

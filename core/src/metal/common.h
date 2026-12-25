@@ -15,9 +15,10 @@ extern "C" {
 
 /*
  * Created by ADR-0361 / T8-1 (mirrors the HIP creation, ADR-0212);
- * common.mm, picture_metal.mm, picture_import.mm, kernel_template.mm and
- * dispatch_strategy.c are the live Metal runtime (Objective-C++ with ARC,
- * ADR-0420), and feature/metal/<feature>_metal.mm are the feature hosts.
+ * common.mm, picture_metal.mm, picture_import.mm and kernel_template.mm
+ * (Objective-C++ with ARC, ADR-0420) plus the plain C dispatch_strategy.c
+ * are the live Metal runtime, and feature/metal/<feature>_metal.mm are the
+ * feature hosts.
  */
 
 typedef struct VmafMetalContext VmafMetalContext;

@@ -32,10 +32,10 @@
  *       table. The HIP helpers receive their runtime handles as
  *       `uintptr_t` (see the lifecycle struct below), so the bodies
  *       call HIP directly; keeping them non-inline concentrates the
- *       HIP calls in one place.
- *    2. Splitting declaration from definition keeps the HIP calls in
- *       one TU and every consumer on stable signatures, so a body
- *       change does not recompile every consumer TU.
+ *       helpers' own HIP calls in one place.
+ *    2. Splitting declaration from definition keeps those calls in
+ *       kernel_template.c and every consumer on stable signatures, so
+ *       a body change does not recompile every consumer TU.
  *
  *  The T7-10b runtime PR (ADR-0212; ADR-0241 for the stubs it replaced)
  *  replaced the -ENOSYS bodies with real HIP calls; the struct shape and
