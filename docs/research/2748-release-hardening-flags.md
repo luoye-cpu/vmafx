@@ -226,9 +226,18 @@ Every release path now names the profile:
 | `docker/Dockerfile.controller` | `vmaf-builder` setup; staged CLI rpath cleared |
 | `docker/Dockerfile.production-gpu` | `builder-cuda13` and `builder-rocm10` setups; staged CLI rpath cleared |
 | `docker/Dockerfile.tester` | cpu, sycl (icx), cuda, hip setups (keeps its build-tree layout) |
+| `Dockerfile.go-server` | `vmaf-builder` setup; staged CLI rpath cleared (server image) |
+| `.github/workflows/docker-publish-*.yml` | recovery overlays take the profile with the recipe |
 | `scripts/ci/build-oneapi-libvmaf.sh` | oneAPI setup; staged CLI rpath cleared; patchelf fail-closed |
 | `scripts/ci/build-wheel-libvmafx.py` | Linux-only `--native-file` (Windows/macOS wheels out of scope) |
 | `.github/workflows/supply-chain.yml` | checker step on the staged artifacts (x86_64 and arm64) |
+
+Not covered: the SYCL feature translation units are compiled by `icpx` in
+Meson custom targets (`sycl_common_args` in `core/src/meson.build`), which the
+native file's compile arguments do not reach, so their host objects get
+neither fortify nor the stack protector from it. The checker runs on the
+native bundle's `vmaf`, `libvmaf` and `libvmafx` files only, not on images,
+wheels or `libzimg.so.2`.
 
 Out of scope, as the issue's "Not covered" section says: Windows (MSVC has
 its own flag surface), macOS (no glibc fortify) and the arm64 *bundle
