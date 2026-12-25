@@ -8,7 +8,7 @@ area: gates
 <!-- markdownlint-disable MD013 MD060 -->
 # FFmpeg patches surface check (ADR-0409, ADR-2166)
 
-Script: `scripts/ci/ffmpeg-patches-surface-check.sh`. Full mode = CI gate (tree checks + PR-body/diff check). `--surface-only` = tree checks alone, local hook. `--skip-invariants` = PR-body/diff stages alone, only the PR-body-input selection test (issue #3457): the tree scans are the seconds of real work that outran that test's 12 s hang budget, and the flag narrows what is checked, never how the fd-0 answer is reached; CI never passes it (`SkipInvariantsModeTests.test_no_automation_passes_skip_invariants` pins that).
+Script: `scripts/ci/ffmpeg-patches-surface-check.sh`. Full mode = CI gate (tree checks + PR-body/diff check). `--surface-only` = tree checks alone, local hook.
 
 ## Tree checks
 
@@ -34,6 +34,13 @@ Retired-name patterns: script only, one per function. Never copy here.
 - Framework `pre-commit run` stashes unstaged edits -> hook reads staged content.
 - Native mode (`VMAFX_NATIVE_HOOKS=1`): no run at commit; pre-push runs hook ([pre-commit hooks](../../../docs/development/pre-commit-hooks.md)).
 - PR-body opt-out + merge-base diff check: CI only (needs PR body and `origin/master`).
+
+## Tests
+
+- Fixture-only execution (`scripts/ci/tests/test_ffmpeg_patches_surface_check.py`): `_run_script` test runs execute inside `_prepare_temp_worktree` fixture (`REPO_ROOT` set to fixture root; omitted only in subdirectory `git rev-parse --show-toplevel` fallback test); `RealCheckoutGuardTests` exercises planted guard refusals.
+- Runtime checkout guard (`_refuse_real_checkout` in `_run_script`): resolves `script`, `cwd`, + `extra["REPO_ROOT"]` when present via `Path.resolve()` -> `Path.is_relative_to(ROOT.resolve())` raises `AssertionError` naming argument on `ROOT` or path inside `ROOT`.
+- Guard coverage (`RealCheckoutGuardTests`): planted `AssertionError` cases (`cwd=ROOT`, `cwd=ROOT / "scripts"`, `SCRIPT`, `REPO_ROOT=str(ROOT)`), accepted fixture run, sibling-prefix boundary (`repo` vs `repo-sibling`), + ambient `BASE_SHA`/`HEAD_SHA` scrub.
+- Environment scrub (`_clean_env`): drops `GIT_*` + `SCRIPT_INPUT_VARS` before applying `extra` -> CI job `BASE_SHA`/`HEAD_SHA` never reach fixture runs; general Git fixture rules -> [git-fixture-isolation.md](git-fixture-isolation.md).
 
 ## References
 
