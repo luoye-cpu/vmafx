@@ -68,6 +68,38 @@ The scanner returns 0 for a clean scan, 1 for findings or unused exceptions,
 and 2 for missing inputs, invalid exceptions, or a negative control that failed
 to detect a planted rule.
 
+## Results axe cannot decide
+
+pa11y marks a result `runnerExtras.needsFurtherReview` when axe lists it as
+incomplete rather than as a violation. For `color-contrast` only, such a result
+is advisory: the check counts it, prints the count for each page and palette and
+in the final line, and does not fail. A confirmed `color-contrast` violation, an
+undecided result of any other rule, and a result without the marker still fail.
+
+The reason is that axe cannot work out the background behind these elements. On
+2026-12-25 every such node on the six scans was measured in both palettes: the
+text colour against each screenshot pixel behind its glyphs. The lowest ratios:
+
+| Elements | axe reason | Lowest light / dark |
+| --- | --- | --- |
+| hero heading (large text) | gradient | 17.2 / 15.9 |
+| hero paragraphs and links | gradient | 10.6 / 9.9 |
+| KaTeX formulas | overlap, short or non-BMP text | 17.9 / 14.9 |
+| navigation entries | partly covered | 17.9 / 14.9 |
+| SVG chart labels | image background, short text | 7.1 / 6.4 |
+| search suggestion | overlap | 7.6 / 8.8 (was 2.6 / 4.1) |
+
+The search suggestion was a real defect; `docs/stylesheets/vmafx.css` now gives
+it the secondary text colour. Elements behind the open search overlay are
+measured on the home page without it.
+
+An advisory result is not a pass. A new low-contrast text on a gradient or a
+chart would land in this list too, so when a count grows or a style changes,
+check by hand: open the page in Chrome in both palettes, run the axe DevTools
+extension or inspect the element, read the text colour, pick the darkest and
+lightest pixel behind the text, and compare them with a contrast calculator.
+Text needs 4.5:1, or 3:1 from 24 px (18.66 px bold).
+
 ## Exceptions
 
 Fix a finding rather than listing it. When a deviation cannot be fixed in this
@@ -85,11 +117,8 @@ change, add one entry to `scripts/docs/accessibility-allowlist.json`:
 
 Every entry needs a reason and an expiry date. An optional `"scope": "incomplete"`
 limits an exception to axe results that need review; an actual violation at the
-same selector still fails. Results that axe cannot determine automatically remain
-findings unless an exact, dated exception applies; an incomplete result does not
-prove either a contrast violation or a passing contrast ratio. The checker fails
-on an expired entry and on an entry that matches no issue, so the list cannot
-silently rot.
+same selector still fails. The checker fails on an expired entry and on an entry
+that matches no issue, so the list cannot silently rot.
 The home hero keeps its gradient: axe cannot calculate contrast over that
 background. Its dated exceptions record measured foreground-to-stop contrast
 ratios, rather than flattening the design to satisfy the scanner. The

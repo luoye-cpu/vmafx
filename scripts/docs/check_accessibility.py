@@ -5,6 +5,8 @@
 
 WCAG 2.1 A/AA plus axe's WCAG 2.2 AA target-size rule run in both palettes.
 Warnings and notices are retained. Dated, exact-selector exceptions must match.
+A color-contrast result axe itself could not decide is advisory: counted and
+printed per page and palette, not a finding.
 The fixture must detect every planted rule before site results can be trusted.
 """
 
@@ -14,6 +16,7 @@ import argparse
 import json
 import sys
 import tempfile
+from collections import Counter
 from contextlib import contextmanager
 from datetime import date
 from functools import partial
@@ -59,6 +62,10 @@ STANDARD = "WCAG2AA"
 # These ids have only best-practice tags in the locked axe-core 4.13.0.
 # Retain and print them; WCAG warnings/notices still fail the gate.
 ADVISORY_RULES = frozenset(("aria-dialog-name", "landmark-unique"))
+# The one rule whose undecided results do not fail: axe cannot work out the
+# background behind gradients, SVG charts, KaTeX and partly covered text.
+# docs/development/accessibility.md records the measured ratios.
+UNDECIDED_ADVISORY_RULE = "color-contrast"
 TIMEOUT_SECONDS = 120
 
 
@@ -140,14 +147,28 @@ def needs_review(issue: dict[str, object]) -> bool:
     return isinstance(extras, dict) and extras.get("needsFurtherReview") is True
 
 
+def matching_exception(
+    key: tuple[str, str, str], issue: dict[str, object], exceptions: list[dict[str, str]]
+) -> int | None:
+    for index, exception in enumerate(exceptions):
+        if (exception["page"], exception["rule"], exception["selector"]) == key and (
+            exception.get("scope") != "incomplete" or needs_review(issue)
+        ):
+            return index
+    return None
+
+
 def filter_issues(
     results: dict[str, list[dict[str, object]]],
     pages: tuple[str, ...],
     exceptions: list[dict[str, str]],
     used: set[int],
+    undecided: Counter[str] | None = None,
 ) -> list[str]:
+    """Return the findings; count advisory undecided contrast per page."""
     findings: list[str] = []
     seen: set[str] = set()
+    counts: Counter[str] = Counter() if undecided is None else undecided
     for url, issues in results.items():
         page = page_for(url, pages)
         if page is None:
@@ -159,22 +180,16 @@ def filter_issues(
             if key[1] in ADVISORY_RULES:
                 print(f"docs-accessibility: advisory: {page}: {key[1]} at {key[2]}")
                 continue
-            matched = next(
-                (
-                    index
-                    for index, exception in enumerate(exceptions)
-                    if (exception["page"], exception["rule"], exception["selector"]) == key
-                    and (exception.get("scope") != "incomplete" or needs_review(issue))
-                ),
-                None,
-            )
-            if matched is None:
+            matched = matching_exception(key, issue, exceptions)
+            if matched is not None:
+                used.add(matched)
+            elif key[1] == UNDECIDED_ADVISORY_RULE and needs_review(issue):
+                counts[page] += 1
+            else:
                 findings.append(
                     f"{page}: {key[1] or 'page-load'} at {key[2]}: "
                     f"{issue.get('message', 'no message')}"
                 )
-            else:
-                used.add(matched)
     findings.extend(f"{page}: missing pa11y result" for page in pages if page not in seen)
     return findings
 
@@ -274,12 +289,13 @@ def scan(
     used: set[int],
     directory: Path,
     dark: bool,
+    undecided: Counter[str] | None = None,
 ) -> tuple[list[str], dict[str, object]]:
     config = write_config(directory, urls, dark, chrome)
     report = run_pa11y(pa11y_ci, node, config)
     results = report["results"]
     assert isinstance(results, dict)
-    findings = filter_issues(results, pages, exceptions, used)
+    findings = filter_issues(results, pages, exceptions, used, undecided)
     return findings, report
 
 
@@ -321,12 +337,24 @@ def check_fixture(args: argparse.Namespace, directory: Path) -> None:
         )
 
 
+def report_undecided(palette: str, counts: Counter[str]) -> int:
+    for page, count in sorted(counts.items()):
+        print(
+            f"docs-accessibility: advisory: {palette}: {page}: "
+            f"{count} color-contrast result(s) axe could not decide"
+        )
+    return sum(counts.values())
+
+
 def check_site(
     args: argparse.Namespace, directory: Path, exceptions: list[dict[str, str]], used: set[int]
-) -> list[str]:
+) -> tuple[list[str], int]:
     findings: list[str] = []
+    total = 0
     with serve_site(args.site) as base_url:
         for dark in (False, True):
+            palette = "dark" if dark else "light"
+            counts: Counter[str] = Counter()
             site_findings, _ = scan(
                 args.pa11y_ci,
                 args.node,
@@ -337,9 +365,11 @@ def check_site(
                 used,
                 directory,
                 dark=dark,
+                undecided=counts,
             )
-            findings.extend(f"{'dark' if dark else 'light'}: {item}" for item in site_findings)
-    return findings
+            findings.extend(f"{palette}: {item}" for item in site_findings)
+            total += report_undecided(palette, counts)
+    return findings, total
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -354,7 +384,7 @@ def main(argv: list[str] | None = None) -> int:
         with tempfile.TemporaryDirectory(prefix="docs-a11y-") as tmp:
             directory = Path(tmp)
             check_fixture(args, directory)
-            findings = check_site(args, directory, exceptions, used)
+            findings, undecided = check_site(args, directory, exceptions, used)
         for index, exception in enumerate(exceptions):
             if index not in used:
                 findings.append(
@@ -381,7 +411,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(
         f"docs-accessibility: OK ({len(PAGES)} pages + live search light+dark, "
-        f"{len(exceptions)} exception(s), {len(PLANTED_RULES)} planted rules detected)"
+        f"{len(exceptions)} exception(s), {len(PLANTED_RULES)} planted rules detected, "
+        f"{undecided} advisory undecided color-contrast result(s))"
     )
     return 0
 

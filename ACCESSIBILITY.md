@@ -71,6 +71,9 @@ Verified by reading the sources, not by testing with assistive technology:
   real search dialog with visible `psnr` results, served over local HTTP, in
   both palettes. The scan includes WCAG 2.2 `target-size`, warnings and notices.
   It is not a conformance claim or a substitute for a manual pass.
+- Color-contrast results that axe cannot decide are printed and counted but do
+  not fail the check; see
+  [the measured ratios](docs/development/accessibility.md#results-axe-cannot-decide).
 - The home hero gradient needs manual contrast calculation because axe cannot
   calculate its background. Dated exceptions record foreground-to-gradient-stop
   ratios in `scripts/docs/accessibility-allowlist.json`.

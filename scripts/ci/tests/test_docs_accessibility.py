@@ -114,6 +114,13 @@ class Configuration(TemporaryFiles):
                     connection.close()
 
 
+def luminance(color: str) -> float:
+    srgb_threshold = 0.04045
+    channels = [int(color[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+    linear = [v / 12.92 if v <= srgb_threshold else ((v + 0.055) / 1.055) ** 2.4 for v in channels]
+    return sum(v * weight for v, weight in zip(linear, (0.2126, 0.7152, 0.0722), strict=True))
+
+
 class HeroContrast(unittest.TestCase):
     def test_gradient_contrast_evidence_matches_current_stylesheet(self) -> None:
         css = (ROOT / "docs/stylesheets/vmafx.css").read_text(encoding="utf-8")
@@ -157,6 +164,26 @@ class HeroContrast(unittest.TestCase):
                         self.assertGreaterEqual(
                             (luminance(rgb(foreground)) + 0.05) / (luminance(sample) + 0.05), 4.5
                         )
+
+
+class SearchSuggestionContrast(unittest.TestCase):
+    def test_suggestion_tone_reaches_text_contrast_in_both_schemes(self) -> None:
+        css = (ROOT / "docs/stylesheets/vmafx.css").read_text(encoding="utf-8")
+        rule = re.search(r"^\.md-search__suggest \{\s*color: var\((--[\w-]+)\);", css, re.M)
+        self.assertIsNotNone(rule)
+        for scheme in ("default", "slate"):
+            blocks = re.findall(
+                rf'^\[data-md-color-scheme="{scheme}"\] \{{(.*?)^\}}', css, re.M | re.S
+            )
+            tokens = dict(re.findall(r"(--[\w-]+): ([^;]+);", "".join(blocks)))
+            colors = []
+            for name in (rule[1], "--md-default-bg-color"):
+                value = tokens[name]
+                while value.startswith("var("):
+                    value = tokens[value[4:-1]]
+                colors.append(value)
+            high, low = sorted((luminance(color) for color in colors), reverse=True)
+            self.assertGreaterEqual((high + 0.05) / (low + 0.05), 4.5, (scheme, colors))
 
 
 def fake_pa11y(returncode: int, stdout: str, stderr: str = ""):
@@ -436,6 +463,40 @@ class Main(TemporaryFiles):
         rc, output, _ = self.invoke([self.report(True), self.report(issues=[issue]), self.report()])
         self.assertEqual(rc, 0)
         self.assertIn("1 exception(s)", output)
+
+    def contrast_issue(self, needs_review: bool | None, rule: str) -> dict[str, object]:
+        issue: dict[str, object] = {"code": rule, "selector": "p", "message": "contrast"}
+        if needs_review is not None:
+            issue["runnerExtras"] = {"needsFurtherReview": needs_review}
+        return issue
+
+    def scan_one(self, issue: dict[str, object]) -> tuple[int, str]:
+        reports = [self.report(True), self.report(issues=[issue]), self.report()]
+        rc, output, _ = self.invoke(reports)
+        return rc, output
+
+    def test_undecided_contrast_is_counted_and_advisory(self) -> None:
+        rc, output = self.scan_one(self.contrast_issue(True, "color-contrast"))
+        self.assertEqual(rc, 0)
+        self.assertIn(
+            "advisory: light: index.html: 1 color-contrast result(s) axe could not decide", output
+        )
+        self.assertIn("1 advisory undecided color-contrast result(s)", output)
+
+    def test_confirmed_contrast_exits_one(self) -> None:
+        rc, output = self.scan_one(self.contrast_issue(False, "color-contrast"))
+        self.assertEqual(rc, 1)
+        self.assertIn("light: index.html: color-contrast", output)
+
+    def test_undecided_result_of_another_rule_exits_one(self) -> None:
+        rc, output = self.scan_one(self.contrast_issue(True, "aria-valid-attr-value"))
+        self.assertEqual(rc, 1)
+        self.assertIn("light: index.html: aria-valid-attr-value", output)
+
+    def test_contrast_without_the_review_marker_exits_one(self) -> None:
+        rc, output = self.scan_one(self.contrast_issue(None, "color-contrast"))
+        self.assertEqual(rc, 1)
+        self.assertIn("light: index.html: color-contrast", output)
 
     def test_missing_search_result_exits_one(self) -> None:
         report = self.report()
