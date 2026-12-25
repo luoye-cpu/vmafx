@@ -235,6 +235,65 @@ class FFmpegWorkflowContract(unittest.TestCase):
                 self.assertNotIn("grep -Ff /tmp/ffmpeg-patched-files.txt", source)
                 self.assertNotIn("ffmpeg-warnings.txt", source)
 
+    def test_vmafx_filter_warning_gate_on_sample_build_logs(self) -> None:
+        """Run the job's own gate block: warnings and a failed scan both fail the step."""
+        build = _run(_step(_job(self.workflow, "filter"), "Build FFmpeg with the vmafx filter"))
+        block = re.search(
+            r"(?ms)^status=0\nbash [^\n]*check-ffmpeg-build-warnings\.sh.*?^fi$", build
+        )
+        self.assertIsNotNone(block, "filter build has no warning gate block")
+        assert block is not None
+        line = next((entry for entry in build.splitlines() if entry.strip()), "")
+        self.assertEqual(line, "set -euo pipefail", "filter build has no strict mode")
+        gate = line + "\n" + block.group(0) + "\n"
+        warnings = "FATAL: FFmpeg emitted compiler warnings"
+        unread = "FATAL: the warning scan failed to read the build log"
+        cases = {
+            "gcc warning": (
+                "libavfilter/vf_vmafx.c:211:13: warning: unused variable 'n' [-Wunused-variable]\n",
+                warnings,
+            ),
+            "clang warning": (
+                "libavfilter/vf_vmafx.c:88:5: warning: implicit conversion loses "
+                "integer precision\n1 warning generated.\n",
+                warnings,
+            ),
+            "linker warning": (
+                "/usr/bin/ld: warning: libvmafx.so: missing .note.GNU-stack\n",
+                warnings,
+            ),
+            "upper-case line start": ("WARNING: unknown option ignored\n", warnings),
+            "numbered diagnostic": ("vf_vmafx.c(12): warning #177: variable unused\n", warnings),
+            "clean build": ("CC\tlibavfilter/vf_vmafx.o\nLD\tffmpeg_g\nSTRIP\tffmpeg\n", None),
+            "empty log": ("", None),
+            "option name only": ("configure --fatal-warnings --enable-libvmafx\n", None),
+            "word inside a path": ("CC\tlibavutil/warning_helper.o\n", None),
+            "missing log": (None, unread),
+        }
+        for case, (log, fatal) in cases.items():
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
+                if log is not None:
+                    Path(temporary, "ffmpeg-build.log").write_text(log, encoding="utf-8")
+                result = run_command(
+                    [BASH, "-c", gate],
+                    allowed_executables=(BASH,),
+                    cwd=temporary,
+                    env={
+                        **os.environ,
+                        "GITHUB_WORKSPACE": str(ROOT),
+                        "RUNNER_TEMP": temporary,
+                        "LC_ALL": "C",
+                    },
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout_seconds=60,
+                )
+                output = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 0 if fatal is None else 1, output)
+                for message in (warnings, unread):
+                    self.assertEqual(message in result.stderr, message == fatal, output)
+
     def test_msvc_leg_builds_the_series_against_the_static_msvc_install(self) -> None:
         # ADR-2783: the configured release with the whole series, cl.exe through
         # FFmpeg's configure, linked against vmaf.lib / vmafx.lib (ADR-2752).

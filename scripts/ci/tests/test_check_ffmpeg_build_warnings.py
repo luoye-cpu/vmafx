@@ -99,6 +99,19 @@ class WarningScannerTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(result.stdout, "")
 
+    def test_nul_byte_in_the_log_hides_no_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            log = directory / "ffmpeg-build.log"
+            log.write_bytes(b"CC\tx.o\0\nlibavfilter/vf_libvmaf.c:1: warning: x\n")
+            patched = directory / "ffmpeg-patched-files.txt"
+            patched.write_text("libavfilter/vf_libvmaf.c\n", encoding="utf-8")
+            for args in ((str(log),), (str(log), str(patched))):
+                with self.subTest(arguments=len(args)):
+                    result = self.run_scanner(*args)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn("vf_libvmaf.c:1: warning: x", result.stdout)
+
     def test_empty_or_missing_filter_is_a_scan_error(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
