@@ -23,6 +23,8 @@ Fail-closed contract:
   the gate fails closed (exit code 1) unless --allow-missing-provider is passed.
 - If onnxruntime silently falls back to CPU for the target session, the gate
   detects the provider mismatch and fails closed.
+- If the target provider fails during run(), the error fails the gate: every
+  session is created with ONNX Runtime's retry on the CPU provider turned off.
 - If numerical delta exceeds tolerance, the gate fails closed.
 - The transnet_v2 probe fails closed on every failure except the one named CUDA
   ScatterND gap recorded in TRANSNET_V2_SCATTERND_GAP.
@@ -144,16 +146,22 @@ def session_provider_options(provider: str) -> dict[str, int]:
 
 
 def create_session(model_path: Path, provider: str) -> ort.InferenceSession:
-    """Create an ONNX Runtime inference session pinned to a single provider."""
+    """Create an ONNX Runtime inference session pinned to a single provider.
+
+    ONNX Runtime retries a failed run() on the CPU provider and returns
+    normally. That would compare CPU with CPU and pass, so the retry is off.
+    """
     opts = ort.SessionOptions()
     opts.inter_op_num_threads = 1
     opts.intra_op_num_threads = 1
-    return ort.InferenceSession(
+    sess = ort.InferenceSession(
         str(model_path),
         sess_options=opts,
         providers=[provider],
         provider_options=[session_provider_options(provider)],
     )
+    sess.disable_fallback()
+    return sess
 
 
 def run_session_inference(

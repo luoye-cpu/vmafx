@@ -6,5 +6,6 @@
   execute probe — the CUDA leg binds but its `ScatterND` node fails at Run time on 1.31.1
   (`element_type 6 not implemented for ScatterND operator`, ONNX element type 6 being int32) — and that one named failure is
   recorded as an expected provider gap instead of failing the gate, while any other `transnet_v2`
-  failure still fails. The JSON and Markdown summaries name the TF32 mode and the per-model provider gaps
+  failure still fails. A provider failure during `run()` fails the gate too: ONNX Runtime's retry on the
+  CPU provider, which compared the CPU with itself and passed, is off. The JSON and Markdown summaries name the TF32 mode and the per-model provider gaps
   ([gate tests](ai/tests/test_tiny_ai_cross_device_parity_gate.py)).

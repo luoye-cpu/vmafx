@@ -524,10 +524,9 @@ local GPUs ([#2947](https://github.com/vidiko/vmafx/issues/2947), comment
   models, drifting 4.7e-04 to 3.9e-02 at CI-like batch sizes. The parity gate
   therefore creates every CUDA session with the provider option `use_tf32=0`,
   which puts all 24 models back inside the bound (worst 3.8e-05). The
-  session-config entry
-  `ep.cuda.use_tf32` is silently ignored by 1.31.1 — only the provider option
-  works. Opting back into TF32 means measuring a separate TF32 bound, not
-  loosening the 1e-4 bound.
+  session-config entry `ep.cuda.use_tf32` is silently ignored by 1.31.1 — only
+  the provider option works. Opting back into TF32 means measuring a separate
+  TF32 bound, not loosening the 1e-4 bound.
 - `transnet_v2` cannot execute on the CUDA EP in 1.31.1: the leg binds, but its
   ScatterND node `fork_segmentsum_scatter` raises
   `element_type 6 not implemented for ScatterND operator.` (ONNX element
@@ -538,8 +537,11 @@ local GPUs ([#2947](https://github.com/vidiko/vmafx/issues/2947), comment
   time — as an expected provider gap (`PROVIDER_GAP`); any other transnet_v2
   failure still fails the gate, and a gap-listed model that executes is
   reported as the gap closing.
-- fp16 (`smoke_fp16_v0`) and int8 models stay inside their bounds and are
-  unaffected by TF32.
+- ONNX Runtime answers some provider failures during `run()` by repeating the
+  run on the CPU EP. The gate turns that off (`disable_fallback()`), so such a
+  failure fails the case instead of comparing the CPU EP with itself.
+- fp16 (`smoke_fp16_v0`) and int8 models are unaffected by TF32: the fp16 model
+  is exact and the largest int8 difference is 7.2e-07 (`nr_metric_v1.int8`).
 
 ## History
 

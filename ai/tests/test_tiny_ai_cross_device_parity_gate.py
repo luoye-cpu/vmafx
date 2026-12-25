@@ -13,6 +13,8 @@ Covers:
 7. The CUDA use_tf32=0 provider-option pin on every session
 8. The transnet_v2 provider-gap probe (named ScatterND cause accepted, other
    failures and non-CUDA targets rejected)
+9. A provider failure during run() fails the case instead of being retried on
+   the CPU provider
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import numpy as np
+from onnxruntime.capi.onnxruntime_pybind11_state import EPFail
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -294,6 +297,62 @@ def test_create_session_wires_the_tf32_pin_into_every_provider_list() -> None:
     assert cuda_kwargs["provider_options"] == [{"use_tf32": 0}]
     assert cpu_kwargs["providers"] == ["CPUExecutionProvider"]
     assert cpu_kwargs["provider_options"] == [{}]
+
+
+def test_create_session_turns_the_cpu_retry_off() -> None:
+    """Every session the gate builds has ONNX Runtime's run() fallback disabled."""
+    with patch(
+        "scripts.ci.tiny_ai_cross_device_parity_gate.ort.InferenceSession",
+        return_value=MagicMock(),
+    ) as factory:
+        for provider in ("CUDAExecutionProvider", "CPUExecutionProvider"):
+            factory.return_value.reset_mock()
+            sess = create_session(FP32_MODEL, provider)
+            assert sess is factory.return_value
+            factory.return_value.disable_fallback.assert_called_once_with()
+            factory.return_value.enable_fallback.assert_not_called()
+
+
+class _FailingProvider:
+    """The native session of a provider that binds and then fails in run()."""
+
+    def __init__(self, native: Any) -> None:
+        self._native = native
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._native, name)
+
+    def run(self, *_args: object) -> list[np.ndarray]:
+        raise EPFail("cuDNN plan creation failed")
+
+
+def _session_failing_at_run(model_path: Path, _provider: str) -> Any:
+    """A real session, built by the gate, whose provider fails in run()."""
+    sess = create_session(model_path, "CPUExecutionProvider")
+    sess._sess = _FailingProvider(sess._sess)
+    return sess
+
+
+def test_provider_failure_during_run_is_not_retried_on_the_cpu() -> None:
+    """With the real ONNX Runtime wrapper a provider failure in run() fails both legs."""
+    with patch(
+        "scripts.ci.tiny_ai_cross_device_parity_gate.create_session",
+        side_effect=_session_failing_at_run,
+    ):
+        case = evaluate_case(
+            name="fp32",
+            model_path=FP32_MODEL,
+            precision="fp32",
+            tolerance=DEFAULT_FP32_TOLERANCE,
+            input_data=np.zeros((1, 6), dtype=np.float32),
+            ref_provider="CPUExecutionProvider",
+            target_provider="CPUExecutionProvider",
+        )
+        probe = evaluate_provider_gap(FP32_MODEL, "CPUExecutionProvider")
+    for result in (case, probe):
+        assert not result.ok
+        assert result.status == "ERROR"
+        assert "cuDNN plan creation failed" in result.note
 
 
 def test_transnet_v2_named_scatternd_failure_is_the_expected_gap() -> None:
