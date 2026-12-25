@@ -9,6 +9,7 @@ paths:
   - scripts/ci/tests/test_dockerfile_sycl_pin_single_source.py
   - scripts/ci/tests/test_suite_registry_python_default.py
   - rust-toolchain.toml
+invariant: Level Zero, formatters, mypy, Rust, clang, Dockerfile SYCL, suite Python: one owner each plus checked mirrors.
 invariant: Level Zero, ruff / black, mypy `python_version`, Rust toolchain, clang major, Dockerfile SYCL pin, suite Python default: one owner each plus checked mirrors.
 area: release
 ---
