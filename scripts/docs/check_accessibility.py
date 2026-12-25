@@ -201,8 +201,11 @@ def site_urls(base_url: str, dark: bool = False) -> tuple[str | dict[str, object
         f"check field #__palette_{palette}",
         f"wait for element body[data-md-color-scheme={scheme}] to be added",
     ]
+    pages: tuple[dict[str, object], ...] = tuple(
+        {"url": base_url + page, "actions": actions} for page in PAGES
+    )
     return (
-        *({"url": base_url + page, "actions": actions} for page in PAGES),
+        *pages,
         {"url": base_url + SEARCH_PAGE, "actions": [*actions, *SEARCH_ACTIONS]},
     )
 
