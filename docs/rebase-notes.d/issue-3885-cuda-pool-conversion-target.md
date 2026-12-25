@@ -1,0 +1,3 @@
+## Issue #3885 CUDA pool conversion-target validation (2026-12-22)
+
+When reconciling `core/src/libvmaf.c`, keep submitted-source metadata separate from processed pool geometry: conversion/scaling occurs before pair validation, and a failed first pair must not commit the source baseline or retain zimg contexts built for rejected source geometry. Preserve the exact-pool positive boundary, changed-geometry zimg retry, and non-conversion mismatch tests in `core/test/test_cuda_pic_preallocation.c`; rerun that CUDA test and the CUDA+zimg `Build / Linux Intel LLVM` lane. `docs/api/gpu.md` documents the user-visible pool contract.

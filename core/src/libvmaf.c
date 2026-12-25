@@ -116,6 +116,12 @@ __attribute__((weak)) char __libc_single_threaded = 1;
  * MSVC's documented /std:clatest C23 feature set does not include `nullptr`
  * while the required Windows build compiles this TU with cl.exe. ADR-1138. */
 
+typedef struct VmafSubmittedPictureParams {
+    unsigned w, h;
+    enum VmafPixelFormat pix_fmt;
+    unsigned bpc;
+} VmafSubmittedPictureParams;
+
 typedef struct VmafContext {
     VmafConfiguration cfg;
     VmafFeatureCollector *feature_collector;
@@ -207,12 +213,7 @@ typedef struct VmafContext {
      * two are separate so a 10-bit host input can convert to a 16-bit device
      * pool without `validate_pic_params()` rejecting it. Zero until the first
      * pair. */
-    struct {
-        unsigned w, h;
-        enum VmafPixelFormat pix_fmt;
-        unsigned bpc;
-        enum VmafPictureBufferType buf_type;
-    } input_params;
+    VmafSubmittedPictureParams input_params;
     unsigned pic_cnt;
     bool flushed;
     /* RC4 WP5 (#2142, ADR-2073): what the provenance record reads of the
@@ -3182,12 +3183,11 @@ static int threaded_read_pictures_batch(VmafContext *vmaf, VmafPicture *ref, Vma
     return upload_err | vmaf_picture_unref(ref) | vmaf_picture_unref(dist);
 }
 
-/* Pictures reaching the extractors are the same size as each other and as
- * the first frame (Netflix/vmaf cf9a6ec51b): a model's display resolution
- * scales different-sized inputs before this check, so it only fails when no
- * scaling is set or the stream changes size. */
-static int validate_pic_size(const VmafContext *vmaf, const VmafPicture *ref,
-                             const VmafPicture *dist)
+/* Conversion and display-resolution scaling run before this check. Processed
+ * pictures must match each other and the pool exactly; submitted-source
+ * geometry is checked separately in validate_pic_params(). */
+static int validate_pic_size(const VmafPicture *ref, const VmafPicture *dist, unsigned pool_w,
+                             unsigned pool_h)
 {
     if ((ref->w[0] != dist->w[0]) || (ref->h[0] != dist->h[0])) {
         vmaf_log(VMAF_LOG_LEVEL_ERROR,
@@ -3197,50 +3197,61 @@ static int validate_pic_size(const VmafContext *vmaf, const VmafPicture *ref,
                  ref->w[0], ref->h[0], dist->w[0], dist->h[0]);
         return -EINVAL;
     }
-    if ((ref->w[0] != vmaf->input_params.w) || (ref->h[0] != vmaf->input_params.h)) {
+    if ((ref->w[0] != pool_w) || (ref->h[0] != pool_h)) {
         vmaf_log(VMAF_LOG_LEVEL_ERROR,
-                 "the picture size changed from %ux%u to %ux%u; every picture "
-                 "must be the size of the first\n",
-                 vmaf->input_params.w, vmaf->input_params.h, ref->w[0], ref->h[0]);
+                 "the processed picture size %ux%u does not match the picture pool "
+                 "size %ux%u; configure the pool for the model's conversion target\n",
+                 ref->w[0], ref->h[0], pool_w, pool_h);
         return -EINVAL;
     }
     return 0;
 }
 
-static int validate_pic_params(VmafContext *vmaf, const VmafPicture *ref, const VmafPicture *dist)
+static int validate_pic_params(VmafContext *vmaf, const VmafPicture *ref, const VmafPicture *dist,
+                               const VmafSubmittedPictureParams *submitted)
 {
     const VmafPicturePrivate *ref_priv = ref->priv;
     const VmafPicturePrivate *dist_priv = dist->priv;
+    const unsigned pool_w = vmaf->pic_params.w ? vmaf->pic_params.w : ref->w[0];
+    const unsigned pool_h = vmaf->pic_params.h ? vmaf->pic_params.h : ref->h[0];
+    const enum VmafPixelFormat pool_pix_fmt =
+        vmaf->pic_params.w ? vmaf->pic_params.pix_fmt : ref->pix_fmt;
+    const unsigned pool_bpc = vmaf->pic_params.w ? vmaf->pic_params.bpc : ref->bpc;
 
-    if (!vmaf->input_params.w) {
-        vmaf->input_params.w = ref->w[0];
-        vmaf->input_params.h = ref->h[0];
-        vmaf->input_params.pix_fmt = ref->pix_fmt;
-        vmaf->input_params.bpc = ref->bpc;
-    }
-    /* Without a preallocated pool `pic_params` still describes the input; a
-     * CUDA/SYCL pool may already have set it to the model's conversion target
-     * (for example 16-bit ICtCp for HDR-VMAF), which must not be overwritten
-     * by the 10-bit host input. */
-    if (!vmaf->pic_params.w) {
-        vmaf->pic_params.w = ref->w[0];
-        vmaf->pic_params.h = ref->h[0];
-        vmaf->pic_params.pix_fmt = ref->pix_fmt;
-        vmaf->pic_params.bpc = ref->bpc;
-    }
-    vmaf->pic_params.buf_type = ref_priv->buf_type;
-    vmaf->input_params.buf_type = ref_priv->buf_type;
-
-    const int size_err = validate_pic_size(vmaf, ref, dist);
-    if (size_err)
-        return size_err;
-    if ((ref->pix_fmt != dist->pix_fmt) || (ref->pix_fmt != vmaf->input_params.pix_fmt)) {
+    if (vmaf->input_params.w &&
+        ((submitted->w != vmaf->input_params.w) || (submitted->h != vmaf->input_params.h))) {
+        vmaf_log(VMAF_LOG_LEVEL_ERROR,
+                 "the submitted picture size changed from %ux%u to %ux%u; every picture "
+                 "must be the size of the first\n",
+                 vmaf->input_params.w, vmaf->input_params.h, submitted->w, submitted->h);
         return -EINVAL;
     }
-    if ((ref->bpc != dist->bpc) || (ref->bpc != vmaf->input_params.bpc))
+    if (vmaf->input_params.w && ((submitted->pix_fmt != vmaf->input_params.pix_fmt) ||
+                                 (submitted->bpc != vmaf->input_params.bpc)))
+        return -EINVAL;
+
+    const int size_err = validate_pic_size(ref, dist, pool_w, pool_h);
+    if (size_err)
+        return size_err;
+    if ((ref->pix_fmt != dist->pix_fmt) || (ref->pix_fmt != pool_pix_fmt)) {
+        return -EINVAL;
+    }
+    if ((ref->bpc != dist->bpc) || (ref->bpc != pool_bpc))
         return -EINVAL;
     if (ref_priv->buf_type != dist_priv->buf_type)
         return -EINVAL;
+
+    /* Commit baselines only after the submitted input and processed pool pair
+     * have both passed validation, so a rejected first pair cannot poison retry. */
+    if (!vmaf->pic_params.w) {
+        vmaf->pic_params.w = pool_w;
+        vmaf->pic_params.h = pool_h;
+        vmaf->pic_params.pix_fmt = pool_pix_fmt;
+        vmaf->pic_params.bpc = pool_bpc;
+    }
+    vmaf->pic_params.buf_type = ref_priv->buf_type;
+    if (!vmaf->input_params.w)
+        vmaf->input_params = *submitted;
 
     return 0;
 }
@@ -3896,6 +3907,7 @@ static int read_pictures_dispatch_one(VmafContext *vmaf, VmafFeatureExtractorCon
  * const-qualified for every backend. Suppression cited per ADR-0278. */
 /* cppcheck-suppress constParameterPointer ; SYCL upload takes mutable pictures, see above */
 static int read_pictures_validate_and_prep(VmafContext *vmaf, VmafPicture *ref, VmafPicture *dist,
+                                           const VmafSubmittedPictureParams *submitted,
                                            unsigned index)
 {
     /* Enforce monotonically-increasing index: motion / motion2 / motion3
@@ -3906,7 +3918,7 @@ static int read_pictures_validate_and_prep(VmafContext *vmaf, VmafPicture *ref, 
     if (vmaf->have_last_index && index <= vmaf->last_index)
         return -EINVAL;
 
-    int err = validate_pic_params(vmaf, ref, dist);
+    int err = validate_pic_params(vmaf, ref, dist, submitted);
     if (err)
         return err;
     if (vmaf->check_sample_range) {
@@ -4355,6 +4367,14 @@ static int read_pictures_frame_cleanup(VmafContext *vmaf, ReadPicturesFrame *fr,
     return err;
 }
 
+/* A rejected pair must not retain zimg graphs built for its source geometry;
+ * the caller may retry with a valid pair of a different size. */
+static int read_pictures_conversion_abort(VmafContext *vmaf, ReadPicturesFrame *fr, int err)
+{
+    vmaf_conversion_state_close(&vmaf->convert);
+    return read_pictures_frame_cleanup(vmaf, fr, err);
+}
+
 /* Cleanup after threaded_read_pictures_batch waited for the SYCL upload and
  * released the host pictures. CUDA: only the device translations are left,
  * and only when they are fresh ring-buffer allocations (HW_FLAG_HOST set);
@@ -4385,15 +4405,23 @@ static int read_pictures_owned(VmafContext *vmaf, VmafPicture *ref, VmafPicture 
     ReadPicturesFrame fr = {.ref = ref, .dist = dist};
     if (vmaf->flushed)
         return read_pictures_frame_cleanup(vmaf, &fr, -EINVAL);
+    /* Conversion can resize and change format/depth. Preserve the caller's
+     * metadata for the first-input baseline and provenance before it runs. */
+    const VmafSubmittedPictureParams submitted = {
+        .w = ref->w[0],
+        .h = ref->h[0],
+        .pix_fmt = ref->pix_fmt,
+        .bpc = ref->bpc,
+    };
     /* Before validation and before any device upload: the model's
      * conversion_target (Netflix/vmaf a6c0ba6d5) changes the format the rest
      * of the call sees. */
     int err = vmaf_conversion_state_convert(&vmaf->convert, ref, dist);
     if (err)
-        return read_pictures_frame_cleanup(vmaf, &fr, err);
-    err = read_pictures_validate_and_prep(vmaf, ref, dist, index);
+        return read_pictures_conversion_abort(vmaf, &fr, err);
+    err = read_pictures_validate_and_prep(vmaf, ref, dist, &submitted, index);
     if (err)
-        return read_pictures_frame_cleanup(vmaf, &fr, err);
+        return read_pictures_conversion_abort(vmaf, &fr, err);
     err = resolve_context_fallbacks(vmaf);
     if (err)
         return read_pictures_frame_cleanup(vmaf, &fr, err);

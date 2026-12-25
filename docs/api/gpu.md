@@ -169,6 +169,15 @@ int vmaf_cuda_fetch_preallocated_picture(VmafContext *vmaf, VmafPicture *pic);
 | `HOST` | `malloc` | Allocates a fresh pageable host picture each call. | Host source; libvmaf copies through a bounce buffer. |
 | `HOST_PINNED` | `cudaMallocHost` | Allocates a fresh pinned host picture each call. | Host source with asynchronous copy overlap; the usual choice for CPU-decoded feeds. |
 
+The configured `.pic_params` must match the pictures after any model-declared
+conversion and scaling: width, height, pixel format and bit depth are checked
+before CUDA translation. A mismatch returns `-EINVAL`; the pool does not crop a
+larger processed picture. For example, an HDR model that converts 320×180
+10-bit input to 1920×1080 16-bit pictures needs a 1920×1080 16-bit pool.
+If a converted pair fails validation, it does not establish the submitted-input
+baseline or retain a zimg context for that rejected source geometry; a valid
+retry may use different source dimensions.
+
 Preallocating twice on one context returns `-EBUSY`. Pictures from a
 fetch follow the normal [ownership rule](pictures.md#the-rule-in-one-paragraph):
 after `vmaf_read_pictures()` the context owns them. The

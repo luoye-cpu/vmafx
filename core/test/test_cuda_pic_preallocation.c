@@ -24,6 +24,8 @@
 #include "libvmaf/libvmaf.h"
 #include "libvmaf/model.h"
 
+#include <errno.h>
+
 /* NOLINTBEGIN(modernize-use-nullptr): C translation unit. The fork builds C as
  * C23, where clang-tidy also proposes the `nullptr` keyword, but MSVC's
  * documented /std:clatest C23 feature set does not include `nullptr` while the
@@ -69,6 +71,47 @@ static char *feed_allocated_frames(VmafContext *vmaf)
         mu_assert("problem during vmaf_read_pictures", !err);
     }
     return NULL;
+}
+
+static char *load_non_conversion_model(VmafContext *vmaf, VmafModel **model)
+{
+    VmafModelConfig model_cfg = {0};
+    int err = vmaf_model_load(model, &model_cfg, "vmaf_v0.6.1");
+    mu_assert("problem during vmaf_model_load", !err && *model);
+    err = vmaf_use_features_from_model(vmaf, *model);
+    mu_assert("problem during vmaf_use_features_from_model", !err);
+    return NULL;
+}
+
+static char *preallocate_test_cuda_pool(VmafContext *vmaf, unsigned w, unsigned h, unsigned bpc)
+{
+    VmafCudaPictureConfiguration pic_cfg = {
+        .pic_params = {.w = w, .h = h, .bpc = bpc, .pix_fmt = VMAF_PIX_FMT_YUV420P},
+        .pic_prealloc_method = VMAF_CUDA_PICTURE_PREALLOCATION_METHOD_HOST,
+    };
+    int err = vmaf_cuda_preallocate_pictures(vmaf, pic_cfg);
+    mu_assert("problem during vmaf_cuda_preallocate_pictures", !err);
+    return NULL;
+}
+
+static int read_allocated_pair_bpc(VmafContext *vmaf, unsigned ref_w, unsigned ref_h,
+                                   unsigned dist_w, unsigned dist_h, unsigned bpc, unsigned index)
+{
+    VmafPicture ref = {0};
+    VmafPicture dist = {0};
+    int err = vmaf_picture_alloc(&ref, VMAF_PIX_FMT_YUV420P, bpc, ref_w, ref_h);
+    if (err)
+        return err;
+    err = vmaf_picture_alloc(&dist, VMAF_PIX_FMT_YUV420P, bpc, dist_w, dist_h);
+    if (err)
+        return err | vmaf_picture_unref(&ref);
+    return vmaf_read_pictures(vmaf, &ref, &dist, index);
+}
+
+static int read_allocated_pair(VmafContext *vmaf, unsigned ref_w, unsigned ref_h, unsigned dist_w,
+                               unsigned dist_h, unsigned index)
+{
+    return read_allocated_pair_bpc(vmaf, ref_w, ref_h, dist_w, dist_h, 8, index);
 }
 
 static char *test_cuda_no_init(void)
@@ -267,6 +310,58 @@ static char *test_cuda_cli_preallocate_pinned_pool(void)
     return NULL;
 }
 
+/* A rejected first pair must not commit its reference as the input baseline.
+ * The subsequent pair exactly matches the pool boundary and should be accepted. */
+static char *test_cuda_pool_boundary_after_rejected_pair(void)
+{
+    VmafContext *vmaf = NULL;
+    VmafCudaState *cu_state = NULL;
+    mu_assert_msg(init_cuda_context(&vmaf, &cu_state));
+    if (!vmaf)
+        return NULL;
+
+    mu_assert_msg(preallocate_test_cuda_pool(vmaf, 320, 180, 8));
+    VmafModel *model = NULL;
+    mu_assert_msg(load_non_conversion_model(vmaf, &model));
+    int err = read_allocated_pair(vmaf, 640, 360, 320, 180, 0);
+    mu_assert("mismatched first pair should be rejected", err == -EINVAL);
+    err = read_allocated_pair(vmaf, 320, 180, 320, 180, 0);
+    mu_assert("same-size pool boundary should be accepted after rejection", !err);
+
+    err = vmaf_read_pictures(vmaf, NULL, NULL, 0);
+    mu_assert("problem during vmaf_read_pictures flush", !err);
+    err = vmaf_close(vmaf);
+    mu_assert("problem during vmaf_close", !err);
+    err = vmaf_cuda_state_free(cu_state);
+    mu_assert("problem during vmaf_cuda_state_free", !err);
+    vmaf_model_destroy(model);
+    return NULL;
+}
+
+/* Without a conversion target, a larger input must not be cropped into the
+ * smaller preallocated CUDA pool. */
+static char *test_cuda_pool_rejects_non_conversion_size_mismatch(void)
+{
+    VmafContext *vmaf = NULL;
+    VmafCudaState *cu_state = NULL;
+    mu_assert_msg(init_cuda_context(&vmaf, &cu_state));
+    if (!vmaf)
+        return NULL;
+
+    mu_assert_msg(preallocate_test_cuda_pool(vmaf, 320, 180, 8));
+    VmafModel *model = NULL;
+    mu_assert_msg(load_non_conversion_model(vmaf, &model));
+    const int err = read_allocated_pair(vmaf, 640, 360, 640, 360, 0);
+    mu_assert("larger non-converted input must be rejected, not cropped", err == -EINVAL);
+
+    const int close_err = vmaf_close(vmaf);
+    mu_assert("problem during vmaf_close", !close_err);
+    const int state_err = vmaf_cuda_state_free(cu_state);
+    mu_assert("problem during vmaf_cuda_state_free", !state_err);
+    vmaf_model_destroy(model);
+    return NULL;
+}
+
 #ifdef HAVE_ZIMG
 /* The HDR model needs its conversion target and colorimetry before the 10-bit
  * frames are uploaded into the 16-bit pool. */
@@ -290,10 +385,37 @@ static char *load_hdr_vmaf_model(VmafContext *vmaf, VmafModel **model)
     return NULL;
 }
 
-/* A conversion_target model converts a 10-bit host input to a 16-bit target.
- * The CUDA pool must therefore be allowed to describe the target, not the
- * input, or validate_pic_params() rejects the 10-bit frames before the
- * conversion can run. This is the HDR-VMAF host-convert/upload path. */
+/* A rejected conversion must not retain the source geometry for a retry. The
+ * first converted pair has a 16:10 aspect and misses the 1080p pool; a 16:9
+ * pair then matches it. */
+static char *test_cuda_conversion_retry_rebuilds_source_geometry(void)
+{
+    VmafContext *vmaf = NULL;
+    VmafCudaState *cu_state = NULL;
+    mu_assert_msg(init_cuda_context(&vmaf, &cu_state));
+    if (!vmaf)
+        return NULL;
+
+    mu_assert_msg(preallocate_test_cuda_pool(vmaf, 1920, 1080, 16));
+    VmafModel *model = NULL;
+    mu_assert_msg(load_hdr_vmaf_model(vmaf, &model));
+    const int reject_err = read_allocated_pair_bpc(vmaf, 640, 400, 640, 400, 10, 0);
+    mu_assert("converted first pair should miss the pool boundary", reject_err == -EINVAL);
+    const int retry_err = read_allocated_pair_bpc(vmaf, 1920, 1080, 1920, 1080, 10, 0);
+    mu_assert("converted retry should rebuild for the new source geometry", !retry_err);
+
+    const int flush_err = vmaf_read_pictures(vmaf, NULL, NULL, 0);
+    mu_assert("problem during vmaf_read_pictures flush", !flush_err);
+    const int close_err = vmaf_close(vmaf);
+    mu_assert("problem during vmaf_close", !close_err);
+    const int state_err = vmaf_cuda_state_free(cu_state);
+    mu_assert("problem during vmaf_cuda_state_free", !state_err);
+    vmaf_model_destroy(model);
+    return NULL;
+}
+
+/* The converted 1920x1080/16-bit picture exactly matches the target pool. This
+ * boundary must stay accepted even though the submitted input is 320x180/10-bit. */
 static char *test_cuda_pool_may_match_conversion_target(void)
 {
     VmafContext *vmaf = NULL;
@@ -355,7 +477,10 @@ char *run_tests(void)
     mu_run_test(test_cuda_picture_preallocation_method_host_pinned);
     mu_run_test(test_cuda_picture_preallocation_method_device);
     mu_run_test(test_cuda_cli_preallocate_pinned_pool);
+    mu_run_test(test_cuda_pool_boundary_after_rejected_pair);
+    mu_run_test(test_cuda_pool_rejects_non_conversion_size_mismatch);
 #ifdef HAVE_ZIMG
+    mu_run_test(test_cuda_conversion_retry_rebuilds_source_geometry);
     mu_run_test(test_cuda_pool_may_match_conversion_target);
 #endif
     return NULL;

@@ -73,6 +73,16 @@ of 3 with keep would hang on frame 2. Guards: `test_motion_five_frame_window`
 `test_pool_below_four_is_refused`), `test_read_pictures_failure_ownership`,
 `test_thread_safety_batch`.
 
+Preallocated picture parameters describe the processed pictures reaching the
+extractors, after model conversion and display-resolution scaling. Validate the
+reference/distorted pair against that pool geometry before committing the
+first-input baseline; a rejected first pair must not poison a later retry.
+Submitted-source geometry/format/depth remains a separate, stable per-context
+baseline. A rejected converted pair must also close its cached zimg contexts:
+the next valid retry may use a different source geometry. `test_cuda_pic_preallocation.c`
+pins the exact pool boundary, rejected-first-pair retries (including zimg with
+changed source geometry), and non-conversion size mismatch.
+
 **Rebase-sensitive**: upstream `libvmaf.c` struct-copies both pictures into
 extractor and zeroes them after `extract()`. Keep fork's counted
 references; take upstream's window semantics only.
