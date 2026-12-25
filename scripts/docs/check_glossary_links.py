@@ -116,6 +116,11 @@ def term_pattern(term: str) -> re.Pattern[str]:
 
 
 _REF_DEF_RE = re.compile(r"^[ ]{0,3}\[([^\]]+)\]:\s*(?:<([^>]+)>|([^\s>]+))(?:\s+.*)?$")
+# `](destination "title")` of an inline link; a label in the title is not a use.
+_INLINE_TARGET_RE = re.compile(
+    r"\]\(\s*(?:<[^>\n]*>|(?:[^\s()]|\([^\s()]*\))*)"
+    r"""(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)"""
+)
 
 
 def _reference_label(text: str, lineno: int) -> str | None:
@@ -130,6 +135,7 @@ def _reference_label(text: str, lineno: int) -> str | None:
 def _reference_is_used(text: str, label: str) -> bool:
     """True when a non-definition line uses the reference label as a link."""
     body = "\n".join(line for line in text.splitlines() if _REF_DEF_RE.match(line) is None)
+    body = _INLINE_TARGET_RE.sub("]()", body)
     label_re = r"\s+".join(re.escape(part) for part in label.strip().split())
     pattern = re.compile(
         rf"\[[^\]]*\]\[\s*{label_re}\s*\]"  # full reference link, text may wrap

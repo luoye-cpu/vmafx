@@ -195,6 +195,24 @@ def test_definition_title_does_not_count_as_a_use(
     assert main([]) == EXIT_FAILURE
 
 
+def test_inline_link_title_does_not_count_as_a_use(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A label inside an inline link's title is not a live link, in any title form."""
+    page = _make_tree(tmp_path, monkeypatch, "metrics/widget.md", "# Widget\n")
+    for title in ('"[NEG]"', "'[NEG]'", "([NEG])", '"a) [NEG]"'):
+        text = (
+            "# Widget\n\n[NEG]: ../reference/glossary.md#neg\n\n"
+            "The NEG variant penalises sharpening. See the "
+            f"[glossary](../reference/glossary.md {title}).\n"
+        )
+        page.write_text(text, encoding="utf-8")
+        assert main([]) == EXIT_FAILURE, title
+
+        page.write_text(f"{text}\nSee [NEG].\n", encoding="utf-8")
+        assert main([]) == EXIT_SUCCESS, title
+
+
 def test_bare_range_needs_the_anchor_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A bare 'range' use needs #range, not just the glossary-file link."""
     page = _make_tree(

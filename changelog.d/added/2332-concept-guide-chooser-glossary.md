@@ -1,6 +1,6 @@
 - **A concept guide, a metric chooser and a glossary explain what the score
   means and which metric answers which question, and a docs check holds the
-  metric pages to the glossary (#2332).** `docs/reference/concepts.md` says
+  metric pages to the glossary (#2332).** [`docs/reference/concepts.md`](docs/reference/concepts.md) says
   what the 0–100 score predicts, the viewing assumptions baked into it
   (1080p at 3H), and the pitfalls that bend it — reversed FFmpeg pads
   (83.782079 vs 76.667830, from Research-0730), model and generation
