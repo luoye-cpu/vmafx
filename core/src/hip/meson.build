@@ -11,11 +11,15 @@
 #
 # `kernel_template.c` carries the per-frame async lifecycle helpers
 # (stream + event pair + readback alloc/free) that mirror
-# `cuda/kernel_template.h`; the extractors below call them.
+# `cuda/kernel_template.h`. Not every extractor below calls them:
+# integer_adm_hip.c, integer_vif_hip.c and ssimulacra2_hip.c, for
+# example, manage their own streams and buffers.
 #
 # The device kernels are built only with `enable_hipcc=true`. Without
-# it the extractors still compile and register, and their `init()`
-# returns -ENOSYS.
+# it the extractors still compile and register, but every path that
+# needs a kernel returns -ENOSYS: some extractors report it from
+# `init()`, others only from `submit()`. A successful `init()` does not
+# prove that the device kernels are present.
 hip_sources += files(
     'common.c',
     'picture_hip.c',
@@ -97,7 +101,7 @@ hip_sources += files(
     # version of this entry; this PR adds the actual file).
     '../feature/hip/hip_hsaco_stubs.c',
     # Note: speed_chroma_hip.c and speed_temporal_hip.c are already included
-    # above (ADR-0964 block, lines ~120-126). The ADR-0852 duplicate wiring
+    # above (ADR-0964 / ADR-1384 block). The ADR-0852 duplicate wiring
     # has been removed to prevent duplicate-symbol link errors.
 )
 
