@@ -132,6 +132,21 @@ class DockerfileSyclPinSingleSource(unittest.TestCase):
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("must COPY build-config.env and source it", problems[0])
 
+    def test_sourcing_another_path_than_the_copy_fails(self) -> None:
+        self.write(DOCKERFILE.replace(". /tmp/build-config.env &&", ". /opt/build-config.env &&"))
+        problems = GATE.check_dockerfile_sycl_pin(self.repo, WANT)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("must COPY build-config.env and source it", problems[0])
+
+    def test_the_copy_may_use_another_path(self) -> None:
+        self.write(DOCKERFILE.replace(" /tmp/build-config", " /opt/build-config"))
+        self.assertEqual(GATE.check_dockerfile_sycl_pin(self.repo, WANT), [])
+
+    def test_layer_without_the_copy_fails(self) -> None:
+        self.write(DOCKERFILE.replace("COPY build-config.env /tmp/build-config.env\n", ""))
+        problems = GATE.check_dockerfile_sycl_pin(self.repo, WANT)
+        self.assertEqual(len(problems), 1, problems)
+
     def test_hardcoded_variable_name_fails(self) -> None:
         self.write(DOCKERFILE.replace("${DOCKERFILE_SYCL_ONEAPI_VERSION}", "2025.3"))
         problems = GATE.check_dockerfile_sycl_pin(self.repo, WANT)
