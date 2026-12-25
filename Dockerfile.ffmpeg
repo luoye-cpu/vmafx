@@ -7,10 +7,10 @@ FROM vmaf@sha256:${VMAF_IMAGE_DIGEST}
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 # hadolint ignore=DL3008
-RUN apt-get --error-on=any -o Acquire::Retries=3 update && apt-get install -y --no-install-recommends pkg-config && \
+RUN apt-get --error-on=any -o Acquire::Retries=30 update && apt-get install -y --no-install-recommends pkg-config && \
     rm -rf /var/lib/apt/lists/*
 
-ARG FFMPEG_TAG=n9.0.2
+ARG FFMPEG_TAG=n9.1
 ARG FFMPEG_REMOTE=https://github.com/FFmpeg/FFmpeg.git
 # Matches the main Dockerfile NVCC_FLAGS: Turing + Ampere + Hopper +
 # Blackwell consumer. CUDA 13 removed sm_50/60/70.
