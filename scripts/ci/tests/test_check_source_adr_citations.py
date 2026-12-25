@@ -40,7 +40,14 @@ RETIREMENT_LABEL = "retired ADR" + "-0042"
 def fixture_git_env() -> dict[str, str]:
     """Return a hermetic environment for disposable fixture repositories."""
     environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    environment.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    environment.update(
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_AUTHOR_NAME="Citation Fixture",
+        GIT_AUTHOR_EMAIL="fixture@example.invalid",
+        GIT_COMMITTER_NAME="Citation Fixture",
+        GIT_COMMITTER_EMAIL="fixture@example.invalid",
+    )
     return environment
 
 
@@ -263,8 +270,6 @@ class SourceAdrCitationTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.repo = Path(self.tmp.name)
         self.run_git("init", "-q")
-        self.run_git("config", "user.name", "Citation Fixture")
-        self.run_git("config", "user.email", "fixture@example.invalid")
         (self.repo / "docs/adr").mkdir(parents=True)
         self.write("evidence.txt", "fixture evidence\n")
 
@@ -561,6 +566,56 @@ class SourceAdrCitationTests(unittest.TestCase):
         with (
             patch.dict(os.environ, fixture_git_env(), clear=True),
             patch.object(checker, "run_command", side_effect=run_git_with_trace2_defaults),
+            self.assertRaisesRegex(checker.GateError, "which the full history does not hold"),
+        ):
+            checker.validate_retirement_commits(self.repo, ["1" * 40], RETIREMENT_LABEL)
+
+    def trace2_config_env(self) -> dict[str, str]:
+        """Return the fixture environment with a test-owned global config naming Trace2 targets.
+
+        Git reads trace2.*Target settings from system and global config only, so this file
+        stands in for a user's global config. Inherited GIT_* stay dropped and system config
+        stays off. The control call proves this Git writes Trace2 output under the config.
+        """
+        config_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(config_dir.cleanup)
+        config = Path(config_dir.name) / "trace2.gitconfig"
+        config.write_text(
+            "[trace2]\n\tnormalTarget = 2\n\teventTarget = 2\n\tperfTarget = 2\n",
+            encoding="utf-8",
+        )
+        env = {**fixture_git_env(), "GIT_CONFIG_GLOBAL": str(config)}
+        control = run_command(
+            [GIT, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+            allowed_executables=(GIT,),
+            cwd=self.repo,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout_seconds=GIT_TIMEOUT_S,
+        )
+        self.assertEqual(control.returncode, 0, control.stderr)
+        self.assertNotEqual(control.stderr, "", "the global config set no Trace2 target")
+        return env
+
+    def test_retirement_lookup_finds_commit_with_configured_trace2_targets(self) -> None:
+        """Trace2 targets from a real global config cannot fail a present commit."""
+        checker = load_checker()
+        commit = self.commit()
+        with patch.dict(os.environ, self.trace2_config_env(), clear=True):
+            self.assertEqual(
+                checker.validate_retirement_commits(self.repo, [commit], RETIREMENT_LABEL),
+                [commit],
+            )
+
+    def test_retirement_lookup_reports_absent_commit_with_configured_trace2_targets(self) -> None:
+        """Trace2 targets from a real global config cannot mask an absent commit."""
+        checker = load_checker()
+        self.commit()
+        with (
+            patch.dict(os.environ, self.trace2_config_env(), clear=True),
             self.assertRaisesRegex(checker.GateError, "which the full history does not hold"),
         ):
             checker.validate_retirement_commits(self.repo, ["1" * 40], RETIREMENT_LABEL)
