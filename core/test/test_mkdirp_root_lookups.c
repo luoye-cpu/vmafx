@@ -309,8 +309,25 @@ static char *test_mkdirp_root_lookups(void)
     return msg;
 }
 
+/* A directory that exists is left alone: one lookup on the root, one on the
+ * directory and no mkdir, so Windows cannot answer EACCES for a directory that
+ * another process is scanning. */
+static char *test_mkdirp_skips_existing_directory(void)
+{
+    char *msg = "preparing the fake filesystem must succeed";
+    if (fake_reset("C:\\", FAKE_DIR, NULL) == 0 && fake_add("C:\\dir", FAKE_DIR) == 0) {
+        const int rc = mkdirp("C:\\dir", 0770);
+        msg = rc == 0 && fake.lookups == 2 && fake.creates == 0 ?
+                  NULL :
+                  "mkdirp must not call mkdir for a directory that exists";
+    }
+    fake_clear();
+    return msg;
+}
+
 static const MuTest root_tests[] = {
     MU_TEST(test_mkdirp_root_lookups),
+    MU_TEST(test_mkdirp_skips_existing_directory),
 };
 #endif
 

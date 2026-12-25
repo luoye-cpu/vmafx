@@ -186,10 +186,10 @@ static char *test_mkdirp_unc_path(void)
     char *probe = unc_path(c.dir, "", &probe_local, &drive);
     char *target = unc_path(c.dir, MKDIRP_LEAF_SUB, &target_local, &drive);
     char *msg = "the temporary directory must have a drive or UNC spelling";
-    if (probe != NULL && target != NULL)
+    if (probe != NULL && target != NULL) {
         msg = probe_local && target_local ? run_unc_case(&c, drive, probe, target) :
                                             run_plain_unc_case(&c, probe, target);
-    else if (strncmp(c.dir, "\\\\?\\Volume{", 11) == 0) {
+    } else if (strncmp(c.dir, "\\\\?\\Volume{", 11) == 0) {
         /* A volume-GUID temporary directory has no drive or UNC spelling;
          * the plain-UNC case cannot run, and mkdirp() rejects that root. */
         mu_skipped = 1;
