@@ -5,3 +5,4 @@
   injected clock; the deliberately context-bounded RegisterNode, PullWork and
   sidecar reconnect loops stay hand-written with the reason documented next to
   them.
+  See [`backoff.go`](cmd/vmafx-node/backoff.go).
