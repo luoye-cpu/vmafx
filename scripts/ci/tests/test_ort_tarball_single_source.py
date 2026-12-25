@@ -989,12 +989,10 @@ class TestOrtGuard(unittest.TestCase):
         root = Path(self.temp.name)
         pins = root / "scripts/ci/ort-nuget-pins.json"
         pins.parent.mkdir(parents=True)
-        pins.write_text(
-            (ROOT / "scripts/ci/ort-nuget-pins.json")
-            .read_text(encoding="utf-8")
-            .replace('"cpu": "1.30.0"', '"cpu": "1.99.0"'),
-            encoding="utf-8",
-        )
+        data = json.loads((ROOT / "scripts/ci/ort-nuget-pins.json").read_text(encoding="utf-8"))
+        self.assertNotIn("1.99.0", data["packages"]["cpu"]["versions"])
+        data["tracked"]["cpu"] = "1.99.0"
+        pins.write_text(json.dumps(data), encoding="utf-8")
         rc, findings = guard.check_tarball_pins(root=root)
         self.assertEqual(rc, 1)
         self.assertIn(
@@ -1007,12 +1005,10 @@ class TestOrtGuard(unittest.TestCase):
         root = Path(self.temp.name)
         pins = root / "scripts/ci/ort-nuget-pins.json"
         pins.parent.mkdir(parents=True)
-        pins.write_text(
-            (ROOT / "scripts/ci/ort-nuget-pins.json")
-            .read_text(encoding="utf-8")
-            .replace('"gpu": "1.22.0"', '"gpu": "1.99.0"'),
-            encoding="utf-8",
-        )
+        data = json.loads((ROOT / "scripts/ci/ort-nuget-pins.json").read_text(encoding="utf-8"))
+        self.assertNotIn("1.99.0", data["packages"]["gpu"]["versions"])
+        data["tracked"]["gpu"] = "1.99.0"
+        pins.write_text(json.dumps(data), encoding="utf-8")
         rc, findings = guard.check_tarball_pins(root=root)
         self.assertEqual(rc, 1)
         self.assertIn(

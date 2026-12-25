@@ -79,18 +79,6 @@ Replace `1.30.0` with the version to measure.
   [pins](../../scripts/ci/ort-nuget-pins.json), and
   [guard](../../scripts/ci/check_ort_tarball_pins.py).
 
-## Status update 2026-11-20: Renovate tracks the NuGet pins
-
-The follow-up above is resolved. `renovate.json` now tracks the
-`tracked.cpu` and `tracked.gpu` anchors in
-`scripts/ci/ort-nuget-pins.json` with the `nuget` datasource, so a bump
-changes only the anchor and never rewrites a tarball digest. The guard
-still refuses a tracked version without a size/SHA-256 pin; the update
-path is `python3 scripts/ci/ort_nuget_install.py --package cpu|gpu
---print-pin <version>`, then add the entry and raise the consumer
-`ORT_VERSION` sites. The helper command moved to `dev/Containerfile:744`
-after the unused `ARG ORT_SHA256` was removed.
-
 ### Status update 2026-11-28
 
 Workflow files checked by `scripts/ci/check_ort_tarball_pins.py` are read with
@@ -133,3 +121,15 @@ boundary rule above applies to `run: |` lines. The shell of an
 ONNX Runtime step is the step's `shell`, else the job's `defaults.run.shell`,
 else the workflow's; the step is refused when that shell is not `bash` or when
 a `defaults`, `run` or `shell` key on that path repeats.
+
+### Status update 2026-11-20: Renovate tracks the NuGet pins
+
+The follow-up above is resolved. `renovate.json` now tracks the
+`tracked.cpu` and `tracked.gpu` anchors in
+`scripts/ci/ort-nuget-pins.json` with the `nuget` datasource, so a bump
+changes only the anchor and never rewrites a tarball digest. The guard
+still refuses a tracked version without a size/SHA-256 pin; the update
+path is `python3 scripts/ci/ort_nuget_install.py --package cpu|gpu
+--print-pin <version>`, then add the entry and raise the consumer
+`ORT_VERSION` sites. The helper command moved to `dev/Containerfile:744`
+after the unused `ARG ORT_SHA256` was removed.
