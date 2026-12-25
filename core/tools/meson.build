@@ -23,6 +23,13 @@ if host_machine.system() == 'windows' and cxx.get_argument_syntax() != 'msvc'
     # for wmainCRTStartup. MSVC-syntax linkers infer wmain directly.
     vmaf_cli_link_args += ['-municode']
 endif
+if get_option('enable_sycl') and cxx.get_argument_syntax() == 'gcc'
+    # icpx compiles its device-image wrapper object during the link and makes it
+    # position independent only when -fPIE is on the link line. With meson's
+    # -pie alone the link ends in "creating DT_TEXTREL in a PIE", an error under
+    # --fatal-warnings. Goes with `pie : true` on the vmaf target below.
+    vmaf_cli_link_args += ['-fPIE']
+endif
 if get_option('enable_cuda')
     vmaf_tool_cflags += ['-DHAVE_CUDA=1']
 endif
