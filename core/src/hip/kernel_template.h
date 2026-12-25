@@ -26,17 +26,11 @@
  *  streams and buffers and call none.
  *
  *  Why a paired .c instead of inline `static inline` helpers like the
- *  CUDA template? Two reasons:
- *
- *    1. The CUDA helpers are inline because they unwrap straight onto
- *       `cu_state->f->cuStreamCreateWithPriority` etc. — every call
- *       resolves at compile time against the `CudaFunctions` driver
- *       table. The HIP helpers call the HIP runtime API, which needs
- *       `<hip/hip_runtime_api.h>`; inline bodies would pull that header
- *       into every consumer of this one.
- *    2. Splitting declaration from definition keeps those calls in
- *       kernel_template.c and every consumer on stable signatures, so
- *       a body change does not recompile every consumer TU.
+ *  CUDA template? The CUDA helpers unwrap straight onto the
+ *  `CudaFunctions` driver table (`cu_state->f->cuStreamCreateWithPriority`
+ *  etc.). The HIP helpers call the HIP runtime API directly; the split
+ *  keeps those calls in kernel_template.c and every consumer on stable
+ *  signatures, so a body change does not recompile every consumer TU.
  *
  *  The T7-10b runtime PR (ADR-0212; ADR-0241 for the stubs it replaced)
  *  replaced the -ENOSYS bodies with real HIP calls; the struct shape and

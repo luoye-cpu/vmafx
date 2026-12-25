@@ -12,7 +12,8 @@
  *  diff-first SAD pipeline it shares with motion_v2_hip
  *  (integer_motion_sad_hip.h), and host-side motion2 / motion3 scoring.
  *  Without `HAVE_HIPCC` init() succeeds, and submit() and collect()
- *  return -ENOSYS.
+ *  return -ENOSYS. `motion_force_zero` needs no kernel: with it set,
+ *  both succeed and write zero scores in every build.
  *
  *  Provided features (the CPU `motion` set):
  *    VMAF_integer_feature_motion_sad_score  (every frame, like the CPU)

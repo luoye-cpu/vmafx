@@ -18,7 +18,7 @@ extern "C" {
  * common.mm, picture_metal.mm, picture_import.mm and kernel_template.mm
  * (Objective-C++ with ARC, ADR-0420) plus the plain C dispatch_strategy.c
  * are the live Metal runtime, and feature/metal/<feature>_metal.mm are the
- * feature hosts.
+ * feature hosts (integer_adm adds the C helper integer_adm_metal_host.c).
  */
 
 typedef struct VmafMetalContext VmafMetalContext;
