@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import sys
@@ -76,6 +77,60 @@ def ubuntu_copies_missing_shfmt(text: str) -> list[str]:
         if ubuntu in sources and helper not in sources:
             missing.append(line.strip())
     return missing
+
+
+def write_stub(path: Path, body: str) -> None:
+    path.write_text(f"#!/bin/bash\n{body}\n", encoding="utf-8", newline="\n")
+    path.chmod(0o755)
+
+
+def install(
+    machine: str, payload: str, matching: dict[str, str]
+) -> tuple[TextCommandResult, list[str]]:
+    """Run install mode with stub commands; `matching` maps a digest key to its payload."""
+    with tempfile.TemporaryDirectory(prefix="shfmt-install-") as directory:
+        root = Path(directory)
+        binary = root / "bin"
+        binary.mkdir()
+        log = root / "calls"
+        served = root / "payload"
+        served.write_text(payload, encoding="utf-8", newline="\n")
+        config = CONFIG.read_text(encoding="utf-8")
+        for key, content in matching.items():
+            digest = hashlib.sha256(content.encode()).hexdigest()
+            config = config.replace(config_value(key), digest)
+        (root / "build-config.env").write_text(config, encoding="utf-8", newline="\n")
+        record = f'printf "%s %s\\n" "${{0##*/}}" "$*" >> "{posix(log)}"'
+        # The script writes to the path that follows -o.
+        write_stub(
+            binary / "curl",
+            f'{record}\nwhile [ "$1" != -o ]; do shift; done\ncat "{posix(served)}" > "$2"',
+        )
+        write_stub(binary / "install", record)
+        write_stub(binary / "sudo", '"$@"')
+        # The download stays under TMPDIR, which goes away with this directory.
+        write_stub(binary / "rm", "exit 0")
+        # PATH holds only what the script needs: a host shfmt would end install mode early.
+        for tool in ("awk", "cat", "dirname", "head", "mktemp", "sed", "sha256sum"):
+            found = posix(Path(shutil.which(tool) or f"/usr/bin/{tool}"))
+            write_stub(binary / tool, f'exec "{found}" "$@"')
+        result = run_command(
+            [str(BASH), posix(INSTALL), machine],
+            allowed_executables=(str(BASH),),
+            capture_output=True,
+            text=True,
+            errors="replace",
+            check=False,
+            env={
+                "PATH": posix(binary),
+                "TMPDIR": posix(root),
+                "VMAFX_REPO_ROOT": posix(root),
+            },
+            cwd=root,
+            timeout_seconds=30,
+        )
+        calls = log.read_text(encoding="utf-8").splitlines() if log.is_file() else []
+        return result, calls
 
 
 class ShfmtSetup(unittest.TestCase):
@@ -158,14 +213,35 @@ class ShfmtSetup(unittest.TestCase):
         for script in (UBUNTU, FEDORA):
             with self.subTest(script=script.name):
                 text = script.read_text(encoding="utf-8")
-                self.assertIn('bash "$SCRIPT_DIR/install-shfmt.sh"', text)
+                calls = [line.strip() for line in text.splitlines()]
+                self.assertIn('bash "$SCRIPT_DIR/install-shfmt.sh"', calls)
                 self.assertNotIn("SHFMT_VERSION=", text)
                 self.assertNotIn("linux_amd64", text)
 
-    def test_the_digest_is_checked_before_install(self) -> None:
-        text = INSTALL.read_text(encoding="utf-8")
-        self.assertLess(text.index("sha256sum"), text.index("install -m 0755"))
-        self.assertNotIn("$SUDO curl", text)
+    def test_a_matching_digest_installs_the_asset_of_the_machine(self) -> None:
+        for machine, (asset, digest_key) in CASES.items():
+            with self.subTest(machine=machine):
+                payload = f"shfmt for {asset}\n"
+                result, calls = install(machine, payload, {digest_key: payload})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(len(calls), 2, calls)
+                self.assertTrue(calls[0].startswith("curl "), calls)
+                self.assertTrue(
+                    calls[0].endswith(
+                        " https://github.com/mvdan/sh/releases/download/v3.13.1/"
+                        f"shfmt_v3.13.1_linux_{asset}"
+                    ),
+                    calls,
+                )
+                self.assertRegex(calls[1], r"^install -m 0755 \S+ /usr/local/bin/shfmt$")
+
+    def test_a_wrong_digest_stops_before_install(self) -> None:
+        for machine in CASES:
+            with self.subTest(machine=machine):
+                result, calls = install(machine, "tampered\n", {})
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("digest mismatch", result.stderr)
+                self.assertEqual([call.split()[0] for call in calls], ["curl"])
 
 
 if __name__ == "__main__":
