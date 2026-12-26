@@ -8,6 +8,140 @@ search:
 # Rebase notes
 
 <!-- rebase-notes:fragments:begin (rendered from docs/rebase-notes.d/; do not edit) -->
+## Required aggregator takes one pass on pull requests (2026-12-24)
+
+- `required-aggregator.yml` ends without waiting on `pull_request`;
+  `aggregator-restart.yml` starts it again (ADR-3669). **On sync**: a workflow
+  that gains a `pull_request` trigger goes into the `workflow_run` list of
+  `aggregator-restart.yml` under its `name:`;
+  `scripts/ci/tests/test_aggregator_restart.py` compares the two.
+- The step names `Judged, starts again only after another workflow`,
+  `Wait for sibling workflows + verify required-check outcomes` and
+  `Block draft PRs from satisfying the required check` are read by
+  `scripts/ci/aggregator_restart.py`. Rename them in both files.
+
+## The to_xml formatter and the bootstrap correlation resampler carry golden-stability rules (2026-11-28)
+
+`test/issue-2889-reenable-golden-tests`, [issue #2889](https://github.com/vidiko/vmafx/issues/2889).
+`compat/python-vmaf/core/result.py` `to_xml()` emits attributes in the recorded order (score keys
+first, then `frameNum`/`method`) and formats score floats by default with Python 2's 12-digit
+`str(float)` semantics (`_format_score_attr()`, `full_precision=True` restores shortest-repr), so
+the golden XML in `python/test/result_test.py::test_to_xml` — re-enabled on this branch — is
+byte-stable on every supported interpreter; upstream's `to_xml()` still sets `frameNum`/`method`
+first and prints Python-3 repr, and upstream itself skips that test ("numerical value has changed").
+`compat/python-vmaf/routine.py` `_correlation_stat()` stays **unrounded** (a review finding: rounding
+the prediction column inside a public statistic collapses genuinely distinct predictions on 0..1
+scorers) and returns NaN when a resampled column has fewer than two distinct values, and
+`_bootstrap_correlations()` draws with an explicit legacy `np.random.RandomState(seed_resample)`
+handed to `df.sample(random_state=...)` — the same draw sequence the golden expectations were
+recorded with, without touching global RNG state. `test_compare_two_quality_runners_on_dataset`
+stays skipped: its golden nanmeans need the dataset's two flat assets tied, which only the
+recording build produced (live builds separate the pair by 1.1e-12 to 2.18e-4 with the ordering
+flipping — the skip reason names it; upstream's harness has none of these rules and Netflix
+comments its copy of the bootstrap test out). A rebase must keep the emission order, the
+12-digit-default + `full_precision` contract in `result.py`, and the unrounded/NaN/RandomState
+contract in `routine.py` (coverage: the re-enabled `test_to_xml` golden asserts and
+`test_to_xml_float32_scores_keep_str_precision` in `python/test/result_test.py`;
+`TestToXmlPrecision` in `compat/python-vmaf/tests/test_result.py` for `full_precision`;
+`compat/python-vmaf/tests/test_routine_correlation.py` for the NaN guard and the seeded draws; the
+skip reason and the measured family tables in
+[docs/research/2889-reenable-golden-tests.md](../research/2889-reenable-golden-tests.md)).
+
+## Tune executor container decode (2026-11-30)
+
+`pkg/tune/executor` decodes a container reference once per `RunPlan` and each encoded container in its score workdir before `RunScore`, to Y4M through `y4mdecode.Argv` and the injectable `DecodeRunner`. `BuildVMAFCommand` omits the geometry flags for a Y4M pair; a rebase must not restore them, because they make vmaf read the files as raw YUV. A rebase keeps the reference decode outside the per-cell score workdir and the decode-failure path before vmaf. No upstream Netflix file is touched.
+
+## Lint exceptions dated 2027-01-04 (2026-12-23)
+
+`fix/exceptions-end-20270104`. A rebase or upstream sync keeps:
+
+- `core/src/feature/hip/integer_adm/adm_decouple_inline.h` under that name. It was
+  `adm_decouple_inline.hip`; nothing compiles it alone, and clang-tidy reads it through
+  `adm_csf.hip` and `adm_cm.hip`. The CUDA twin stays `adm_decouple_inline.cuh`.
+- `excepted_mirrors()` in `scripts/ci/tidy-ratchet.py`: a vendored Pelorus file leaves the
+  measurement only while `.config/lint-exceptions.d/clang-tidy-coverage.toml` of the measured
+  checkout (`--repo-root`) names it. Today that is `core/test/test_pelorus_interop.c` alone.
+  `scripts/ci/pelorus-mirror-paths.txt` still exempts the whole mirror from the formatters and
+  the changed-file tidy job.
+- `adm_asr()` and the unsigned shift counts in `adm_decouple_inline.h`: the header holds the one
+  definition, and `adm_cm.hip` uses it from there.
+- the sources `scripts/ci/gen-mex-compile-commands.py` adds to the CPU database, and the
+  packages for them in `.github/apt/tidy-ratchet.txt` and `.github/apt/clang-tidy-full.txt`.
+- `-Dwerror=true` with its two `-Wno-error=` classes on the Netflix parity-pin build of
+  `.github/workflows/ffmpeg-integration.yml`. Drop a class once the pinned commit no longer
+  raises it.
+- the C sources outside `core/` in the `c_core` patterns of `.github/ci-impact.json`: the
+  ratchet measures them, so a change to one of them alone has to start it.
+- `BPF_OBJECT_SHA256` in `build-config.env`: the lint fixes move lines in the eBPF source,
+  and the object's digest moves with them.
+
+## FFmpeg n9.1 and shared fix series v0.8.0-rc.2 (2026-12-17)
+
+- Keep the five pins in `build-config.env` together. FFmpeg `n9.1` names
+  `74e4393595cf2b5857f0da925c4e0dd74ea306e5`. The matching release of
+  `vidiko/ffmpeg-patches` is `v0.8.0-rc.2`. Its 44 patches apply before
+  the four local patches. The matching base restores the nightly refresh.
+- Keep `Containerfile.vmafx` in `MIRRORS` so its default follows the pin.
+  After resolving conflicts, run
+  `python3 scripts/ci/ffmpeg_patch_stack.py --refresh`, then repeat with
+  `--check`. The shared series now carries
+  `-qpfile` as `0042` and loopback hardware decoding as `0043`.
+- Keep the release certificate in
+  `scripts/ci/testdata/ffmpeg-fix-series-release-cert.pem` with the series
+  pin. `scripts/ci/test_ffmpeg_series_pin.py` checks the cosign identity against its
+  subject alternative name ([ADR-3143](adr/3143-ffmpeg-shared-fix-series.md)).
+
+## Praetor d2072cac: dual-licensed BPF source, image fixtures, no figure player (2026-12-22)
+
+- `cmd/vmafx-node/bpf/rclone_bypass.bpf.c` keeps the SPDX
+  expression `EUPL-1.2 OR GPL-2.0-only`; the audit fails with any
+  other expression.
+- Test fixtures that need a made-up image use a host under `.invalid` or a
+  digest form. A plain `registry/name:tag` fails the audit.
+- `tools/figures/player/` stays deleted; `tools/figures/player.lock.json`
+  replaces it. Do not bring the directory back when resolving a conflict.
+- No score, C API or build change.
+
+## Dev image Intel oneAPI lock (2026-12-17)
+
+On `fix/dev-container-oneapi-lock`, keep the signer check in
+`scripts/ci/install-intel-oneapi.sh --mode=repo`
+and the cached install in `dev/Containerfile`. Apply exact preferences
+before the wildcard refusals and verify every installed toolkit package.
+Refresh `dev/scripts/intel-oneapi.lock` and the dependency fixture in
+`scripts/ci/tests/intel-oneapi-depends.txt` together. The release image
+and the Intel GPU drivers have separate pins. The regression test is
+`scripts/ci/tests/test_intel_oneapi_lock.py`.
+
+## The fps timers start on an explicit flag (2026-12-08)
+
+`fix/fps-timer-started-flag`, twin of the upstream Netflix/vmaf fix on branch
+`fix/fps-timer-started-flag` of vidiko/netflix-vmaf-contributions.
+
+- `core/src/feature/feature_collector.h`: the `timer` struct of
+  `VmafFeatureCollector` gains `bool started`.
+- `core/src/feature/feature_collector.cpp`: `vmaf_feature_collector_append()`
+  stamps `timer.begin` and `wall_timer.begin` once, when `timer.started` is
+  false, instead of treating a zero `begin` as unset; `wall_clock_now()` no
+  longer nudges a zero time to 1 ns.
+- **On sync**: when the upstream fix lands, keep one flag for both timers (the
+  fork adds `wall_timer`); `test_feature_collector_timer_begin_stamped_once`
+  in `core/test/test_feature_collector.c` fails if either `begin` is stamped
+  twice.
+
+## FFmpeg patches 0003 and 0004 use context FFmpeg n9.0.2 and n9.1 share (2026-12-11)
+
+- `ffmpeg-patches/0003-add-vmafx-filter.patch`: the `enabled libvmafx` check in
+  `configure` follows the `libvorbis` check, and the `VMAFX` and `VMAFX_TUNE`
+  object lines in `libavfilter/Makefile` precede the `VMAFMOTION` line.
+  `0004-add-vmafx-pre-filter.patch` adds the `VMAFX_PRE` line after
+  `VMAFX_TUNE`. FFmpeg n9.1 rewrote the `libvmaf` check and added a `VQE_AMF`
+  line, both inside the old hunk context.
+- **On a refresh or a conflict**: keep these lines where both releases carry
+  the same three lines around them, so the stack applies on the pinned n9.0.2
+  series and on the n9.1 series of `vidiko/ffmpeg-patches` until the pins move.
+  `python3 scripts/ci/ffmpeg_patch_stack.py --check` replays the pinned base.
+
 ## Shared-only white-box archives (#3777) (2026-12-07)
 
 `r241/3777-shared-archive`, no ADR (build fix). Fork-only: in a

@@ -1,7 +1,11 @@
 ---
 paths:
+  - scripts/ci/tests/test_plan_ci_impact_action.py
+  - scripts/ci/tests/test_ci_impact.py
   - .github/workflows/tests-and-quality-gates.yml
   - docs/state.md
+  - core/test/test_meson_secret_env_sanitization.py
+  - scripts/ci/tests/test_python_dependency_locks.py
 invariant: Enumerate tests via meson introspect; per-sanitizer exclusions track real open bugs; never widen without ADR.
 ---
 # Sanitizer matrix test-set scope (ADR-0347)
