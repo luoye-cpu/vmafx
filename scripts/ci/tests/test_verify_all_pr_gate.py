@@ -132,7 +132,7 @@ class VerifyAllPullRequestJob(unittest.TestCase):
             "github.event_name == 'pull_request' && "
             "(needs.tier.outputs.light == 'true' || needs.tier.outputs.full == 'true')",
         )
-        self.assertEqual(definition["timeout-minutes"], 30)
+        self.assertEqual(definition["timeout-minutes"], 50)
 
     def test_it_checks_out_history_for_the_merge_base_filter(self) -> None:
         checkout = job()["steps"][0]
@@ -264,8 +264,12 @@ class VerifyAllPullRequestJob(unittest.TestCase):
         )
         self.assertEqual(names.index(RECEIPT_STEP), names.index(RUN_STEP) + 1)
         self.assertLess(names.index(RECEIPT_STEP), names.index("Upload verify-all log"))
-        limits = step(RUN_STEP)["timeout-minutes"] + receipt["timeout-minutes"]
-        self.assertLess(limits, job()["timeout-minutes"])
+
+    def test_the_step_limits_leave_time_for_the_receipt_and_the_upload(self) -> None:
+        steps = job()["steps"]
+        without = [s.get("name", s.get("uses")) for s in steps if "timeout-minutes" not in s]
+        self.assertEqual(without, [], "a step without a limit can use up the job limit")
+        self.assertLess(sum(s["timeout-minutes"] for s in steps), job()["timeout-minutes"])
 
     def test_it_uploads_the_log_and_receipt_even_on_failure(self) -> None:
         uploads = [s for s in job()["steps"] if "upload-artifact" in s.get("uses", "")]
