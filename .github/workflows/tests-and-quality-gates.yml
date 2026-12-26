@@ -25,7 +25,6 @@ concurrency:
 
 env:
   DEBIAN_FRONTEND: noninteractive
-  # Impact planner inputs of every "Plan CI impact" step (ADR-1140, ADR-3657).
 
 jobs:
   tier:

@@ -345,34 +345,36 @@ def _tokenise_shell_item(text: str) -> list[str]:
 COVERAGE_SHARD_WRAPPER = "scripts/ci/run-coverage-python-shard.sh"
 
 
+# The whole wrapper, without comments and blank lines. A statement added before
+# the exec line (an early exit, a changed argument) could drop tests in silence.
+COVERAGE_SHARD_WRAPPER_BODY = (
+    "set -euo pipefail",
+    'if [ "$#" -ne 2 ] || [ "$1" != "--shard" ]; then',
+    'echo "usage: $0 --shard I/N (1 <= I <= N, the Coverage Gate shards 4/4)" >&2',
+    "exit 2",
+    "fi",
+    'REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)" || exit 1',
+    'cd "${REPO_ROOT}" || exit 1',
+    "exec timeout --kill-after=30s 30m python3 scripts/ci/run_pytest_shard.py"
+    ' --shard "$2" -- @scripts/ci/pytest-coverage-shard.args',
+)
+
+
 def coverage_shard_script_problem(index: int, script_text: str | None = None) -> str | None:
-    """Report any deviation in the shared coverage-shard runner's exec line."""
-    expected = [
-        "timeout",
-        "--kill-after=30s",
-        "30m",
-        "python3",
-        "scripts/ci/run_pytest_shard.py",
-        "--shard",
-        "$2",
-        "--",
-        "@scripts/ci/pytest-coverage-shard.args",
-    ]
+    """Report any deviation in the shared coverage-shard runner."""
     if script_text is None:
         try:
             script_text = (ROOT / COVERAGE_SHARD_WRAPPER).read_text(encoding="utf-8")
         except OSError as exc:
             return f"coverage shard {index}/4 runner cannot be read: {exc}"
-    logical = re.sub(r"\\[ \t]*\n", " ", script_text)
-    match = re.search(r"(?m)^exec[ \t]+(.+)$", logical)
-    if match is None:
-        return f"coverage shard {index}/4 runner has no exec line"
-    try:
-        actual = _tokenise_shell_item(match.group(1))
-    except ValueError as exc:
-        return f"coverage shard {index}/4 runner cannot be parsed: {exc}"
-    if actual != expected:
-        return f"coverage shard {index}/4 runner has argv {actual!r}, expected {expected!r}"
+    logical = re.sub(r"[ \t]*\\\n[ \t]*", " ", script_text)
+    lines = (line.strip() for line in logical.splitlines())
+    actual = tuple(line for line in lines if line and not line.startswith("#"))
+    if actual != COVERAGE_SHARD_WRAPPER_BODY:
+        return (
+            f"coverage shard {index}/4 runner is {actual!r}, "
+            f"expected {COVERAGE_SHARD_WRAPPER_BODY!r}"
+        )
     return None
 
 
@@ -2330,6 +2332,24 @@ class FailClosedCIContract(unittest.TestCase):
             coverage_shard_argv_problem(step, 1, script_text=mutated),
             mutated,
         )
+
+    def test_coverage_shard_wrapper_body_is_fixed(self) -> None:
+        """A statement before the exec line, or a changed guard, is refused."""
+        script = (ROOT / COVERAGE_SHARD_WRAPPER).read_text(encoding="utf-8")
+        self.assertIsNone(coverage_shard_script_problem(1, script))
+        guard = 'if [ "$#" -ne 2 ] || [ "$1" != "--shard" ]; then'
+        plants = {
+            "early exit": ("exec timeout", "exit 0\nexec timeout"),
+            "one shard for all": ("exec timeout", "set -- --shard 1/4\nexec timeout"),
+            "ignored failure": ("set -euo pipefail", "set -uo pipefail"),
+            "guard never true": (guard, "if false; then"),
+            "guard passes": ("  exit 2", "  exit 0"),
+            "other directory": ('cd "${REPO_ROOT}"', "cd /tmp"),
+        }
+        for name, (old, new) in plants.items():
+            with self.subTest(name):
+                self.assertEqual(script.count(old), 1, old)
+                self.assertIsNotNone(coverage_shard_script_problem(1, script.replace(old, new)))
 
     def test_coverage_shard_argv_rejects_commented_argfile(self) -> None:
         self._assert_coverage_shard_argv_rejects(

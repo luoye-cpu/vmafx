@@ -10,13 +10,13 @@
 # four times, and the workflow file is size-bound
 # (scripts/ci/check-workflow-size.py, 64 KiB), so the repeated pytest arguments
 # live here once and each workflow step calls this script with --shard I/N.
-# The shard runner and the selection are unchanged from the unsharded suite:
+# The shard runner and the selection are the ones the inline steps used:
 #
 #   python3 scripts/ci/run_pytest_shard.py --shard I/N -- \
 #     @scripts/ci/pytest-coverage-shard.args
 #
-# The argument file is the single owner of the pytest selection (the same file
-# the four unsharded master steps use), so a future selector edit lands once.
+# The argument file is the single owner of the pytest selection, so a selector
+# edit lands once.
 #
 # The outer `timeout` only keeps a wedged vmaf subprocess from eating the job
 # budget before gcovr runs; it execs the shard runner so its signal still

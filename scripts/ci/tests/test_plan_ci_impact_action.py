@@ -24,6 +24,22 @@ LANE_ENV = {
     "tiny_ai": "TINY_AI",
     "python": "PYTHON_LANE",
 }
+JOB_LANES = {
+    "netflix-golden": "golden_harness",
+    "compat-abi-parity": "golden_harness",
+    "coverage": "golden_harness",
+    "sanitizers": "c_core",
+    "assertion-density": "c_core",
+    "dnn": "tiny_ai",
+    "python-package-tests": "python",
+    "vmaf-tune-tests": "python",
+}
+PLANNER_ENV = {
+    "EVENT_NAME": "${{ github.event_name }}",
+    "BASE_SHA": "${{ github.event.pull_request.base.sha || "
+    "github.event.merge_group.base_sha || github.event.before }}",
+    "HEAD_SHA": "${{ github.event.pull_request.head.sha || github.sha }}",
+}
 
 
 def run_notice(lane_key: str, impacted: str) -> TextCommandResult:
@@ -73,17 +89,25 @@ class PlanCiImpactActionTests(unittest.TestCase):
     def test_each_job_names_the_lane_that_gates_its_steps(self) -> None:
         """A wrong key would print the notice of another lane."""
         jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-        callers = 0
+        lanes = {}
         for name, job in jobs.items():
             calls = [step for step in job.get("steps", []) if step.get("uses") == USES]
             if not calls:
                 continue
-            callers += 1
+            lanes[name] = calls[0]["with"]["lane_key"]
             with self.subTest(name):
                 self.assertEqual([step.get("id") for step in calls], ["impact"])
                 used = set(re.findall(r"steps\.impact\.outputs\.(\w+)", str(job)))
-                self.assertIn(calls[0]["with"]["lane_key"], used)
-        self.assertEqual(callers, 8)
+                self.assertIn(lanes[name], used)
+        self.assertEqual(lanes, JOB_LANES)
+
+    def test_the_planner_compares_the_revisions_of_the_event(self) -> None:
+        """A wrong base or head would plan the lanes of another change."""
+        steps = yaml.safe_load(ACTION.read_text(encoding="utf-8"))["runs"]["steps"]
+        plan = next(step for step in steps if step["id"] == "plan")
+        self.assertEqual(plan["env"], PLANNER_ENV)
+        for flag, name in (("event", "EVENT_NAME"), ("base", "BASE_SHA"), ("head", "HEAD_SHA")):
+            self.assertIn(f'--{flag} "${name}"', plan["run"])
 
 
 if __name__ == "__main__":
