@@ -277,6 +277,26 @@ def test_a_non_passing_metal_gate_fails_the_metal_row(tmp_path: Path, gate_statu
     assert 'data-result="fail"' in text  # and the gate's failure as the Result
 
 
+@pytest.mark.parametrize(("metal_test", "expected"), [("fail", "fail"), ("pass", "pass")])
+def test_a_failing_metal_unit_test_fails_only_the_metal_row(
+    tmp_path: Path, metal_test: str, expected: str
+) -> None:
+    """The CPU row leaves the `test_metal_*` tests out, so the Metal row counts them."""
+    report = v2_report(
+        metal_equivalence={"status": "identical", "fixtures": []},
+        metal_gate={"status": "pass", "fixtures": []},
+    )
+    results = {"test_scalar_parity": "pass", "test_metal_integer_adm_parity": metal_test}
+    report["unit_tests"] = {**report["unit_tests"], "status": metal_test, "results": results}
+    write(tmp_path, GOOD_NAME, report)
+    rows = [line for line in index.render(tmp_path).splitlines() if "data-result=" in line]
+    metal = [line for line in rows if 'data-backend="metal"' in line]
+    cpu = [line for line in rows if 'data-backend="cpu"' in line]
+    assert len(metal) == len(cpu) == 1
+    assert f'data-result="{expected}"' in metal[0]
+    assert 'data-result="pass"' in cpu[0]
+
+
 def test_cpu_only_and_a_device_without_a_driver_version(tmp_path: Path) -> None:
     cpu = good_report()
     write(tmp_path, GOOD_NAME, cpu)

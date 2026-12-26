@@ -171,12 +171,18 @@ def _backend_label(backend: str) -> str:
 
 def _metal_result(report: dict[str, Any], equivalence_status: str) -> str:
     """`fail` when the equivalence or a present Metal gate is not passing — the
-    rule `_host_verdict` applies to METAL_CHECKS — else `pass`. A gate an older
-    schema lacks is not counted, like `_host_verdict`."""
+    rule `_host_verdict` applies to METAL_CHECKS — or when a `test_metal_*` test
+    failed, which the CPU row leaves out; else `pass`. A gate or per-test results
+    an older schema lacks are not counted, like `_host_verdict`."""
     if equivalence_status not in PASSING["metal_equivalence"]:
         return "fail"
     gate = report.get("metal_gate")
     if gate and str(gate.get("status")) not in PASSING["metal_gate"]:
+        return "fail"
+    results = (report.get("unit_tests") or {}).get("results")
+    if isinstance(results, dict) and any(
+        name.startswith("test_metal_") and status == "fail" for name, status in results.items()
+    ):
         return "fail"
     return "pass"
 
