@@ -28,9 +28,10 @@ end-to-end transcript pin can guard those.
 
 ## Decision
 
-- The user-facing text of the CLI tools is pinned end to end by fast-suite
-  tests that run the real binaries and diff their output against golden
-  transcripts stored under `core/tools/test/golden/`:
+- The user-facing text of the CLI tools is pinned end to end by tests that run
+  the real binaries and diff their output against golden transcripts stored
+  under `core/tools/test/golden/`. All of them are in the `fast` suite except
+  `test_vmaf_per_shot.sh`, which is in `slow`:
   - `test_vmaf_cli_text_golden.sh` — `vmaf --help` (full transcript), the
     `--version` format on both binaries, the `vmafx` alias behaviour
     (byte-identical help modulo argv[0]; its own `VMAFX ... precision=max`
@@ -83,8 +84,10 @@ end-to-end transcript pin can guard those.
 - Every wording, flag-name, spacing or exit-code change to the pinned text
   surfaces as a named test failure (`test_vmaf_cli_text_golden`,
   `test_vmaf_roi_usage`, `test_vmaf_vpl_usage`, `test_vmaf_per_shot`)
-  instead of reaching
-  users silently.
+  instead of reaching users silently, provided that the suite of that test
+  runs: a `fast` run alone does not notice a change to the `vmaf-perShot`
+  usage block, which needs the `slow` suite, and the `vmaf_vpl` pin needs a
+  Linux SYCL build.
 - The goldens are regeneratable receipts: after an intended text change,
   re-run the tool with the normalised invocation and refresh
   `core/tools/test/golden/`.
