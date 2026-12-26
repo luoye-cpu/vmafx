@@ -19,11 +19,13 @@ disk fails at once.
 
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import http.client
 import os
 import ssl
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -63,6 +65,37 @@ def _set_read_timeout(response: object, seconds: float) -> None:
     sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
     if sock is not None:
         sock.settimeout(max(0.001, seconds))
+
+
+def _close_late(request: concurrent.futures.Future[object]) -> None:
+    """Close what an abandoned request returned after its deadline."""
+    late = request.exception() or request.result()
+    close = getattr(late, "close", None)
+    if close is not None:
+        close()
+
+
+def _open_by(open_url: Callable[..., object], url: str, deadline: float) -> object:
+    """Open URL and read its headers, giving up at DEADLINE.
+
+    The socket timeout restarts with every byte, so a server that trickles its
+    status line or headers never reaches it. The request therefore runs in a
+    thread of its own, and an overdue one is abandoned.
+    """
+    request: concurrent.futures.Future[object] = concurrent.futures.Future()
+
+    def run() -> None:
+        try:
+            request.set_result(open_url(url, timeout=READ_TIMEOUT_S))
+        except Exception as error:  # noqa: BLE001 (raised again by the caller)
+            request.set_exception(error)
+
+    threading.Thread(target=run, daemon=True).start()
+    done, _ = concurrent.futures.wait([request], timeout=max(0.0, deadline - time.monotonic()))
+    if not done:
+        request.add_done_callback(_close_late)
+        raise TimeoutError(f"transfer exceeded {TRANSFER_TIMEOUT_S} s")
+    return request.result()
 
 
 def _copy_body(response: object, path: str, deadline: float) -> None:
@@ -124,9 +157,7 @@ def retrieve(
             # and the script form. The deadline starts before the request so
             # time spent waiting for the status line and headers counts.
             deadline = time.monotonic() + TRANSFER_TIMEOUT_S
-            with open_url(url, timeout=READ_TIMEOUT_S) as response:
-                if time.monotonic() >= deadline:
-                    raise TimeoutError(f"transfer exceeded {TRANSFER_TIMEOUT_S} s")
+            with _open_by(open_url, url, deadline) as response:  # type: ignore[attr-defined]
                 _copy_body(response, path, deadline)
         except Exception as error:
             if delay is None or not transient(error):

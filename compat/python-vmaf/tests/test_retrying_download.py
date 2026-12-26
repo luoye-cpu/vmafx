@@ -18,6 +18,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 from collections.abc import Iterator
@@ -120,6 +121,41 @@ def test_a_slow_header_hits_the_total_deadline(
         retrying_download.retrieve(
             "https://example.invalid/f", str(tmp_path / "f"), delays=(), sleep=lambda _: None
         )
+
+
+def _trickle_headers(server: socket.socket, stop: threading.Event) -> None:
+    """Answer one request with a header that grows by one byte every 50 ms."""
+    connection, _ = server.accept()
+    with connection, contextlib.suppress(OSError):
+        connection.recv(4096)
+        connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nX-Slow: ")
+        for _ in range(100):
+            if stop.wait(0.05):
+                return
+            connection.sendall(b"a")
+        connection.sendall(b"\r\n\r\nok")
+
+
+def test_trickling_headers_end_at_the_total_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every byte restarts the socket timeout, so only the deadline ends the wait."""
+    monkeypatch.setattr(retrying_download, "TRANSFER_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(retrying_download, "READ_TIMEOUT_S", 0.4)
+    stop = threading.Event()
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        worker = threading.Thread(target=_trickle_headers, args=(server, stop), daemon=True)
+        worker.start()
+        started = time.monotonic()
+        with pytest.raises(TimeoutError, match="transfer exceeded"):
+            retrying_download.retrieve(
+                f"http://127.0.0.1:{server.getsockname()[1]}/f", str(tmp_path / "f"), delays=()
+            )
+        elapsed = time.monotonic() - started
+        stop.set()
+        worker.join(timeout=5)
+    # The full header takes 5 s; the margin is for a loaded machine.
+    assert elapsed < 3
 
 
 class _Trickle:

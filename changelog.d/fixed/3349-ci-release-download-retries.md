@@ -2,7 +2,7 @@
   [`scripts/ci/download-release.sh`](scripts/ci/download-release.sh) validates a `github.com/<owner>/<repo>/releases/download/...` URL and runs
   `compat/python-vmaf/tools/retrying_download.py` (seven attempts, waits of 5/10/20/40/80/120 s). Each transfer
   is streamed with deadline-aware `read1` calls (each socket wait capped by the remaining 300 s deadline, plus a
-  60 s per-read timeout), and the deadline starts before the request, so a stalled body or one that keeps
+  60 s per-read timeout), and the deadline covers the wait for the headers, so a stalled answer or one that keeps
   sending past the transfer deadline fails and is retried instead of hanging the job. Chunk framing may take
   more than one socket read, but each socket wait is capped by the remaining deadline.
   A `Content-Length` short-body check is kept. The Linux
