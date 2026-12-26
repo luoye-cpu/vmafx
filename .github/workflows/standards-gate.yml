@@ -273,12 +273,13 @@ jobs:
         timeout-minutes: 2
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
-          node-version: "26.13.1"
+          node-version: "26.15.1"
           cache: npm
           cache-dependency-path: tools/markdownlint/package-lock.json
 
       - name: Install the pinned governance engine
-        timeout-minutes: 3
+        # Longer than the 300-second limit of the launcher, which names the cause.
+        timeout-minutes: 6
         run: sh .config/lefthook/engine.sh --print-path
 
       - name: Classify the diff (HISS-18)
