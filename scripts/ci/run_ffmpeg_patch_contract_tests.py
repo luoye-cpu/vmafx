@@ -232,14 +232,14 @@ def libdrm_off(root: Path) -> list[str]:
                 continue
             candidates.append(path)
     for path in candidates:
-        rel = path.relative_to(root).as_posix()
+        rel = path.relative_to(root)
         text = path.read_text(encoding="utf-8", errors="replace")
         for number, block in _configure_blocks(text):
             vaapi = "--enable-vaapi" in block or "libva-dev" in LINE_COMMENT.sub("", text)
             if "--enable-libvmafx" in block and vaapi and "--enable-libdrm" not in block:
                 found.append(
-                    f"{rel}:{number}: configures libvmafx with VA-API but no --enable-libdrm; "
-                    "the vmafx DRM import compiles out"
+                    f"{rel.as_posix()}:{number}: configures libvmafx with VA-API but no "
+                    "--enable-libdrm; the vmafx DRM import compiles out"
                 )
     return found
 

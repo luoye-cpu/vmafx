@@ -90,7 +90,7 @@ def installer_environment(
     archive_install: int,
     fake_signal: str,
     ubuntu_index: bool,
-) -> dict:
+) -> dict[str, str]:
     """Isolated environment: stubs shadow the package and fetch tools."""
 
     def posix(p: str) -> str:
@@ -2681,7 +2681,7 @@ class InstallStepContract(unittest.TestCase):
         return bash, checksum
 
     @staticmethod
-    def installer_stub_bodies(stubs: Path, bash: str, checksum: str) -> dict:
+    def installer_stub_bodies(stubs: Path, bash: str, checksum: str) -> dict[str, str]:
         """Return the shell bodies for each installer stub tool."""
         # A caller's rm wrapper can find this same stub again on the isolated PATH.
         rm = shutil.which("rm", path=os.defpath) or "/bin/rm"
@@ -2803,7 +2803,7 @@ class InstallStepContract(unittest.TestCase):
 
     def _prepare_installer_case(
         self, script: str, major: str, source: str | None, source_files: bool
-    ) -> tuple[list[str], str, Path, Path, tempfile.TemporaryDirectory, Path, str]:
+    ) -> tuple[list[str], str, Path, Path, tempfile.TemporaryDirectory[str], Path, str]:
         """Build the fixture: pinned installer, stubs, sources and isolated argv.
 
         Returns the argv, PATH entry, stubs dir, calls log, the owned temporary
@@ -2930,11 +2930,17 @@ class InstallStepContract(unittest.TestCase):
         self.assertIn("rm -f -- <stubs>/sources/microsoft-prod.list", calls)
 
     def run_rm_stub(
-        self, bash: str, stubs: Path, calls: Path, *args, cwd: Path, env: dict
-    ) -> object:
+        self,
+        bash: str,
+        stubs: Path,
+        calls: Path,
+        *args: str | Path,
+        cwd: Path,
+        env: dict[str, str],
+    ) -> TextCommandResult:
         """Run the case's rm stub; Windows cannot exec a shebang script directly."""
-        argv: list
-        allowed: tuple
+        argv: list[str | Path]
+        allowed: tuple[str, ...] | tuple[Path, ...]
         if os.name == "nt":
             argv = [bash, str(stubs / "rm")]
             allowed = (bash,)
