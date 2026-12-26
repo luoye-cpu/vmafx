@@ -1,7 +1,6 @@
 ---
 paths:
-  - scripts/ci/tests/test_install_cuda_toolkit.py
-  - scripts/ci/tests/test_cuda_pin_single_source.py
+  - scripts/ci/tests/test_ci_impact.py
   - scripts/ci/tests/test_intel_oneapi_lock.py
   - dev/Containerfile
   - dev/scripts/dev-mcp-entrypoint.sh

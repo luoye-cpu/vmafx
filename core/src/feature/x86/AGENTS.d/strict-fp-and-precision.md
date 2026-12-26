@@ -1,6 +1,5 @@
 ---
 paths:
-  - scripts/ci/tests/test_nvtx_include_single_source.py
   - core/src/meson.build
   - core/test/test_strict_fp_compiler_args.py
 invariant: Every library of this directory takes vmaf_strict_fp_args; no FMA on load-bearing reductions.

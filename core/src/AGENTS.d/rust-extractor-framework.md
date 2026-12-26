@@ -1,6 +1,5 @@
 ---
 paths:
-  - scripts/ci/tests/test_nvtx_include_single_source.py
   - core/src/rust/**
   - core/src/feature/feature_extractor.cpp
   - core/src/feature/feature_extractor.h

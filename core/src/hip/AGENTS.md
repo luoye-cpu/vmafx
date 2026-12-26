@@ -14,8 +14,8 @@ contracts on this side track CUDA's closely.
 
 ## Scope
 
-HIP-side runtime (picture lifecycle, dispatch strategy, kernel
-scaffolding template). HIP **feature kernels** live one level deeper
+HIP-side runtime (picture lifecycle, kernel-template helpers). HIP
+**feature kernels** live one level deeper
 in [../feature/hip/](../feature/hip/).
 
 ```text
@@ -30,7 +30,6 @@ hip/
   shared_frame.{c,h}    # ADR-1408: frame planes a VmafContext uploads once,
                         #   every twin reads; vmaf_hip_plane_source_acquire()
   hip_handle.h          # uintptr_t <-> hipStream_t / hipEvent_t, via a union
-  dispatch_strategy.{c,h} # Feature/extractor-name → active-kernel routing
   kernel_template.{h,c} # per-feature HIP kernel scaffolding (T7-10 / ADR-0241)
   stubs.c               # -ENOSYS fallbacks for the public libvmaf_hip.h
                         #   entry points when HAVE_HIP is OFF. Wired in
@@ -138,7 +137,7 @@ hip/
 ## Build
 
 ```bash
-# CPU-only HIP build (no ROCm SDK required — scaffold -ENOSYS posture):
+# HIP build without device kernels (needs the HIP runtime, not hipcc):
 meson setup build -Denable_hip=true -Denable_hipcc=false \
     -Denable_cuda=false -Denable_sycl=false libvmaf
 ninja -C build
@@ -163,7 +162,7 @@ builds host side without device kernels. Kernel-enabled builds
 | `/core/src/feature/hip/ciede_hip.c`, `/core/src/feature/hip/ciede_hip.h` | [ciede](AGENTS.d/ciede.md) | ciede_hip mirrors CUDA twin call-graph and intentionally bypasses vmaf_hip_kernel_submit_pre_launch. |
 | `/core/src/libvmaf.c`, `/core/src/feature/feature_extractor.cpp` | [extractor-flag-promotion](AGENTS.d/extractor-flag-promotion.md) | Extractor flag-promotion is per-extractor and gated on verified end-to-end CLI reproducer within places=4. |
 | `picture_hip.c`, `shared_frame.c`, `shared_frame.h` | [host-picture-staging](AGENTS.d/host-picture-staging.md) | HIP is host-pic so kernels must stage device copies via shared frame and tightly packed row stride. |
-| `/scripts/ci/tests/test_nvtx_include_single_source.py`, `/core/src/meson.build`, `meson.build` | [hsaco-header-dependencies](AGENTS.d/hsaco-header-dependencies.md) | All HIP HSACO custom targets bind depend_files and compiler depfiles covering include closures. |
+| `/core/src/meson.build`, `meson.build` | [hsaco-header-dependencies](AGENTS.d/hsaco-header-dependencies.md) | All HIP HSACO custom targets bind depend_files and compiler depfiles covering include closures. |
 | `/core/src/libvmaf.c`, `common.c`, `common.h`, `/core/include/libvmaf/libvmaf_hip.h`, `/core/test/test_hip_device_selection.c`, `/core/test/test_hip_device_index_contract.py` | [import-state-and-context](AGENTS.d/import-state-and-context.md) | vmaf_hip_import_state lives in libvmaf.c and HIP state lifetime is caller-owned mirroring SYCL and Metal. |
 | `kernel_template.h`, `kernel_template.c`, `hip_handle.h` | [kernel-template](AGENTS.d/kernel-template.md) | kernel_template.{h,c} mirrors CUDA kernel template field-for-field and helper-for-helper. |
 | `/core/src/feature/hip/float_moment_hip.c`, `/core/src/feature/hip/float_moment_hip.h` | [moment](AGENTS.d/moment.md) | float_moment_hip mirrors CUDA twin call-graph with four-uint64 atomic-counter readback and pre-launch memset. |

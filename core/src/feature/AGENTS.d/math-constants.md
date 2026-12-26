@@ -1,6 +1,5 @@
 ---
 paths:
-  - scripts/ci/tests/test_nvtx_include_single_source.py
   - core/meson.build
   - core/src/meson.build
   - core/src/feature/adm_csf_tools.h

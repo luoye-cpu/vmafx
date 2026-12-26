@@ -1,6 +1,5 @@
 ---
 paths:
-  - scripts/ci/tests/test_nvtx_include_single_source.py
   - core/src/meson.build
   - core/src/sycl/check_aot_image.py
   - core/src/sycl/coff_add_anchor.py

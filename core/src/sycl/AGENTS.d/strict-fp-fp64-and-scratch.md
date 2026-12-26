@@ -1,6 +1,5 @@
 ---
 paths:
-  - scripts/ci/tests/test_nvtx_include_single_source.py
   - core/src/meson.build
   - core/src/sycl/scratch_check.cpp
   - core/src/sycl/dmabuf_import.cpp

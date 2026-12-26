@@ -1,6 +1,5 @@
 ---
 paths:
-  - scripts/ci/tests/test_nvtx_include_single_source.py
   - core/src/feature/cuda/integer_adm_cuda.c
   - core/src/meson.build
 invariant: Scope, build, and governing ADR references for CUDA feature extractors.

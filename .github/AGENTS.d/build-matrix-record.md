@@ -1,7 +1,6 @@
 ---
 paths:
-  - scripts/ci/tests/test_cuda_pin_single_source.py
-  - scripts/ci/tests/test_nvtx_include_single_source.py
+  - scripts/ci/tests/test_ci_impact.py
   - .github/workflows/libvmaf-build-matrix.yml
   - .github/workflows/build.yml
   - core/test/test_meson_secret_env_sanitization.py

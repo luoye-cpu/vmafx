@@ -1,6 +1,5 @@
 ---
 paths:
-  - scripts/ci/tests/test_nvtx_include_single_source.py
   - core/src/meson.build
   - core/test/test_icx_system_libm.py
 invariant: Every icx / icpx link gets -no-intel-lib=libimf; host math comes from glibc libm.

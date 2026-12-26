@@ -1,6 +1,5 @@
 ---
 paths:
-  - scripts/ci/tests/test_nvtx_include_single_source.py
   - core/meson_options.txt
   - core/meson.build
   - core/src/meson.build

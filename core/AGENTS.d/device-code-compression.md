@@ -1,6 +1,5 @@
 ---
 paths:
-  - scripts/ci/tests/test_nvtx_include_single_source.py
   - core/src/meson.build
   - core/meson_options.txt
   - core/src/check_device_compression.py

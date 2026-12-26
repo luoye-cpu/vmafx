@@ -1,6 +1,5 @@
 ---
 paths:
-  - scripts/ci/tests/test_nvtx_include_single_source.py
   - core/meson.build
   - core/src/meson.build
 invariant: Every HIP kernel builds with strict IEEE-754 floating-point argument flags.
