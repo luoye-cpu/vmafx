@@ -6,6 +6,17 @@
 
 set -euo pipefail
 
+# HISS-21: the fixtures are ELF shared objects linked with -Wl,-soname and
+# verified through readelf/patchelf RUNPATH rewriting; MinGW cc emits PE and
+# fails in collect2, and no patchelf is packaged for Windows. The Linux
+# Tooling Tests job runs this suite and holds the evidence.
+case "$(uname -s 2>/dev/null || echo unknown)" in
+  MINGW* | MSYS* | CYGWIN* | Windows* | *_NT*)
+    echo "test-verify-native-release-artifacts: skipped on Windows (needs a Linux ELF toolchain: ELF cc with -Wl,-soname, patchelf, readelf); the Tooling Tests job runs it" >&2
+    exit 0
+    ;;
+esac
+
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 VERIFY="$SCRIPT_DIR/../verify-native-release-artifacts.sh"
 # shellcheck source=scripts/release/tests/lib.sh

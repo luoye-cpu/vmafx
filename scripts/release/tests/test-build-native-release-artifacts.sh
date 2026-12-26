@@ -20,6 +20,17 @@
 
 set -euo pipefail
 
+# HISS-21: the fixture links and inspects ELF objects (cc -Wl,-soname, readelf,
+# patchelf). No patchelf is packaged for Windows (absent from the MSYS2 repos
+# and PyPI) and MinGW cc emits PE, not ELF; the Linux Tooling Tests job runs
+# this suite and holds the evidence.
+case "$(uname -s 2>/dev/null || echo unknown)" in
+  MINGW* | MSYS* | CYGWIN* | Windows* | *_NT*)
+    echo "test-build-native-release-artifacts: skipped on Windows (needs a Linux ELF toolchain: ELF cc, patchelf, readelf); the Tooling Tests job runs it" >&2
+    exit 0
+    ;;
+esac
+
 # Drop the git hook environment and the fixture identity (see the helper).
 # shellcheck source=/dev/null
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/../../lib/clean-git-env.sh"
