@@ -71,8 +71,8 @@
 #       the PR-body classification, the diff-set build and the
 #       intersection verdict run exactly as in a full pass. Only the
 #       PR-body-input selection test passes this flag: the tree checks
-#       are the seconds of real work that outran that test's 12 s hang
-#       budget under a parallel pre-push run (issue #3457), and that
+#       are the seconds of real work that outran that test's former 12 s
+#       hang budget under a parallel pre-push run (issue #3457), and that
 #       test measures the fd-0 decision, not the tree scans. Nothing
 #       about how the body stage answers changes, and CI never passes
 #       the flag — test_ffmpeg_patches_surface_check.py fails if any
