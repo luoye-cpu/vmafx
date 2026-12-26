@@ -295,7 +295,7 @@ jobs:
             echo "$message"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Run make verify-all and publish its log
+      - name: Run make verify-all and keep its log
         id: verify
         if: steps.filter.outputs.run_audit == 'true'
         shell: bash
@@ -311,7 +311,6 @@ jobs:
           out="$RUNNER_TEMP/verify-all"
           mkdir -p "$out"
           log="$out/verify-all.log"
-          receipt="$out/verify-all-receipt.txt"
 
           set +e
           make verify-all 2>&1 | tee "$log"
@@ -322,13 +321,34 @@ jobs:
             status=$tee_status
           fi
           set -e
+          echo "exit_code=$status" >> "$GITHUB_OUTPUT"
+          exit "$status"
+
+      # A step of its own: the runner ends the step above after 25 minutes, and
+      # a receipt written there would be lost while the partial log is uploaded.
+      - name: Write the verify-all receipt
+        if: always() && steps.verify.outcome != 'skipped'
+        shell: bash
+        timeout-minutes: 1
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          OUTCOME: ${{ steps.verify.outcome }}
+          EXIT_CODE: ${{ steps.verify.outputs.exit_code || 'none' }}
+        run: |
+          log="$RUNNER_TEMP/verify-all/verify-all.log"
+          receipt="$RUNNER_TEMP/verify-all/verify-all-receipt.txt"
+          if [ ! -f "$log" ]; then
+            echo "::error::make verify-all did not start, so there is no log to describe."
+            exit 1
+          fi
 
           sha=$(sha256sum "$log" | awk '{print $1}')
           lines=$(wc -l < "$log")
           {
             printf 'command=%s\n' "make verify-all"
             printf 'head=%s\n' "$HEAD_SHA"
-            printf 'exit_code=%s\n' "$status"
+            printf 'outcome=%s\n' "$OUTCOME"
+            printf 'exit_code=%s\n' "$EXIT_CODE"
             printf 'log_sha256=%s\n' "$sha"
             printf 'log_lines=%s\n' "$lines"
           } > "$receipt"
@@ -337,11 +357,12 @@ jobs:
             echo "### make verify-all"
             echo ""
             echo "- head: \`$HEAD_SHA\`"
-            echo "- exit: \`$status\`"
+            echo "- outcome: \`$OUTCOME\`, exit \`$EXIT_CODE\`"
             echo "- log: \`verify-all.log\` (sha256 \`$sha\`, $lines lines)"
           } >> "$GITHUB_STEP_SUMMARY"
-
-          exit "$status"
+          if [ "$EXIT_CODE" = none ]; then
+            echo "::warning::make verify-all did not end by itself; the log is partial."
+          fi
 
       - name: Upload verify-all log
         if: ${{ (always() && steps.verify.outcome != 'skipped') && env.GITEA_ACTIONS != 'true' }}
