@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import sys
 import tempfile
 import unittest
@@ -17,7 +18,20 @@ import ocloc_aot_targets as probe
 
 from scripts.lib.safe_subprocess import run as run_command
 
+# HISS-21: the probe executes the fake ocloc stub script directly. Windows
+# cannot exec a shebang script (WinError 193, "%1 is not a valid Win32
+# application"), so half of the probes report refusal-by-OSError instead of
+# the stub's exit statuses. The Tooling Tests job (ubuntu-26.04) runs the
+# suite and holds the evidence.
+SKIP_ON_HOST = os.name == "nt"
+HOST_SKIP_REASON = (
+    "the probe executes the shebang stub script directly;"
+    " Windows refuses it (WinError 193);"
+    " the Tooling Tests job (ubuntu-26.04) holds the evidence"
+)
 
+
+@unittest.skipIf(SKIP_ON_HOST, HOST_SKIP_REASON)
 class AotTargetsTest(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()

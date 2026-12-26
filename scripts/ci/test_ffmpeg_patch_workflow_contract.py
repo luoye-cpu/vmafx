@@ -551,6 +551,19 @@ def _setup_cosign_test_fixture(p: Path, record: Path) -> dict[str, str]:
     return env
 
 
+# HISS-21: the cosign cases run the deadline helper through a stub script
+# executed by the shared fix-series script; Windows cannot exec a shebang
+# script (WinError 193), so the invocation exits non-zero. The Tooling Tests
+# job (ubuntu-26.04) runs the suite and holds the evidence.
+SKIP_ON_HOST = os.name == "nt"
+HOST_SKIP_REASON = (
+    "the shared fix-series script executes shebang stub scripts;"
+    " Windows refuses them (WinError 193);"
+    " the Tooling Tests job (ubuntu-26.04) holds the evidence"
+)
+
+
+@unittest.skipIf(SKIP_ON_HOST, HOST_SKIP_REASON)
 class SharedFixSeriesContract(unittest.TestCase):
     """Every FFmpeg build applies the pinned shared fix series before ours (ADR-3143)."""
 

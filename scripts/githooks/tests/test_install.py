@@ -72,7 +72,22 @@ if sys.argv[1] == os.environ.get('HOOK_TEST_FAIL'):
 """
 LEFTHOOK_SHIM = '#!/bin/sh\ncall_lefthook()\n{\n  exit 0\n}\ncall_lefthook run "HOOK" "$@"\n'
 
+# HISS-21: the fixtures drive the installer and framework hook shell scripts.
+# Windows Git mangles the POSIX path and mode semantics they rely on: hook
+# argv carries backslash separators the scripts reject, lefthook resolves
+# extended-length paths that a plain-path assertion does not match,
+# env-stripped subprocesses lose git from PATH, and read-only .git/objects
+# files deny the rewrite the cases perform (WinError 193/5). The Tooling
+# Tests job (ubuntu-26.04) runs the suite and holds the evidence.
+SKIP_ON_HOST = os.name == "nt"
+HOST_SKIP_REASON = (
+    "the fixtures drive POSIX hook scripts and git path/mode semantics"
+    " Windows mangles (WinError 193/5, backslash and extended-length path"
+    " forms); the Tooling Tests job (ubuntu-26.04) holds the evidence"
+)
 
+
+@unittest.skipIf(SKIP_ON_HOST, HOST_SKIP_REASON)
 class HookInstallTests(unittest.TestCase):
     def test_repository_config_and_required_ci_wiring(self) -> None:
         self.run_command("pre-commit", "validate-config", cwd=ROOT)
@@ -790,6 +805,7 @@ def replace_lefthook_item(template: str, item: str) -> str:
     return re.sub(r"""(['"])\{1\}\1|\{1\}""", substitute, template)
 
 
+@unittest.skipIf(SKIP_ON_HOST, HOST_SKIP_REASON)
 class LefthookBridgeTests(unittest.TestCase):
     """lefthook.yml hands its framework stages to framework-hooks.sh (ADR-1249, ADR-2012)."""
 

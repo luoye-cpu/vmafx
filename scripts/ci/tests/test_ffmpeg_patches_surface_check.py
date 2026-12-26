@@ -471,6 +471,20 @@ class SurfaceOnlyModeTests(_FixtureTree, unittest.TestCase):
                 self.assertIsNone(files.search(path), f"{path} triggers {HOOK_ID}")
 
 
+# HISS-21: the fixture trees store git objects read-only and rewrite or
+# remove loose objects between cases; Windows denies access to read-only
+# .git/objects files (WinError 5), and `git update-index --cacheinfo` fails
+# on the quoted patch name fixtures. The Tooling Tests job (ubuntu-26.04)
+# runs the suite and holds the evidence.
+SKIP_ON_HOST = os.name == "nt"
+HOST_SKIP_REASON = (
+    "the fixture rewrites read-only .git/objects files (WinError 5) and"
+    " git update-index --cacheinfo refuses the quoted patch names;"
+    " the Tooling Tests job (ubuntu-26.04) holds the evidence"
+)
+
+
+@unittest.skipIf(SKIP_ON_HOST, HOST_SKIP_REASON)
 class HeadRevisionConsumedSetTests(_FixtureTree, unittest.TestCase):
     """Verify section 4 builds the consumed symbol set from HEAD_SHA, not the checkout."""
 
@@ -1057,6 +1071,7 @@ NON_ASCII_DOC_REL = "docs/usage/\u00fcbersicht.md"
 PATCH_TREE_RECORD_CAP = 1024
 
 
+@unittest.skipIf(SKIP_ON_HOST, HOST_SKIP_REASON)
 class NulDelimitedPathListingTests(_FixtureTree, unittest.TestCase):
     """Verify NUL-delimited path listings across git ls-tree, git diff, and git ls-files."""
 

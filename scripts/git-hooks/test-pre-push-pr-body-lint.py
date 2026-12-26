@@ -28,6 +28,16 @@ SCRIPT = Path(__file__).with_name("pre-push-pr-body-lint.sh").resolve()
 EXEMPTION = SCRIPT.parents[2] / "scripts/ci/release-pr-exempt.sh"
 DEPENDENCY_CLASSIFIER = SCRIPT.parents[2] / "scripts/ci/classify-dependency-pr.sh"
 GIT = Path(shutil.which("git") or "/usr/bin/git")
+# HISS-21: the fixture writes POSIX stub tools (#!/usr/bin/env bash shebangs)
+# and executes them directly, as does pre-push-pr-body-lint.sh itself. Windows
+# cannot exec a shebang script (WinError 193, "%1 is not a valid Win32
+# application"), so every fixture-driven class below fails there. The Tooling
+# Tests job (ubuntu-26.04) runs the suite and holds the evidence.
+SKIP_ON_HOST = os.name == "nt"
+HOST_SKIP_REASON = (
+    "the fixture executes shebang stub scripts directly; Windows refuses them"
+    " (WinError 193); the Tooling Tests job (ubuntu-26.04) holds the evidence"
+)
 
 RELEASE_REF = "release-please--branches--master--components--vmafx"
 # The stub body release-please writes when the changelog exceeds GitHub's
@@ -83,6 +93,7 @@ async def execute(
     return CommandResult(process.returncode or 0, stdout.decode(), stderr.decode())
 
 
+@unittest.skipIf(SKIP_ON_HOST, HOST_SKIP_REASON)
 class HookFixture(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
