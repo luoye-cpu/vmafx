@@ -499,7 +499,7 @@ def render_markdown(report: dict[str, Any]) -> str:
 
 
 def fetch_open_label_counts(repo: str) -> dict[str, int]:
-    """Current open counts for the two labelled queues; fails at the fetch limit."""
+    """Current open counts for the two labelled queues; fails at the result cap."""
     counts: dict[str, int] = {}
     for label in ("good first issue", "help wanted"):
         rows = run_gh(
@@ -518,10 +518,12 @@ def fetch_open_label_counts(repo: str) -> dict[str, int]:
                 str(LIST_LIMIT),
             ]
         )
-        if len(rows) >= LIST_LIMIT:
+        # gh answers --label through the search API, which caps its results.
+        if len(rows) >= min(LIST_LIMIT, SEARCH_RESULT_CAP):
             raise RuntimeError(
-                f"label {label!r} list reached the fetch limit of {LIST_LIMIT}; "
-                "raise the limit instead of reporting a capped count as exact"
+                f"label {label!r} list reached the result cap of "
+                f"{min(LIST_LIMIT, SEARCH_RESULT_CAP)}; count the label another way "
+                "instead of reporting a capped count as exact"
             )
         counts[label] = len(rows)
     return counts

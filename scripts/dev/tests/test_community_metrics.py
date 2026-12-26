@@ -349,11 +349,17 @@ class PipelineTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 community_metrics.fetch_open_pull_requests("vidiko/vmafx")
 
-    def test_label_counts_fail_at_the_fetch_limit(self) -> None:
-        rows = [{"number": n} for n in range(community_metrics.LIST_LIMIT)]
+    def test_label_counts_fail_at_the_search_result_cap(self) -> None:
+        # gh sends "issue list --label" through search, so 1000 rows is the
+        # most it can return whatever --limit says.
+        cap = community_metrics.SEARCH_RESULT_CAP
+        rows = [{"number": n} for n in range(cap)]
         with mock.patch.object(community_metrics, "run_gh", lambda args: rows):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaisesRegex(RuntimeError, "result cap of 1000"):
                 community_metrics.fetch_open_label_counts("vidiko/vmafx")
+        with mock.patch.object(community_metrics, "run_gh", lambda args: rows[:-1]):
+            counts = community_metrics.fetch_open_label_counts("vidiko/vmafx")
+        self.assertEqual({"good first issue": cap - 1, "help wanted": cap - 1}, counts)
 
     def test_app_authors_are_bots_in_both_api_forms(self) -> None:
         for author in (
