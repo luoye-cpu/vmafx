@@ -2251,10 +2251,11 @@ def pytest_filterwarnings_problems(root: Path) -> list[str]:
     problems: list[str] = []
     for path in _tracked_pyprojects(root):
         relative = path.relative_to(root).as_posix()
-        if relative in PYTEST_WARNING_EXEMPT:
-            continue
         data = tomllib.loads(path.read_text(encoding="utf-8"))
-        ini_options = data.get("tool", {}).get("pytest", {}).get("ini_options")
+        pytest_table = data.get("tool", {}).get("pytest")
+        if pytest_table is None and relative in PYTEST_WARNING_EXEMPT:
+            continue
+        ini_options = (pytest_table or {}).get("ini_options")
         if not isinstance(ini_options, dict):
             problems.append(f"{relative}: missing [tool.pytest.ini_options]")
             continue
@@ -2356,6 +2357,28 @@ class FailClosedCIContract(unittest.TestCase):
                 pytest_filterwarnings_problems(root),
                 ["pyproject.toml: missing [tool.pytest.ini_options]"],
             )
+
+    def test_pytest_filterwarnings_audit_checks_a_table_in_an_exempt_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            exempt = root / "bindings/python/pyproject.toml"
+            exempt.parent.mkdir(parents=True)
+            weak = '[tool.pytest.ini_options]\nfilterwarnings = ["default"]\n'
+            exempt.write_text(weak, encoding="utf-8")
+            self.assertEqual(
+                pytest_filterwarnings_problems(root),
+                [
+                    "bindings/python/pyproject.toml: [tool.pytest.ini_options] "
+                    'filterwarnings must be ["error"]'
+                ],
+            )
+            exempt.write_text("[tool.pytest]\nstrict = true\n", encoding="utf-8")
+            self.assertEqual(
+                pytest_filterwarnings_problems(root),
+                ["bindings/python/pyproject.toml: missing [tool.pytest.ini_options]"],
+            )
+            exempt.write_text(weak.replace("default", "error"), encoding="utf-8")
+            self.assertEqual(pytest_filterwarnings_problems(root), [])
 
     def test_ort_cache_key_tracks_pin_catalog(self) -> None:
         """Require a 40-hex commit pin on actions/cache and pin-catalog hash in key."""
