@@ -5,6 +5,7 @@ paths:
   - scripts/ci/test-validate-pr-body.sh
   - scripts/ci/check-toolchain-claims.sh
   - scripts/ci/test-check-toolchain-claims.sh
+  - scripts/ci/test_git_fixture_isolation.py
   - scripts/dev/toolchain-probe.sh
   - scripts/git-hooks/pre-push
   - scripts/git-hooks/pre-push-pr-body-lint.sh

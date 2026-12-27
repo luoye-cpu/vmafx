@@ -466,7 +466,7 @@ class SurfaceOnlyModeTests(_FixtureTree, unittest.TestCase):
         for path in read_paths:
             with self.subTest(read=path):
                 self.assertIsNotNone(files.search(path), f"{path} does not trigger {HOOK_ID}")
-        for path in ("core/src/libvmaf.c", "docs/usage/ffmpeg.txt", "Dockerfile.node"):
+        for path in ("core/src/vmaf_surface_fixture.c", "docs/usage/ffmpeg.txt", "Dockerfile.node"):
             with self.subTest(unread=path):
                 self.assertIsNone(files.search(path), f"{path} triggers {HOOK_ID}")
 
@@ -542,6 +542,13 @@ class HeadRevisionConsumedSetTests(_FixtureTree, unittest.TestCase):
                 PR_BODY="",
             )
             self.assertEqual(res.returncode, 0, f"stdout:\n{res.stdout}\nstderr:\n{res.stderr}")
+            self.assertIn(
+                "public surface touched but no symbol consumed by ffmpeg-patches/ changed."
+                " PASS (likely doc / comment-only).",
+                res.stdout,
+            )
+            self.assertNotIn("::error title=Agent hard rule 11::", res.stdout)
+            self.assertNotIn(PROBE_SYMBOL, res.stdout)
 
     def test_consumed_set_zero_patches_at_head_sha(self) -> None:
         """Zero patches at HEAD: HEAD_SHA set fails sec 0; HEAD_SHA unset hits sec 4 exit 0."""
