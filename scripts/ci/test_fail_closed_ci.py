@@ -2338,6 +2338,25 @@ class FailClosedCIContract(unittest.TestCase):
             )
             self.assertEqual(pytest_filterwarnings_problems(root), [])
 
+    def test_pytest_filterwarnings_audit_reports_missing_table(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "pyproject.toml").write_text(
+                '[project]\nname = "missing-pytest-table"\n', encoding="utf-8"
+            )
+            self.assertEqual(
+                pytest_filterwarnings_problems(root),
+                ["pyproject.toml: missing [tool.pytest.ini_options]"],
+            )
+            (root / "bindings/python").mkdir(parents=True)
+            (root / "bindings/python/pyproject.toml").write_text(
+                '[project]\nname = "declared-exception"\n', encoding="utf-8"
+            )
+            self.assertEqual(
+                pytest_filterwarnings_problems(root),
+                ["pyproject.toml: missing [tool.pytest.ini_options]"],
+            )
+
     def test_ort_cache_key_tracks_pin_catalog(self) -> None:
         """Require a 40-hex commit pin on actions/cache and pin-catalog hash in key."""
         workflow = (WORKFLOWS / "tests-and-quality-gates.yml").read_text(encoding="utf-8")
