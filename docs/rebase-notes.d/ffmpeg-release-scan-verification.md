@@ -5,4 +5,6 @@ Candidate discovery uses the existing shared-series verifier's `inspect` command
 signed checksums establish the digest, and both the base tag and peeled commit
 must match before direct replay. Download, verification and replay failures must
 remain failures. Retain failure provenance before checking successful proposals.
-The bounded OpenSSL fixture verifies local control flow, not the Sigstore trust chain.
+No-op receipts retain their reason and do not create an empty proposal; only a
+`proposed` receipt uploads `proposed-refresh.patch`. The bounded OpenSSL fixture
+verifies local control flow, not the Sigstore trust chain.

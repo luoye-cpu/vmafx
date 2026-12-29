@@ -47,7 +47,7 @@ def pin_values(repo: Path) -> dict[str, str]:
     return values
 
 
-def release_tags(repository: str) -> list[str]:
+def release_tags(repository: str, timeout_seconds: float | None = None) -> list[str]:
     """One bounded page; truncation is an error, never evidence of no candidate."""
     match = REPOSITORY.fullmatch(repository)
     if match is None:
@@ -58,7 +58,7 @@ def release_tags(repository: str) -> list[str]:
     result = run_command(
         [gh, "api", f"repos/{match.group(1)}/releases?per_page={RELEASE_LIMIT + 1}"],
         allowed_executables=(gh,),
-        timeout_seconds=30,
+        timeout_seconds=30 if timeout_seconds is None else min(30, timeout_seconds),
         max_output_bytes=1_048_576,
         capture_output=True,
         text=True,

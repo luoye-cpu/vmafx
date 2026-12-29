@@ -266,7 +266,7 @@ jobs:
           mkdir -p "$output_dir"
           git status --short > "$output_dir/worktree-status.txt"
           git rev-parse HEAD > "$output_dir/source-revision.txt"
-          if [ "$SCAN_OUTCOME" = success ]; then
+          if [ "$SCAN_OUTCOME" = success ] && grep -q '"status": "proposed"' "$output_dir/receipt.json"; then
             test -f "$output_dir/proposed-refresh.patch"
           fi
 
