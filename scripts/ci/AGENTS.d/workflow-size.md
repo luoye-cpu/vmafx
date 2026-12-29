@@ -4,7 +4,7 @@ paths:
   - scripts/ci/tests/test_check_workflow_size.py
   - scripts/ci/tests/test_praetor_hashed_files_lf.py
   - .gitattributes
-invariant: Workflow byte bound is measured on LF-normalized bytes (the committed blob); workflow files check out as LF.
+invariant: Workflow byte bound = LF-normalized bytes of the committed blob; files check out as LF.
 area: gates
 ---
 <!-- markdownlint-disable MD013 MD060 -->

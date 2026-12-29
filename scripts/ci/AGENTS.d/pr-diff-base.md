@@ -6,7 +6,7 @@ paths:
   - scripts/ci/classify-dependency-pr.sh
   - scripts/ci/release-pr-exempt.sh
   - scripts/ci/tests/test_pr_gates_merge_base.py
-invariant: PR gates diff from merge base of BASE_SHA and HEAD_SHA, never from BASE_SHA; no merge base -> fail closed.
+invariant: PR gates diff from merge base of BASE_SHA and HEAD_SHA, never BASE_SHA; no merge base -> fail closed.
 area: gates
 ---
 <!-- markdownlint-disable MD013 MD060 -->

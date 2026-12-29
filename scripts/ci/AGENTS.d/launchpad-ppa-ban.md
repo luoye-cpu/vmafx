@@ -7,6 +7,7 @@ paths:
   - scripts/githooks/tests/test_commit_msg_stage.py
   - scripts/ci/test_fail_closed_ci.py
   - .pre-commit-config.yaml
+  - scripts/ci/tests/test_suite_registry.py
   - .github/workflows/lint-and-format.yml
   - .github/workflows/nightly.yml
   - scripts/ci/tests/test_check_windows_c_syntax_new.py
