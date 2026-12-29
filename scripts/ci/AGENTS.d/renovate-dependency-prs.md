@@ -1,8 +1,8 @@
 ---
 paths:
   - scripts/ci/tests/test_cuda_pin_single_source.py
-
-  - scripts/ci/tests/test_cosign_version_single_source.py  - scripts/ci/classify-dependency-pr.sh
+  - scripts/ci/tests/test_cosign_version_single_source.py
+  - scripts/ci/classify-dependency-pr.sh
   - scripts/ci/test-classify-dependency-pr.sh
   - scripts/ci/tests/test_renovate_file_patterns.py
   - renovate.json
