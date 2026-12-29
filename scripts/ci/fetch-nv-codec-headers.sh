@@ -50,7 +50,10 @@ if [ -e "$dest" ]; then
   exit 2
 fi
 
-git init -q "$dest"
+if ! git init -q "$dest"; then
+  echo "fetch-nv-codec-headers: git init failed for $dest" >&2
+  exit 1
+fi
 fetched=""
 for remote in ${NV_CODEC_HEADERS_REMOTES:-$DEFAULT_REMOTES}; do
   for attempt in $(seq 1 "$ATTEMPTS"); do
@@ -69,7 +72,10 @@ if [ -z "$fetched" ]; then
   exit 1
 fi
 
-git -C "$dest" -c advice.detachedHead=false checkout -q FETCH_HEAD
+if ! git -C "$dest" -c advice.detachedHead=false checkout -q FETCH_HEAD; then
+  echo "fetch-nv-codec-headers: checkout of the pinned commit failed" >&2
+  exit 1
+fi
 head=$(git -C "$dest" rev-parse HEAD)
 if [ "$head" != "$commit" ]; then
   echo "fetch-nv-codec-headers: $fetched gave $head, not $commit" >&2
