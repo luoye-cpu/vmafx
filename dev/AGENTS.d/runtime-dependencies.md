@@ -38,6 +38,12 @@ invariant: LD_LIBRARY_PATH includes tbb; NEO/ROCm pinned to kernel UAPI; ORT_VER
    this note; guard `scripts/ci/check_ort_tarball_pins.py` refuses
    `ORT_VERSION` without pin in `scripts/ci/ort-nuget-pins.json`, inline
    `ORT_VERSION` overrides on helper call, and old release sources split
-   across `RUN` or `ADD` continuations with comments.
+   across `RUN` or `ADD` continuations with comments. Inside a container
+   helper `RUN` the guard accepts only the helper call, `ORT_VERSION`
+   assignments, and `ldconfig`; it refuses sourced files (`. /vars`,
+   `source /vars`), `--print-pin`, and the module invocation form
+   `scripts.ci.ort_nuget_install` (issue #3560). It reads only tracked
+   container instructions: a shell script the image copies and runs
+   (`COPY install.sh /install.sh`, `RUN sh /install.sh`) is not read.
    `ARG ORT_SHA256` not read by build; kept only for `renovate.json`
    dependency-update rule until rule moves (ADR-3561 follow-up).

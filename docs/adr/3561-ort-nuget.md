@@ -65,6 +65,16 @@ Replace `1.30.0` with the version to measure.
   argument-parser flags, and `--version` in `<literal>`, `$ORT_VERSION`,
   `${ORT_VERSION}`, `"${ORT_VERSION}"`, or `"$ORT_VERSION"`; and any
   non-helper `ORT_VERSION` segment matching `[export ]ORT_VERSION=<literal>`).
+  As built (issue #3560), every `&&`-separated simple command must be on a
+  short allow list — the helper call, an `ORT_VERSION` assignment, or
+  `ldconfig` — so sourced files (`. /vars`, `source /vars`) and other extra
+  commands are refused; `--print-pin` is refused inside a container
+  instruction; the module invocation form `scripts.ci.ort_nuget_install` is
+  detected as a helper token and refused like any non-canonical shape; and
+  the guard reads only the tracked container instructions themselves — a
+  shell script that the image copies and then runs (`COPY install.sh
+  /install.sh`, `RUN sh /install.sh`) is not read, and the helper's own pin
+  and digest checks still apply at run time.
 - Follow-up: the `renovate.json` custom manager (`renovate.json:603-617`,
   `matchStrings` at `renovate.json:610-614` matching `ORT_SHA256`) still
   references the old GitHub release tarball source.

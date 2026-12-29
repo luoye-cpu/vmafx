@@ -443,13 +443,27 @@ class TestOrtGuard(unittest.TestCase):
         container = Path(self.temp.name) / "Containerfile"
         container.write_text(
             "ARG ORT_VERSION=1.30.0\n"
-            "RUN set -eux \\\n"
+            "RUN python3 scripts/ci/ort_nuget_install.py \\\n"
             "    # comment\n"
-            "    && python3 scripts/ci/ort_nuget_install.py --package cpu \\\n"
-            "        # comment\n"
-            '        --version "${ORT_VERSION}" --prefix /usr/local\n'
+            "    --package cpu \\\n"
+            '    --version "${ORT_VERSION}" --prefix /usr/local \\\n'
+            "    && ldconfig\n"
         )
         self.assertEqual(guard.check_tarball_pins(files=[container]), (0, []))
+
+    def test_container_helper_parse_rejects_token_count_mismatch(self) -> None:
+        """The parser refuses inputs whose fused/command helper-token counts disagree."""
+        call = "RUN python3 scripts/ci/ort_nuget_install.py --package cpu --version 1.30.0"
+        self.assertIsNone(
+            guard._parse_container_helper_instruction(
+                "RUN ldconfig", "RUN ldconfig # ort_nuget_install.py"
+            ),
+            "a helper token only in a fused comment is not a helper call",
+        )
+        self.assertIsNone(
+            guard._parse_container_helper_instruction(call, call + " # ort_nuget_install.py"),
+            "a fused comment token must match the helper token count",
+        )
 
     def test_container_continuation_comment_split_release_refused(self) -> None:
         container = Path(self.temp.name) / "Containerfile"
@@ -620,12 +634,12 @@ class TestOrtGuard(unittest.TestCase):
         container = Path(self.temp.name) / "Containerfile"
         call = "    && python3 scripts/ci/ort_nuget_install.py --package cpu --version 1.30.0 --prefix /usr/local\n"
         at_limit = (
-            "RUN echo start \\\n" + "    && echo step \\\n" * (guard.MAX_COMMAND_LINES - 2) + call
+            "RUN ldconfig \\\n" + "    && ldconfig \\\n" * (guard.MAX_COMMAND_LINES - 2) + call
         )
         container.write_text(at_limit)
         self.assertEqual(guard.check_tarball_pins(files=[container]), (0, []))
         over_limit = (
-            "RUN echo start \\\n" + "    && echo step \\\n" * (guard.MAX_COMMAND_LINES - 1) + call
+            "RUN ldconfig \\\n" + "    && ldconfig \\\n" * (guard.MAX_COMMAND_LINES - 1) + call
         )
         container.write_text(over_limit)
         self.assertEqual(
@@ -811,7 +825,8 @@ class TestOrtGuard(unittest.TestCase):
             "--print-pin": "1.30.0",
         }
         self.assertEqual(set(sample_values), installer_flags)
-        all_flags = " ".join(f"{flag} {sample_values[flag]}" for flag in sorted(installer_flags))
+        container_flags = sorted(installer_flags - {"--print-pin"})
+        all_flags = " ".join(f"{flag} {sample_values[flag]}" for flag in container_flags)
         container = Path(self.temp.name) / "Containerfile"
         positives = (
             "ARG ORT_VERSION=1.30.0\n"
@@ -838,12 +853,69 @@ class TestOrtGuard(unittest.TestCase):
             with self.subTest(text=text):
                 container.write_text(text)
                 self.assertEqual(guard.check_tarball_pins(files=[container]), (0, []))
+        container.write_text(
+            "RUN python3 scripts/ci/ort_nuget_install.py --package cpu"
+            " --version 1.30.0 --print-pin 1.99.0 --prefix /usr/local\n"
+        )
+        self.assertEqual(
+            guard.check_tarball_pins(files=[container]),
+            (1, [f"{container}:1: {SHAPE_FINDING}"]),
+        )
+
+    def test_container_indirect_helper_forms_refused(self) -> None:
+        container = Path(self.temp.name) / "Containerfile"
+        cases = (
+            (
+                "ARG ORT_VERSION=1.30.0\n"
+                "RUN . /vars && python3 scripts/ci/ort_nuget_install.py"
+                ' --package cpu --version "${ORT_VERSION}" --prefix /usr/local\n',
+                2,
+            ),
+            (
+                "ARG ORT_VERSION=1.30.0\n"
+                "RUN source /vars && python3 scripts/ci/ort_nuget_install.py"
+                ' --package cpu --version "${ORT_VERSION}" --prefix /usr/local\n',
+                2,
+            ),
+            (
+                "RUN python3 scripts/ci/ort_nuget_install.py --package cpu"
+                " --version 1.30.0 --print-pin 1.99.0 --prefix /usr/local\n",
+                1,
+            ),
+            (
+                "RUN python3 -m scripts.ci.ort_nuget_install --package cpu"
+                " --version 1.99.0 --prefix /usr/local\n",
+                1,
+            ),
+        )
+        for text, line_no in cases:
+            with self.subTest(text=text):
+                container.write_text(text)
+                self.assertEqual(
+                    guard.check_tarball_pins(files=[container]),
+                    (1, [f"{container}:{line_no}: {SHAPE_FINDING}"]),
+                )
+        controls = (
+            "ARG ORT_VERSION=1.30.0\n"
+            "RUN python3 scripts/ci/ort_nuget_install.py --package cpu"
+            ' --version "${ORT_VERSION}" --prefix /usr/local && ldconfig\n',
+            "RUN python3 scripts/ci/ort_nuget_install.py --package cpu"
+            " --version 1.30.0 --prefix /usr/local && ldconfig\n",
+        )
+        for text in controls:
+            with self.subTest(text=text):
+                container.write_text(text)
+                self.assertEqual(guard.check_tarball_pins(files=[container]), (0, []))
+        container.write_text(
+            "RUN python3 scripts/ci/ort_nuget_install.py --package cpu --version 1.99.0\n"
+        )
+        self.assertNotEqual(guard.check_tarball_pins(files=[container])[0], 0)
 
     def test_container_comment_with_helper_token_before_call(self) -> None:
         container = Path(self.temp.name) / "Containerfile"
         container.write_text(
             "ARG ORT_VERSION=1.30.0\n"
-            "RUN set -eux \\\n"
+            "RUN ldconfig \\\n"
             "    # ort_nuget_install.py comment between continued lines\n"
             '    && python3 scripts/ci/ort_nuget_install.py --package cpu --version "${ORT_VERSION}" --prefix /a\n'
         )
