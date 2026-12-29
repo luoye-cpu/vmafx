@@ -8,6 +8,9 @@ paths:
   - docs/development/ci.md
   - scripts/ci/tests/test_intel_oneapi_lock.py
   - scripts/ci/tests/test_tidy_lane_container.py
+  - scripts/ci/tests/test_level_zero_single_source.py
+  - scripts/ci/git_clone_retry.py
+  - scripts/ci/tests/test_git_clone_retry.py
 invariant: Curl/wget retries consume options correctly; retried bodies saved before use; tidy-lane APT retries pinned.
 area: gates
 ---

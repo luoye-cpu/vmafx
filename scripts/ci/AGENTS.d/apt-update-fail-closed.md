@@ -4,7 +4,6 @@ paths:
   - scripts/ci/tests/test_markdownlint_fragment_scope.py
   - scripts/githooks/tests/test_commit_msg_stage.py
   - scripts/ci/test_fail_closed_ci.py
-  - scripts/ci/tests/test-apt-install-cached.sh
   - scripts/ci/*install-*.sh
   - scripts/dev/tidy-lane.sh
   - scripts/release/tests/test-docker-image-runtime-contract.sh
@@ -15,8 +14,7 @@ paths:
   - Dockerfile*
   - Containerfile.vmafx
   - dev/Containerfile
-  - docker/Dockerfile.*
-  - docker/dev/ubuntu-*.Dockerfile
+  - docker/*Dockerfile*
   - mcp-server/vmaf-mcp/Dockerfile
   - .pre-commit-config.yaml
   - scripts/ci/tests/test_check_windows_c_syntax_new.py
@@ -24,6 +22,8 @@ paths:
   - scripts/ci/test_git_fixture_isolation.py
   - scripts/ci/tests/test_semgrep_new_session_leader_kill.py
   - scripts/ci/tests/test_tidy_lane_container.py
+  - scripts/ci/tests/test_fetch_connect_retry.py
+  - scripts/ci/tests/test_level_zero_single_source.py
 invariant: ADR-3537 enforces fail-closed flags on every tracked apt refresh command (continuation lines joined).
 area: gates
 ---

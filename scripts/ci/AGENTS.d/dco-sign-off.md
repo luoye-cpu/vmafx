@@ -8,7 +8,7 @@ paths:
   - scripts/ci/tests/test_check_dco_attribution.py
   - scripts/ci/tests/test_check_dco_landed.py
   - scripts/ci/tests/test_check_dco_release_bump.py
-invariant: DCO attribution: NUL fields, bounded Unicode-normalized messages/bodies, event-file CI input; sign-off rules retained.
+invariant: DCO: NUL fields, bounded normalized messages/bodies, event-file CI input; sign-off rules kept.
 area: gates
 ---
 <!-- markdownlint-disable MD013 MD060 -->
