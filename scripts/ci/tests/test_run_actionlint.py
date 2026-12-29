@@ -45,6 +45,7 @@ def core_skip_reason(pattern: str) -> str:
     return "core_pattern is empty" if not value else ""
 
 
+@unittest.skipIf(os.name == 'nt', 'the wrapper manages POSIX process groups (os.killpg, SIGQUIT), which Windows does not provide; the Tooling Tests job (ubuntu-26.04) holds the evidence (HISS-21)')
 class Wrapper(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory(prefix="vmafx-actionlint-test-")
@@ -393,6 +394,7 @@ class Wiring(unittest.TestCase):
         self.assertNotIn("\t@actionlint\n", target)
 
 
+@unittest.skipIf(os.name == 'nt', 'the wrapper manages POSIX process groups (os.killpg, SIGQUIT), which Windows does not provide; the Tooling Tests job (ubuntu-26.04) holds the evidence (HISS-21)')
 class StopHungRefusesDoubles(unittest.TestCase):
     """A test double's pid is never a signal target; ``os.killpg`` only records here."""
 

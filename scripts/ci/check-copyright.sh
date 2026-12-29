@@ -32,7 +32,9 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 declared_filter() {
   local rule="$1"
   shift
-  python3 "$here/lint_exceptions.py" filter "$rule" -- "$@"
+  # A native Windows python3 writes CRLF lines; strip CR so the paths stay
+        # usable (HISS-21).
+        python3 "$here/lint_exceptions.py" filter "$rule" -- "$@" | tr -d "\r"
 }
 
 copyright_files=()

@@ -1271,6 +1271,13 @@ def linked_hook_command(root: Path, old_command: bool) -> list[str]:
     ]
 
 
+@unittest.skipIf(
+    os.name == 'nt',
+    'the Git Bash fixture quotes spaces in the scratch worktree path, so git '
+    "refuses to register it on Windows ('agent-clean\\ space: not a registered "
+    "worktree'); the Tooling Tests job (ubuntu-26.04) holds the evidence "
+    '(HISS-21)',
+)
 class GitFixtureIsolation(unittest.TestCase):
     def exercise(self, helper: str, variables: tuple[str, ...]) -> None:
         with tempfile.TemporaryDirectory(prefix="git-fixture-isolation-") as directory:

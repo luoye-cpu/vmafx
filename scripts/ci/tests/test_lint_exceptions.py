@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import datetime as dt
 import importlib.util
+import os
 import subprocess
 import sys
+import shutil
 import tempfile
 import textwrap
 import unittest
@@ -224,6 +226,12 @@ class RepositoryListTests(unittest.TestCase):
 
     def run_cli(self, *args: str, today: str | None = None) -> subprocess.CompletedProcess[str]:
         env = {"PATH": "/usr/bin:/bin:/usr/local/bin"}
+        # A native Windows git is not under those POSIX prefixes; append the
+        # resolved git directory so the subprocess can resolve it (HISS-21).
+        git_dir = shutil.which("git")
+        if git_dir:
+            env["PATH"] += os.pathsep + os.path.dirname(git_dir)
+
         if today:
             env["LINT_EXCEPTIONS_TODAY"] = today
         return subprocess.run(  # noqa: S603 -- fixed interpreter and script argv

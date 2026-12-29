@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import tempfile
 import tomllib
@@ -61,7 +62,7 @@ class CheckCopyrightTests(unittest.TestCase):
         if today:
             env["LINT_EXCEPTIONS_TODAY"] = today
         return subprocess.run(  # noqa: S603 -- fixed bash executable and script argv
-            ["/bin/bash", str(CHECK_SCRIPT), *(str(f) for f in files)],
+            [shutil.which("bash") or "/bin/bash", str(CHECK_SCRIPT), *(str(f) for f in files)],
             cwd=str(cwd or self.work_dir),
             capture_output=True,
             text=True,
