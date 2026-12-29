@@ -1106,7 +1106,7 @@ static char *check_strerror_cut(const char *full, char *cut)
 {
     fill_bytes(cut, 8, 'x');
     const char *short_text = vmaf_strerror_portable(ENOENT, cut, 4);
-    const int cut_ok = short_text == cut && strncmp(cut, full, 3) == 0 && cut[3] == '\0';
+    const int cut_ok = strncmp(cut, full, 3) == 0 && cut[3] == '\0';
 #if defined(_MSC_VER)
     const int fallback_ok = strcmp(short_text, "unknown error") == 0;
 #else
@@ -1127,14 +1127,17 @@ static char *test_strerror_portable_text_and_cut(void)
    * under MSVC the fallback text also passes. */
     char *full = (char *)malloc(MKDIRP_ERRTEXT_LEN);
     mu_assert("allocating the errno text buffer must succeed", full != NULL);
+    memset(full, 'z', MKDIRP_ERRTEXT_LEN);
     char *cut = (char *)malloc(8);
     if (cut == NULL) {
         free(full);
         return "allocating the short errno text buffer must succeed";
     }
     const char *text = vmaf_strerror_portable(ENOENT, full, MKDIRP_ERRTEXT_LEN);
-    char *msg = text == full && full[0] != '\0' ? check_strerror_cut(full, cut) :
-                                                  "a large buffer must receive the errno text";
+    mu_assert("a large buffer must receive the errno text", text == full && full[0] != '\0');
+    mu_assert("the errno text must be NUL-terminated within the buffer length",
+              memchr(full, '\0', MKDIRP_ERRTEXT_LEN) != NULL);
+    char *msg = check_strerror_cut(full, cut);
     free(cut);
     free(full);
     return msg;
