@@ -70,8 +70,9 @@ files in this directory; do not edit by hand. Add a report file and run
 
 Reports printed by the [tester image](../usage/tester-image.md) on machines outside
 the project's own hosts, one file per report. The table lists one row per measured
-backend: a CPU row for the host's scalar and dispatch checks, a Metal row for
-macOS, and one row per CUDA, HIP or SYCL device. Each row links the report file.
+or failing backend: a CPU row for the host's scalar and dispatch checks, a Metal
+row for macOS, and one row per CUDA, HIP or SYCL device (or one row for a backend
+whose section failed without recording a device). Each row links the report file.
 The [report schema](report.schema.json) lists every field, and the CI gate
 `scripts/ci/check-hardware-reports.py` validates each file. A report with
 verdict `fail` is welcome: it is a finding.
@@ -89,7 +90,7 @@ of the result document
 EMPTY = "No reports have been submitted yet.\n"
 
 TABLE_HEAD = """\
-<table class="vx-hardware-table" data-hardware-table>
+<table data-hardware-table>
 <thead>
 <tr><th>Date</th><th>Device</th><th>Backend</th><th>Driver</th><th>OS</th><th>Host / flags</th><th>Exactness</th><th>Result</th><th>Report</th></tr>
 </thead>
@@ -122,6 +123,16 @@ def _host_cell(report: dict[str, Any], backend: str) -> str:
     return str(host.get("cpu_model") or "?")
 
 
+def _cuda_runtime_driver(report: dict[str, Any]) -> str:
+    """`CUDA <version> (driver)` from `gpu.runtime`, or `not reported`."""
+    gpu = report.get("gpu")
+    runtime = gpu.get("runtime") if isinstance(gpu, dict) else None
+    cuda_version = runtime.get("driver_cuda_version") if isinstance(runtime, dict) else None
+    if cuda_version and cuda_version != "unknown":
+        return f"CUDA {cuda_version} (driver)"
+    return "not reported"
+
+
 def _driver(report: dict[str, Any], backend: str, facts: dict[str, Any]) -> str:
     """The driver of the row's backend. The compile target (`code_path`, the
     cubin/sm level) is a build fact, not a driver, and stays out of the column."""
@@ -129,7 +140,10 @@ def _driver(report: dict[str, Any], backend: str, facts: dict[str, Any]) -> str:
         return str(report["host"].get("kernel_release") or "not reported")
     if backend == "metal":
         return "not reported"
-    return str(facts.get("driver_version") or "not reported")
+    version = facts.get("driver_version")
+    if version:
+        return str(version)
+    return _cuda_runtime_driver(report) if backend == "cuda" else "not reported"
 
 
 def _cpu_exactness(report: dict[str, Any]) -> str:
@@ -169,20 +183,40 @@ def _backend_label(backend: str) -> str:
     return BACKEND_LABELS.get(backend, backend.upper())
 
 
-def _metal_result(report: dict[str, Any], equivalence_status: str) -> str:
-    """`fail` when the equivalence or a present Metal gate is not passing — the
-    rule `_host_verdict` applies to METAL_CHECKS — or when a `test_metal_*` test
-    failed, which the CPU row leaves out; else `pass`. A gate or per-test results
-    an older schema lacks are not counted, like `_host_verdict`."""
-    if equivalence_status not in PASSING["metal_equivalence"]:
-        return "fail"
-    gate = report.get("metal_gate")
-    if gate and str(gate.get("status")) not in PASSING["metal_gate"]:
-        return "fail"
+METAL_FAILED_NAMES = ("metal_equivalence", "metal_gate", "metal_rows")
+
+
+def _section_failed(report: dict[str, Any], key: str) -> bool:
+    """Whether `report[key]` carries a status outside `PASSING[key]`."""
+    section = report.get(key)
+    if not isinstance(section, dict) or "status" not in section:
+        return False
+    return str(section["status"]) not in PASSING[key]
+
+
+def _metal_unit_failed(report: dict[str, Any]) -> bool:
+    """Whether per-test unit results record a failing `test_metal_*` executable."""
     results = (report.get("unit_tests") or {}).get("results")
-    if isinstance(results, dict) and any(
+    if not isinstance(results, dict):
+        return False
+    return any(
         name.startswith("test_metal_") and status == "fail" for name, status in results.items()
-    ):
+    )
+
+
+def _metal_failed_name(name: str) -> bool:
+    """Whether a `failed_checks` entry names a Metal section."""
+    return name in METAL_FAILED_NAMES or name.startswith("metal_")
+
+
+def _metal_result(report: dict[str, Any]) -> str:
+    """`fail` when a present Metal check (`METAL_CHECKS`) is not passing, when a
+    `test_metal_*` test failed, or when `failed_checks` names a Metal section."""
+    if any(_section_failed(report, CHECK_KEYS[check]) for check in METAL_CHECKS):
+        return "fail"
+    if _metal_unit_failed(report):
+        return "fail"
+    if any(_metal_failed_name(str(name)) for name in (report.get("failed_checks") or ())):
         return "fail"
     return "pass"
 
@@ -211,13 +245,15 @@ def _cpu_row(
 def _metal_row(
     path: Path, report: dict[str, Any], date: str, stamp: str, platform: str
 ) -> dict[str, Any] | None:
-    """The macOS Metal row; None when the host reports no Metal device."""
+    """The macOS Metal row; None when no Metal device was measured and Metal passed."""
     metal = report.get("metal_equivalence") or {}
-    status = metal.get("status")
-    if not status or status in ("not_applicable", "no_device"):
+    raw_status = metal.get("status")
+    result = _metal_result(report)
+    if result == "pass" and (not raw_status or raw_status in ("not_applicable", "no_device")):
         return None
+    status = str(raw_status or "not_measured")
     return {
-        "key": f"metal:{report['host'].get('cpu_model', '?')}:{report['host'].get('machine', '?')}",
+        "key": f"metal:{_host_key(report)}",
         "date": date,
         "stamp": stamp,
         "report": path.name,
@@ -227,42 +263,102 @@ def _metal_row(
         "platform": platform,
         "host": str(report["host"].get("cpu_model") or "?"),
         "exactness": f"metal {status}",
-        "exactness_status": str(status),
-        "result": _metal_result(report, str(status)),
+        "exactness_status": status,
+        "result": result,
     }
+
+
+def _device_result(device: dict[str, Any]) -> str:
+    """`fail` when the device or its state rows failed, else the state-row status."""
+    status = str(device.get("status") or "not_measured")
+    rows_status = str((device.get("rows") or {}).get("status") or "not_measured")
+    return "fail" if status in ("fail", "error") or rows_status == "fail" else rows_status
+
+
+def _gpu_section_row(
+    backend: str, path: Path, report: dict[str, Any], date: str, stamp: str, platform: str
+) -> dict[str, Any]:
+    """Fallback row for a failing GPU section whose failure no device row carries."""
+    gpu = report.get("gpu") or {}
+    status = str(gpu.get("status") or "not_measured")
+    return {
+        "key": f"{backend}:{_host_key(report)}",
+        "date": date,
+        "stamp": stamp,
+        "report": path.name,
+        "device": "no device result recorded",
+        "backend": backend,
+        "driver": _driver(report, backend, {}),
+        "platform": platform,
+        "host": str(report["host"].get("cpu_model") or "?"),
+        "exactness": f"{backend} {status}",
+        "exactness_status": status,
+        "result": "fail",
+    }
+
+
+def _gpu_device_row(
+    backend: str,
+    device: dict[str, Any],
+    path: Path,
+    report: dict[str, Any],
+    date: str,
+    stamp: str,
+    platform: str,
+) -> dict[str, Any]:
+    """One rendered row for a measured GPU device."""
+    facts = device.get("facts", {})
+    twins = device.get("twins")
+    raw_twins = twins.get("status") if isinstance(twins, dict) else None
+    twins_status = str(raw_twins or "not_measured")
+    return {
+        "key": _gpu_key(backend, report, device),
+        "date": date,
+        "stamp": stamp,
+        "report": path.name,
+        "device": str(facts.get("name") or "?"),
+        "backend": backend,
+        "driver": _driver(report, backend, facts),
+        "platform": platform,
+        "host": str(report["host"].get("cpu_model") or "?"),
+        "exactness": f"{backend} {twins_status}",
+        "exactness_status": twins_status,
+        "result": _device_result(device),
+    }
+
+
+def _gpu_backend(report: dict[str, Any], gpu: dict[str, Any]) -> str | None:
+    """The report's GPU backend name from `gpu.backend` or `image.gpu_backend`."""
+    image = report.get("image")
+    fallback = image.get("gpu_backend") if isinstance(image, dict) else None
+    found = gpu.get("backend") or fallback
+    return str(found) if found else None
+
+
+def _gpu_failed(report: dict[str, Any]) -> bool:
+    """Whether the GPU section failed or `failed_checks` names `gpu`."""
+    failed_checks = report.get("failed_checks")
+    listed = "gpu" in failed_checks if isinstance(failed_checks, list) else False
+    return _section_failed(report, "gpu") or listed
 
 
 def _gpu_rows(
     path: Path, report: dict[str, Any], date: str, stamp: str, platform: str
 ) -> list[dict[str, Any]]:
-    """One row per device: Exactness is the twin-measurement status; Result fails
-    when the device or its state rows fail — the rule `_gpu_verdicts` counts."""
-    gpu = report.get("gpu") or {}
-    backend = gpu.get("backend")
-    if not backend:
+    """One row per device, or one backend row when a failing GPU section has none."""
+    raw_gpu = report.get("gpu")
+    gpu = raw_gpu if isinstance(raw_gpu, dict) else {}
+    raw_backend = _gpu_backend(report, gpu)
+    failed = _gpu_failed(report)
+    if not raw_backend and not failed:
         return []
-    rows = []
-    for device in gpu.get("devices", []):
-        facts = device.get("facts", {})
-        status = str(device.get("status") or "not_measured")
-        rows_status = str((device.get("rows") or {}).get("status") or "not_measured")
-        twins_status = str((device.get("twins") or {}).get("status") or "not_measured")
-        rows.append(
-            {
-                "key": _gpu_key(str(backend), report, device),
-                "date": date,
-                "stamp": stamp,
-                "report": path.name,
-                "device": str(facts.get("name") or "?"),
-                "backend": str(backend),
-                "driver": _driver(report, str(backend), facts),
-                "platform": platform,
-                "host": str(report["host"].get("cpu_model") or "?"),
-                "exactness": f"{backend} {twins_status}",
-                "exactness_status": twins_status,
-                "result": "fail" if "fail" in (status, rows_status) else rows_status,
-            }
-        )
+    backend = raw_backend or "gpu"
+    rows = [
+        _gpu_device_row(backend, device, path, report, date, stamp, platform)
+        for device in gpu.get("devices", [])
+    ]
+    if failed and not any(row["result"] == "fail" for row in rows):
+        rows.append(_gpu_section_row(backend, path, report, date, stamp, platform))
     return rows
 
 
@@ -317,12 +413,13 @@ def _options(values: list[str], label: Any = str) -> str:
 
 
 def _filter(rows: list[dict[str, Any]]) -> str:
+    """Filter bar HTML, hidden by default until `hardware-reports.js` mounts it."""
     backends = sorted({row["backend"] for row in rows}, key=_backend_label)
     statuses = sorted({row["exactness_status"] for row in rows})
     results = sorted({row["result"] for row in rows})
     platforms = sorted({row["platform"] for row in rows})
     return (
-        '<div class="vx-hardware-filter" data-hardware-filter>'
+        '<div class="vx-hardware-filter" data-hardware-filter hidden>'
         '<label>Search <input type="search" data-hardware-search '
         'placeholder="device, driver, host, report"></label>'
         f'<label>Backend <select data-hardware-backend><option value="">all</option>'
@@ -429,20 +526,55 @@ def _gpu_verdicts(match: dict[str, Any], report: dict[str, Any]) -> list[str]:
     found = []
     for device in gpu.get("devices", []):
         if device["facts"].get("family") in match["gpu_families"]:
-            rows = device["rows"]["status"]
-            found.append("fail" if "fail" in (device["status"], rows) else rows)
+            found.append(_device_result(device))
     return found
+
+
+def _non_metal_unit_verdict(results: dict[str, Any]) -> str:
+    """`fail` when any non-Metal unit test failed or none passed, else `pass`."""
+    own = [status for name, status in results.items() if not name.startswith("test_metal_")]
+    return "fail" if ("fail" in own or "pass" not in own) else "pass"
 
 
 def _unit_status(report: dict[str, Any], with_metal: bool) -> str:
     """The row's unit-test status. A row without Metal checks leaves out the
     `test_metal_*` tests; a report without per-test results keeps the suite status."""
     unit = report["unit_tests"]
+    suite_status = str(unit.get("status") or "not_measured")
     results = unit.get("results")
     if with_metal or not isinstance(results, dict) or not results:
-        return str(unit["status"])
-    own = [status for name, status in results.items() if not name.startswith("test_metal_")]
-    return "fail" if "fail" in own or "pass" not in own else "pass"
+        return suite_status
+    if _non_metal_unit_verdict(results) == "fail":
+        return "fail"
+    if suite_status not in PASSING["unit_tests"] and not _metal_unit_failed(report):
+        return suite_status
+    return "pass"
+
+
+def _row_check_failed(report: dict[str, Any], key: str, with_metal: bool) -> bool:
+    """Whether one `CHECK_KEYS` section fails for a host row."""
+    if key != "unit_tests":
+        return _section_failed(report, key)
+    if "unit_tests" not in report:
+        return False
+    return _unit_status(report, with_metal) not in PASSING["unit_tests"]
+
+
+def _host_failed_check(name: str, with_metal: bool, report: dict[str, Any]) -> bool:
+    """Whether a `failed_checks` entry belongs to this host row."""
+    if name == "gpu":
+        return False
+    if not with_metal and _metal_failed_name(name):
+        return False
+    if not with_metal and name == "unit_tests" and _metal_unit_failed(report):
+        return _unit_status(report, False) not in PASSING["unit_tests"]
+    return True
+
+
+def _uncarried_host_failure(report: dict[str, Any], with_metal: bool) -> bool:
+    """Whether `failed_checks` names a failure owned by this host row."""
+    failed = report.get("failed_checks") or ()
+    return any(_host_failed_check(str(name), with_metal, report) for name in failed)
 
 
 def _host_verdict(row: dict[str, Any], report: dict[str, Any]) -> str:
@@ -450,23 +582,13 @@ def _host_verdict(row: dict[str, Any], report: dict[str, Any]) -> str:
     its build), else `pass`. A section an older schema lacks is not counted — including
     `executed_dispatch`, the schema-4 extension of the dispatch check that the report
     writer counts through hw_report.EXECUTED_CHECK."""
-    checks = CPU_CHECKS + (METAL_CHECKS if row.get("metal_rows") else ())
-    keys = [CHECK_KEYS[check] for check in checks]
-    failed = []
-    for key in keys:
-        if key not in report:
-            continue
-        status = (
-            _unit_status(report, bool(row.get("metal_rows")))
-            if key == "unit_tests"
-            else report[key]["status"]
-        )
-        if status not in PASSING[key]:
-            failed.append(key)
-    executed = report.get("executed_dispatch")
-    if executed and executed["status"] not in PASSING["executed_dispatch"]:
-        failed.append("executed_dispatch")
-    if failed or not report["image"]["files_match_build"]:
+    with_metal = bool(row.get("metal_rows"))
+    checks = (*CPU_CHECKS, *METAL_CHECKS) if with_metal else CPU_CHECKS
+    if any(_row_check_failed(report, CHECK_KEYS[check], with_metal) for check in checks):
+        return "fail"
+    if _section_failed(report, "executed_dispatch") or not report["image"]["files_match_build"]:
+        return "fail"
+    if _uncarried_host_failure(report, with_metal):
         return "fail"
     return "pass"
 

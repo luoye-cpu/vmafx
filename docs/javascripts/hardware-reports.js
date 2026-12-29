@@ -4,10 +4,12 @@
  *
  * Filters the hardware report table (issue #2325).
  *
- * The generator writes one row per measured backend with data-backend,
- * data-exactness, data-result, data-platform and data-search attributes, plus
- * five controls in a [data-hardware-filter] container. This script hides rows
- * that do not match every control. Without JavaScript the full table remains.
+ * The generator writes one row per measured or failing backend with
+ * data-backend, data-exactness, data-result, data-platform and data-search
+ * attributes, plus five controls in a hidden [data-hardware-filter] container.
+ * This script unhides the controls and hides rows that do not match every
+ * control. Without JavaScript the controls stay hidden and the full table
+ * remains.
  */
 (function () {
   "use strict";
@@ -28,7 +30,8 @@
   }
 
   function filter(panel) {
-    var table = panel.parentElement.querySelector("table[data-hardware-table]");
+    var root = panel.parentElement || document;
+    var table = root.querySelector("table[data-hardware-table]");
     if (!table) {
       return;
     }
@@ -53,21 +56,29 @@
     if (count) {
       count.textContent = shown + " of " + rows.length + " rows shown";
     }
-    var empty = panel.parentElement.querySelector("[data-hardware-empty]");
+    var empty = root.querySelector("[data-hardware-empty]");
     if (empty) {
       empty.hidden = shown !== 0;
     }
   }
 
   function mount(panel) {
-    var controls = panel.querySelectorAll("input, select");
-    for (var i = 0; i < controls.length; i++) {
-      controls[i].addEventListener("input", function () {
-        filter(panel);
-      });
-      controls[i].addEventListener("change", function () {
-        filter(panel);
-      });
+    var root = panel.parentElement || document;
+    if (!root.querySelector("table[data-hardware-table]")) {
+      return;
+    }
+    panel.hidden = false;
+    if (!panel.getAttribute("data-hardware-mounted")) {
+      panel.setAttribute("data-hardware-mounted", "1");
+      var controls = panel.querySelectorAll("input, select");
+      for (var i = 0; i < controls.length; i++) {
+        controls[i].addEventListener("input", function () {
+          filter(panel);
+        });
+        controls[i].addEventListener("change", function () {
+          filter(panel);
+        });
+      }
     }
     filter(panel);
   }

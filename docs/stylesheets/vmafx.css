@@ -1042,7 +1042,7 @@ body {
 
 /* --------------------------------------------------- hardware report filter */
 
-.vx-hardware-filter {
+.vx-hardware-filter:not([hidden]) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;

@@ -235,11 +235,29 @@ class DriverCellTests(unittest.TestCase):
         self.assertNotIn("cubin", GEN._driver(report, "cuda", facts))
 
     def test_gpu_driver_without_a_driver_version_is_not_reported(self) -> None:
-        # The shape of the shipped 5080/4060 reports: device facts carry a
-        # code_path and no driver_version, so the column is "not reported" —
-        # not the compile target wearing a driver label.
+        """Device facts without `driver_version` or runtime `driver_cuda_version`
+        render `not reported` instead of the compile target."""
         facts = {"code_path": "cubin sm_89"}
         self.assertEqual(GEN._driver({"host": {}}, "cuda", facts), "not reported")
+
+    def test_cuda_driver_falls_back_to_runtime_cuda_version(self) -> None:
+        """Show `gpu.runtime.driver_cuda_version` labelled as the driver's CUDA
+        version only when device facts carry no `driver_version`."""
+        runtime = {
+            "gpu": {"runtime": {"driver_cuda_version": "13.5", "build_cuda_version": "13.4"}}
+        }
+        report: dict[str, Any] = {"host": {}, **runtime}
+        facts = {"code_path": "cubin sm_89"}
+        self.assertEqual(GEN._driver(report, "cuda", facts), "CUDA 13.5 (driver)")
+        self.assertEqual(
+            GEN._driver(report, "cuda", {"driver_version": "576.52", **facts}), "576.52"
+        )
+        self.assertEqual(GEN._driver(report, "sycl", {}), "not reported")
+        unknown: dict[str, Any] = {
+            "host": {},
+            "gpu": {"runtime": {"driver_cuda_version": "unknown"}},
+        }
+        self.assertEqual(GEN._driver(unknown, "cuda", facts), "not reported")
 
     def test_cpu_and_metal_keep_their_shapes(self) -> None:
         self.assertEqual(
