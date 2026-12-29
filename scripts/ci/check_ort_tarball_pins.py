@@ -725,7 +725,10 @@ def _check_tracked_versions(
         if name not in valid:
             findings.append(f"{pin_file}: tracked package '{name}' is not in packages")
             continue
-        if str(version) not in valid[name].get("versions", {}):
+        if not isinstance(version, str):
+            findings.append(f"{pin_file}: tracked {name} version {version!r} is not a string")
+            continue
+        if version not in valid[name].get("versions", {}):
             findings.append(
                 f"{pin_file}: tracked {name} version '{version}' has no sha256/size pin; "
                 f"run scripts/ci/ort_nuget_install.py --package {name} --print-pin {version}"
