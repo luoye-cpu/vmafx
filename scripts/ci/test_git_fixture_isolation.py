@@ -1271,13 +1271,18 @@ def linked_hook_command(root: Path, old_command: bool) -> list[str]:
     ]
 
 
-@unittest.skipIf(
-    os.name == 'nt',
-    'the Git Bash fixture quotes spaces in the scratch worktree path, so git '
+# Only the runs of this script are skipped on Windows; the static gate and the other
+# fixtures do not depend on it and keep running there.
+CLEANUP_FIXTURE = "scripts/dev/test-cleanup-agent-state.sh"
+skip_cleanup_fixture_on_windows = unittest.skipIf(
+    os.name == "nt",
+    "the Git Bash fixture quotes spaces in the scratch worktree path, so git "
     "refuses to register it on Windows ('agent-clean\\ space: not a registered "
     "worktree'); the Tooling Tests job (ubuntu-26.04) holds the evidence "
-    '(HISS-21)',
+    "(HISS-21)",
 )
+
+
 class GitFixtureIsolation(unittest.TestCase):
     def exercise(self, helper: str, variables: tuple[str, ...]) -> None:
         with tempfile.TemporaryDirectory(prefix="git-fixture-isolation-") as directory:
@@ -1337,8 +1342,9 @@ class GitFixtureIsolation(unittest.TestCase):
     def test_smoke_fixture(self) -> None:
         self.check_helper("scripts/ci/test_ffmpeg_patch_smoke_safety.py")
 
+    @skip_cleanup_fixture_on_windows
     def test_cleanup_fixture(self) -> None:
-        self.check_helper("scripts/dev/test-cleanup-agent-state.sh")
+        self.check_helper(CLEANUP_FIXTURE)
 
     def test_state_md_resolver_fixture(self) -> None:
         self.check_helper("scripts/dev/test-resolve-state-md-conflict.py")
@@ -2245,6 +2251,8 @@ class GitFixtureIsolation(unittest.TestCase):
         """Run one shard's scripts the way a hook runs them; none may change the sentinel."""
         scripts = sentinel_shards(scratch_scripts())[shard]
         self.assertTrue(scripts, f"shard {shard} holds no script")
+        if os.name == "nt":  # see skip_cleanup_fixture_on_windows
+            scripts = [script for script in scripts if script != CLEANUP_FIXTURE]
 
         def damage(script: str) -> list[str]:
             with tempfile.TemporaryDirectory(prefix="git-identity-sentinel-") as directory:

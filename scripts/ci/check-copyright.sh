@@ -32,9 +32,9 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 declared_filter() {
   local rule="$1"
   shift
-  # A native Windows python3 writes CRLF lines; strip CR so the paths stay
-        # usable (HISS-21).
-        python3 "$here/lint_exceptions.py" filter "$rule" -- "$@" | tr -d "\r"
+  # A native Windows python3 ends each line with CRLF; drop only that last CR,
+  # since a CR inside a path is part of its name (HISS-21).
+  python3 "$here/lint_exceptions.py" filter "$rule" -- "$@" | sed $'s/\r$//'
 }
 
 copyright_files=()

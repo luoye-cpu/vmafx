@@ -11,6 +11,7 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
 CHECK_SCRIPT = ROOT / "scripts/ci/check-copyright.sh"
@@ -23,6 +24,22 @@ SPDX_SUFFIXES = frozenset(
         ".go", ".py", ".pyx", ".rs", ".sh",
     }
 )  # fmt: skip
+
+
+def usable_bash(found: str | None, windows: bool) -> str:
+    """The bash to run the hook with.
+
+    On Windows, bash.exe in System32 or WindowsApps starts WSL, where the Windows paths of
+    these tests do not exist, so Git for Windows' bash is used (ADR-1364, core/test/dnn/meson.build).
+    """
+    if not windows:
+        return found or "/bin/bash"
+    if found and not any(part in found.lower() for part in ("system32", "windowsapps")):
+        return found
+    return "C:/Program Files/Git/bin/bash.exe"
+
+
+BASH = usable_bash(shutil.which("bash"), os.name == "nt")
 
 
 def live_spdx_exception() -> str:
@@ -62,7 +79,7 @@ class CheckCopyrightTests(unittest.TestCase):
         if today:
             env["LINT_EXCEPTIONS_TODAY"] = today
         return subprocess.run(  # noqa: S603 -- fixed bash executable and script argv
-            [shutil.which("bash") or "/bin/bash", str(CHECK_SCRIPT), *(str(f) for f in files)],
+            [BASH, str(CHECK_SCRIPT), *(str(f) for f in files)],
             cwd=str(cwd or self.work_dir),
             capture_output=True,
             text=True,
@@ -70,6 +87,41 @@ class CheckCopyrightTests(unittest.TestCase):
             env=env,
             timeout=SCRIPT_TIMEOUT_S,
         )
+
+    def test_bash_is_never_the_wsl_launcher(self) -> None:
+        git_bash = "C:/Program Files/Git/bin/bash.exe"
+        for found, windows, expected in (
+            ("/usr/bin/bash", False, "/usr/bin/bash"),
+            (None, False, "/bin/bash"),
+            ("C:\\Windows\\System32\\bash.exe", True, git_bash),
+            ("C:\\Users\\u\\AppData\\Local\\Microsoft\\WindowsApps\\bash.exe", True, git_bash),
+            (None, True, git_bash),
+            ("D:\\Git\\usr\\bin\\bash.exe", True, "D:\\Git\\usr\\bin\\bash.exe"),
+        ):
+            with self.subTest(found=found, windows=windows):
+                self.assertEqual(usable_bash(found, windows), expected)
+
+    @unittest.skipIf(os.name == "nt", "the stand-in python3 is a POSIX script")
+    def test_crlf_output_of_the_exception_filter_is_read(self) -> None:
+        # A native Windows python3 ends each path with CRLF; the file must still be checked.
+        stand_in = self.work_dir / "python3"
+        stand_in.write_text("#!/bin/sh\nshift 4\nprintf '%s\\r\\n' \"$@\"\n", encoding="utf-8")
+        stand_in.chmod(0o755)
+        file = self.work_dir / "missing.c"
+        file.write_text("int x = 0;\n", encoding="utf-8")
+        path = f"{self.work_dir}{os.pathsep}{os.environ['PATH']}"
+        with patch.dict(os.environ, {"PATH": path}):
+            res = self.run_check(file)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("missing Copyright header", res.stderr)
+
+    @unittest.skipIf(os.name == "nt", "Windows file names hold no carriage return")
+    def test_a_carriage_return_inside_a_path_is_kept(self) -> None:
+        file = self.work_dir / "mid\rdle.c"
+        file.write_text("int x = 0;\n", encoding="utf-8")
+        res = self.run_check(file)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("missing Copyright header", res.stderr)
 
     def test_valid_c_file_passes(self) -> None:
         file = self.work_dir / "sample.c"

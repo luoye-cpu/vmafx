@@ -7,9 +7,9 @@ from __future__ import annotations
 import datetime as dt
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
-import shutil
 import tempfile
 import textwrap
 import unittest
@@ -230,7 +230,7 @@ class RepositoryListTests(unittest.TestCase):
         # resolved git directory so the subprocess can resolve it (HISS-21).
         git_dir = shutil.which("git")
         if git_dir:
-            env["PATH"] += os.pathsep + os.path.dirname(git_dir)
+            env["PATH"] += os.pathsep + str(Path(git_dir).parent)
 
         if today:
             env["LINT_EXCEPTIONS_TODAY"] = today
