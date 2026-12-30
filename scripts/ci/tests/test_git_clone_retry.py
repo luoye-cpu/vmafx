@@ -108,6 +108,31 @@ class GitCloneRetryTests(unittest.TestCase):
             MODULE._kill_process_group(process)
         killpg.assert_called_once_with(process.pid, MODULE.KILL_SIGNAL)
 
+    def test_invalid_process_groups_are_not_signaled(self) -> None:
+        for pid in (0, 1, True, "4242"):
+            with self.subTest(pid=pid):
+                process = FakeProcess(timeout=True)
+                process.pid = pid  # type: ignore[assignment]
+                with (
+                    mock.patch.object(MODULE.os, "name", "posix"),
+                    mock.patch.object(MODULE.os, "killpg", create=True) as killpg,
+                ):
+                    MODULE._kill_process_group(process)
+                killpg.assert_not_called()
+
+    def test_windows_taskkill_timeout_falls_back_to_process_kill(self) -> None:
+        process = FakeProcess(timeout=True)
+        with (
+            mock.patch.object(MODULE.os, "name", "nt"),
+            mock.patch.object(MODULE.shutil, "which", return_value="taskkill"),
+            mock.patch.object(
+                MODULE.subprocess, "run", side_effect=subprocess.TimeoutExpired(["taskkill"], 5)
+            ) as run,
+        ):
+            MODULE._kill_process_group(process)
+        self.assertEqual(run.call_args.kwargs["timeout"], 5)
+        self.assertTrue(process.killed)
+
     def test_timed_out_attempt_removes_the_destination_it_created(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             destination = Path(temporary) / "clone"
@@ -329,17 +354,18 @@ class GitCloneRetryTests(unittest.TestCase):
 
     def test_clone_starts_in_its_own_session(self) -> None:
         process = FakeProcess(0)
+        command = MODULE._clone_command("git", [], ["--quiet", "url", "dest"])
         with (
             mock.patch.object(MODULE.os, "name", "posix"),
             mock.patch.object(MODULE.subprocess, "Popen", return_value=process) as popen,
         ):
-            self.assertIs(MODULE._start_clone(["git", "clone", "url", "dest"]), process)
+            self.assertIs(MODULE._start_clone(command), process)
         self.assertTrue(popen.call_args.kwargs["start_new_session"])
         with (
             mock.patch.object(MODULE.os, "name", "nt"),
             mock.patch.object(MODULE.subprocess, "Popen", return_value=process) as popen,
         ):
-            MODULE._start_clone(["git", "clone", "url", "dest"])
+            MODULE._start_clone(command)
         self.assertEqual(
             popen.call_args.kwargs["creationflags"],
             getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),

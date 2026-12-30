@@ -237,17 +237,28 @@ def _kill_process_group(process: subprocess.Popen[bytes]) -> None:
     if os.name == "nt":
         taskkill = shutil.which("taskkill")
         if taskkill is not None:
-            subprocess.run(  # noqa: S603  # nosec B603
-                [taskkill, "/F", "/T", "/PID", str(process.pid)],
-                check=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                subprocess.run(  # noqa: S603  # nosec B603
+                    [taskkill, "/F", "/T", "/PID", str(process.pid)],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                )
         with contextlib.suppress(OSError):
             process.kill()
         return
+    pid = process.pid
+    getpgrp = getattr(os, "getpgrp", None)
+    if (
+        not isinstance(pid, int)
+        or isinstance(pid, bool)
+        or pid <= 1
+        or (getpgrp is not None and pid == getpgrp())
+    ):
+        return
     with contextlib.suppress(ProcessLookupError):
-        os.killpg(process.pid, KILL_SIGNAL)
+        os.killpg(pid, KILL_SIGNAL)
 
 
 def _run_clone(command: list[str], timeout: int, attempt: int, attempts: int) -> int:
