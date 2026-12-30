@@ -203,15 +203,8 @@ jobs:
             artifacts/vmaf artifacts/lib*.so*
       - name: Enforce the documented hardening properties on the CLI and every staged library
         run: |
-          # The build passed core/native/release-hardening.ini (issue 2748);
-          # this fails the release if the artifacts do not carry the resulting
-          # properties: PIE, full RELRO, stack protector, fortified calls, no
-          # build-tree run path.
-          # Only files this repository builds are checked. Third-party
-          # libraries staged beside them (today libzimg.so.2, copied by
-          # stage_zimg when libvmafx needs it) are skipped: they come from the
-          # distro (EPEL's zimg build carries __stack_chk_fail but no __*_chk
-          # import) and are not built with this profile.
+          # Check repository-built artifacts for the release-hardening.ini
+          # properties; staged third-party libraries (such as distro zimg) are skipped.
           python3 scripts/release/check_release_hardening.py \
             artifacts/vmaf artifacts/libvmaf.so* artifacts/libvmafx.so*
       - if: ${{ env.GITEA_ACTIONS != 'true' }}
