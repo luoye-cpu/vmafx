@@ -1,5 +1,6 @@
 ---
 paths:
+  - scripts/ci/tests/test_check_dco_pre_push.py
   - .config/lefthook/engine.sh
   - .config/praetor/engine.mk
   - lefthook.yml
@@ -8,7 +9,7 @@ paths:
   - .config/lint-exceptions.d/shfmt.toml
   - scripts/ci/tests/test_shfmt_scope.py
   - scripts/ci/tests/test-dedupe-gate.sh
-invariant: Governance hooks reach engine only via `sh .config/lefthook/engine.sh`; launcher = praetor's unedited text.
+invariant: Governance hooks reach engine only through `sh .config/lefthook/engine.sh`; launcher stays praetor's unedited text.
 area: gates
 ---
 <!-- markdownlint-disable MD013 MD060 -->
