@@ -16,7 +16,7 @@
 # library is on disk. Building the pinned upstream release under /usr/local
 # installs the headers and the .pc FFmpeg's probe looks for.
 #
-# Why libaom must be at least 3.13.0: patch 0043 of the shared fix series
+# Why libaom must be at least 3.13.0: patch 0042 of the shared fix series
 # (the `-qpfile` patch) drives its ROI helper in libavcodec/libaomenc.c with
 # `aom_roi_map_t` fields (`enabled`, `skip`, `ref_frame`, `delta_qp_enabled`)
 # that first shipped in libaom 3.13.0; an older aom fails the FFmpeg build
@@ -35,7 +35,7 @@ set +a
 # visible to FFmpeg's configure probe and to the fail-closed checks below.
 export PKG_CONFIG_PATH="/usr/local/lib/pkgconfig:/usr/local/lib64/pkgconfig:${PKG_CONFIG_PATH:-}"
 if [ -n "${GITHUB_ENV:-}" ]; then
-  printf 'PKG_CONFIG_PATH=%s\n' "$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
+  printf 'PKG_CONFIG_PATH=%s\n' "$PKG_CONFIG_PATH" >>"$GITHUB_ENV"
 fi
 
 # Reuse the runner's cached apt archives / retry config, same as every other
@@ -72,7 +72,7 @@ sudo cmake --install "$svt_build/build"
 sudo ldconfig
 
 # Fail closed: every encoder the `-qpfile` checks exercise must be resolvable
-# through pkg-config, and aom must clear the patch-0043 floor. A silent
+# through pkg-config, and aom must clear the patch-0042 floor. A silent
 # half-install would otherwise surface minutes later as an opaque FFmpeg
 # configure failure. Under `set -e` a failing substitution already aborts the
 # step; the wrappers below turn that into an explicit, attributable message.
@@ -102,7 +102,7 @@ esac
 IFS=. read -r aom_major aom_minor _aom_rest <<<"$aom_version"
 if ((aom_major < 3)) || { ((aom_major == 3)) && ((aom_minor < 13)); }; then
   echo "install-ffmpeg-encoders: libaom ${aom_version} is older than the 3.13.0 minimum" >&2
-  echo "required by patch 0043 of the shared fix series (aom_roi_map_t ROI fields)" >&2
+  echo "required by patch 0042 of the shared fix series (aom_roi_map_t ROI fields)" >&2
   exit 1
 fi
 

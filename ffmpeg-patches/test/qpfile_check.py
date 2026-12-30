@@ -3,8 +3,9 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Checks of the ``-qpfile`` option of the patched encoders (shared fix series patch 0042).
 
-Exits 0 on success, 1 on a failure and 77 when the FFmpeg lacks libx264 or a
-fixture is missing. Needs an FFmpeg built with the series and ``--enable-libx264``
+Exits 0 on success, 1 on a failure and 77 only when a runnable FFmpeg lacks
+libx264 or a fixture is missing; an unlaunchable FFmpeg exits 1 even without
+strict mode. Needs an FFmpeg built with the series and ``--enable-libx264``
 (``--enable-libaom`` and ``--enable-libsvtav1`` add their checks).
 
 By default a missing libaom-av1 / libsvtav1 encoder degrades to a
@@ -234,26 +235,24 @@ def main() -> int:
     )
     args = parser.parse_args()
     clip = Path(args.yuv) / "src01_hrc01_576x324.yuv"
-    encoders: set[str] | None = None
+    if args.require_encoders and not clip.is_file():
+        print(f"FAIL required fixture missing: {clip}")
+        return 1
+    probe = run(args, [args.ffmpeg, "-hide_banner", "-encoders"])
+    if probe.returncode != 0:
+        print(
+            f"FAIL ffmpeg is not runnable: {args.ffmpeg} "
+            f"(exit {probe.returncode}): {probe.stderr[-300:]}"
+        )
+        return 1
+    encoders = parse_encoder_names(probe.stdout)
     if args.require_encoders:
-        if not clip.is_file():
-            print(f"FAIL required fixture missing: {clip}")
-            return 1
-        probe = run(args, [args.ffmpeg, "-hide_banner", "-encoders"])
-        if probe.returncode != 0:
-            print(
-                f"FAIL ffmpeg is not runnable: {args.ffmpeg} "
-                f"(exit {probe.returncode}): {probe.stderr[-300:]}"
-            )
-            return 1
-        encoders = parse_encoder_names(probe.stdout)
         missing = [n for n in ("libx264", "libaom-av1", "libsvtav1") if n not in encoders]
         for name in missing:
             print(f"FAIL required encoder missing: {name}")
         if missing:
             return 1
-    names = encoders if encoders is not None else encoder_names(args)
-    if not clip.is_file() or "libx264" not in names:
+    if not clip.is_file() or "libx264" not in encoders:
         print("skip: the fixture or libx264 is missing")
         return SKIP
     failed = False

@@ -60,6 +60,8 @@ if "-dec" not in args and value("-c:v") == "libx264":
 if "-init_hw_device" in args:
     if os.environ.get("STUB_GPU"):
         raise SystemExit(0)
+    if os.environ.get("STUB_GPU_TEXT"):
+        sys.stderr.write(os.environ["STUB_GPU_TEXT"] + "\\n")
     raise SystemExit(int(os.environ.get("STUB_GPU_RC", "1")))
 
 if "-dec" in args and "-" not in args[: args.index("-dec")]:
@@ -82,7 +84,7 @@ if value("-hwaccel_output_format").startswith("no-such"):
         )
     )
 
-if value("-hwaccel_device").startswith("/no/such"):
+if value("-hwaccel_device") == "99":
     if not os.environ.get("STUB_GPU"):
         raise SystemExit(1)
     if os.environ.get("STUB_BAD_DEVICE_SIGNAL"):
@@ -90,10 +92,14 @@ if value("-hwaccel_device").startswith("/no/such"):
         os.kill(os.getpid(), 11)
     fail(os.environ.get("STUB_BAD_DEVICE_TEXT", "Device creation failed: -2."))
 
-if "hwdownload" in value("-filter_complex"):
+if value("-hwaccel") and value("-filter_complex") == "[dec:0]copy[f]":
+    # GPU frames do not pass through copy in FFmpeg: exits 218 with no output.
+    raise SystemExit(218)
+
+if "hwdownload" in value("-filter_complex") and not value("-hwaccel"):
     text = os.environ.get(
         "STUB_HWDOWNLOAD_TEXT",
-        "A hardware frames reference is required to download",
+        "Impossible to convert between the formats supported by the filter and hwdownload",
     )
     if os.environ.get("STUB_HWDOWNLOAD_SIGNAL"):
         sys.stderr.write(text + "\\n")
@@ -176,6 +182,30 @@ class LoopbackHwaccelCheckTest(unittest.TestCase):
         self.assertIn("No such file or directory", result.stdout)
         self.assertNotIn("Traceback", result.stdout + result.stderr)
         self.assertIn("evidence=none", self.summary.read_text(encoding="utf-8"))
+
+    def test_gpu_probe_failure_skip_reports_probe_reason(self) -> None:
+        result = self.run_checker(env={"STUB_GPU_TEXT": "Cannot load libcuda.so.1"})
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("SKIP gpu branch", result.stdout)
+        self.assertIn("Cannot load libcuda.so.1", result.stdout)
+        self.assertNotIn("no cuda device on this runner", result.stdout)
+        summary = self.summary.read_text(encoding="utf-8")
+        self.assertIn("SKIP gpu branch", summary)
+        self.assertIn("Cannot load libcuda.so.1", summary)
+
+    def test_failing_rows_and_skip_reason_are_in_summary(self) -> None:
+        result = self.run_checker(env={"STUB_LOOPBACK_FRAMES": "0"})
+        self.assertEqual(result.returncode, 1, result.stdout)
+        summary = self.summary.read_text(encoding="utf-8")
+        self.assertIn("FAIL software loopback round trip decodes 6 frames", summary)
+        self.assertIn("frames=0", summary)
+        self.assertIn("SKIP gpu branch", summary)
+
+    def test_gpu_round_trip_requires_hwdownload_nv12_filtergraph(self) -> None:
+        result = self.run_checker(None, "--require-gpu", env={"STUB_GPU": "1"})
+        self.assertEqual(result.returncode, 0, result.stdout)
+        summary = self.summary.read_text(encoding="utf-8")
+        self.assertNotIn("FAIL", summary)
 
     def test_gpu_skip_can_be_required(self) -> None:
         result = self.run_checker(None, "--require-gpu")

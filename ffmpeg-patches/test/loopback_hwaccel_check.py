@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # Copyright 2026 luoye-cpu
 # SPDX-License-Identifier: EUPL-1.2
-"""CI coverage for the loopback decoder's ``-hwaccel`` family (shared patch 0044).
+"""CI coverage for the loopback decoder's ``-hwaccel`` family (shared patch 0043).
 
-Patch 0044 (``fftools-decode-on-the-GPU-in-a-loopback-decoder``) makes
+Patch 0043 (``fftools-decode-on-the-GPU-in-a-loopback-decoder``) makes
 ``-hwaccel``, ``-hwaccel_device`` and ``-hwaccel_output_format`` take effect on
 the loopback decoder: placed before ``-dec`` they configure the loopback decode,
 instead of being silently consumed by the demuxed input stream the way stock
@@ -15,9 +15,10 @@ pointed at:
   the same number of frames the encode produced (assertion: the loopback path
   itself works).
 * ``software frames are refused by hwdownload``: feeding the same software
-  ``[dec:0]`` source into a ``hwdownload`` filtergraph must fail with
-  libavfilter's hardware-frames-reference diagnostic. That is the baseline
-  proof that "no -hwaccel == system-memory frames", rather than an assumption.
+  ``[dec:0]`` source into a ``hwdownload`` filtergraph must fail with the
+  graph-negotiation diagnostic ``Impossible to convert between the formats
+  supported by the filter``. That is the baseline proof that "no -hwaccel ==
+  system-memory frames", rather than an assumption.
 * ``unrecognised -hwaccel name``: ``-hwaccel <nonsense> -dec 0:0`` must exit
   non-zero with the patch's own stderr line
   ``Unrecognized hwaccel for a loopback decoder``. Stock FFmpeg would silently
@@ -26,9 +27,9 @@ pointed at:
 * ``unrecognised -hwaccel_output_format``: same idea, string
   ``Unrecognised hwaccel output format``.
 * GPU branch (only when a device of ``--hwaccel`` type exists):
-  ``-hwaccel <type> -hwaccel_output_format <type> -dec 0:0`` decodes the same
-  frame count as the software round trip, and a bogus ``-hwaccel_device`` is
-  refused.
+  ``-hwaccel <type> -hwaccel_output_format <type> -dec 0:0`` decodes into
+  ``[dec:0]hwdownload,format=nv12[f]`` and matches the software frame count,
+  and ``-hwaccel_device 99`` is refused with the device-setup diagnostics.
 
 Exit codes: 0 when every row is ok, or when the GPU branch is an explicit,
 evidence-backed SKIP (the hosted runners have no GPU); 1 on any FAIL. Exit 77
@@ -52,9 +53,10 @@ ROOT = Path(__file__).resolve().parents[2]
 WIDTH, HEIGHT, FRAMES = 576, 324, 6
 NEEDLE_HWACCEL = "Unrecognized hwaccel for a loopback decoder"
 NEEDLE_HWFMT = "Unrecognised hwaccel output format"
-# libavfilter/vf_hwdownload.c refuses a software frame because it has no
-# hardware-frames reference; it does not reach the format-negotiation path.
-NEEDLE_HWDOWNLOAD = "hardware frames reference"
+# FFmpeg's graph parser refuses to negotiate software frames into hwdownload's
+# hardware input on n9.1; the older "hardware frames reference" diagnostic is
+# not reached in this direction.
+NEEDLE_HWDOWNLOAD = "Impossible to convert between the formats supported by the filter"
 # fftools/ffmpeg_hw.c and fftools/ffmpeg_dec.c print these when a device cannot be opened.
 NEEDLES_BAD_DEVICE = ("Device creation failed", "Hardware device setup failed")
 LOOPBACK_STATS = re.compile(r"Output stream #1:0 \(video\): (\d+) frames encoded")
@@ -125,9 +127,15 @@ def finish(args: argparse.Namespace, rows: list[tuple[str, str, str]], gpu_state
     )
     print(summary)
     if args.summary_out:
+        summary_rows = [summary]
+        for status, label, detail in rows:
+            if status in ("FAIL", "SKIP"):
+                summary_rows.append(f"{status} {label}")
+                if detail:
+                    summary_rows.append(f"     {detail}")
         out = Path(args.summary_out)
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(summary + "\n", encoding="utf-8")
+        out.write_text("\n".join(summary_rows) + "\n", encoding="utf-8")
     return 1 if any(status == "FAIL" for status, _, _ in rows) else 0
 
 
@@ -286,11 +294,17 @@ def record_gpu_unavailable(
             )
         )
     else:
+        reason = (
+            probe.stderr.strip().splitlines()[-1]
+            if probe.stderr.strip()
+            else f"exit {probe.returncode}"
+        )
         rows.append(
             (
                 "SKIP",
-                f"gpu branch (hwaccel={args.hwaccel}): no {args.hwaccel} device on this runner",
-                "gpu rows not run; the software-path rows above are the evidence, "
+                f"gpu branch (hwaccel={args.hwaccel}): probe failed — no usable "
+                f"{args.hwaccel} device, or FFmpeg built without {args.hwaccel} support",
+                f"probe: {reason}; gpu rows not run; the software-path rows above are the evidence, "
                 "and a FAIL above still fails the check",
             )
         )
@@ -305,7 +319,7 @@ def check_gpu_round_trip(
             args.ffmpeg,
             enc,
             ["-hwaccel", args.hwaccel, "-hwaccel_output_format", args.hwaccel],
-            "[dec:0]copy[f]",
+            "[dec:0]hwdownload,format=nv12[f]",
         ),
     )
     gpu_frames = loopback_frames(gpu.stderr)
@@ -330,9 +344,9 @@ def check_bad_device(args: argparse.Namespace, enc: Path, rows: list[tuple[str, 
                 "-hwaccel_output_format",
                 args.hwaccel,
                 "-hwaccel_device",
-                "/no/such/hwaccel/device-3351",
+                "99",
             ],
-            "[dec:0]copy[f]",
+            "[dec:0]hwdownload,format=nv12[f]",
         ),
     )
     rows.append(

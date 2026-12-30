@@ -104,20 +104,27 @@ class QpfileStrictModeTest(unittest.TestCase):
         self.yuv.mkdir()
         (self.yuv / "src01_hrc01_576x324.yuv").write_bytes(b"\0" * (576 * 324 * 3 // 2 * 6))
 
-    def run_checker(self, ffmpeg: str | None = None, env: dict[str, str] | None = None) -> object:
+    def run_checker(
+        self,
+        ffmpeg: str | None = None,
+        env: dict[str, str] | None = None,
+        require_encoders: bool = True,
+    ) -> object:
         environment = dict(os.environ)
         if env:
             environment.update(env)
+        command = [
+            sys.executable,
+            str(CHECKER),
+            "--ffmpeg",
+            ffmpeg or str(self.stub),
+            "--yuv",
+            str(self.yuv),
+        ]
+        if require_encoders:
+            command.append("--require-encoders")
         return run_command(
-            [
-                sys.executable,
-                str(CHECKER),
-                "--ffmpeg",
-                ffmpeg or str(self.stub),
-                "--yuv",
-                str(self.yuv),
-                "--require-encoders",
-            ],
+            command,
             allowed_executables=(sys.executable,),
             check=False,
             capture_output=True,
@@ -164,3 +171,14 @@ class QpfileStrictModeTest(unittest.TestCase):
         result = self.run_checker(env={"STUB_GRID_SIGNAL": "1"})
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("FAIL x264 refuses a grid that does not fit the video", result.stdout)
+
+    def test_non_strict_unlaunchable_binary_is_a_fail(self) -> None:
+        result = self.run_checker("/nonexistent/ffmpeg-3351", require_encoders=False)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("FAIL ffmpeg is not runnable", result.stdout)
+        self.assertNotIn("skip:", result.stdout)
+
+    def test_non_strict_missing_libx264_still_skips(self) -> None:
+        result = self.run_checker(env={"STUB_ENCODERS": ""}, require_encoders=False)
+        self.assertEqual(result.returncode, 77, result.stdout)
+        self.assertIn("skip: the fixture or libx264 is missing", result.stdout)
