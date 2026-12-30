@@ -129,10 +129,9 @@ set -euo pipefail
         f.git(f.upstream, "add", filename)
         f.git(f.upstream, "commit", "-qm", "shared candidate")
         content = f.git(f.upstream, "format-patch", "-1", "--stdout")
-        with patch.object(shared, "TAG", tag):
-            _, digest = shared.tarball(
-                self.assets / tag, base_tag, commit, {shared.PATCH_NAME: content}
-            )
+        _, digest = shared.tarball(
+            self.assets / tag, base_tag, commit, {shared.PATCH_NAME: content}, tag=tag
+        )
         directory = self.assets / tag
         self.crypto(
             "dgst",
@@ -306,11 +305,14 @@ set -euo pipefail
 
     def test_checksum_mirror_keeps_ordinary_signature_verification(self) -> None:
         config = self.fixture.repo / "build-config.env"
-        config_text = "\n".join(
-            line
-            for line in config.read_text().splitlines()
-            if not line.startswith("FFMPEG_FIX_SERIES_URL=")
-        ) + "\n"
+        config_text = (
+            "\n".join(
+                line
+                for line in config.read_text().splitlines()
+                if not line.startswith("FFMPEG_FIX_SERIES_URL=")
+            )
+            + "\n"
+        )
         config.write_text(
             config_text
             + f'FFMPEG_FIX_SERIES_SUMS_URL="file://{self.assets / "v0.1.0/SHA256SUMS"}"\n'
