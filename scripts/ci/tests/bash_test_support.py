@@ -7,19 +7,24 @@ On Windows ``shutil.which("bash")`` can return ``C:\\Windows\\System32\\bash.exe
 the WSL launcher. Without an installed distribution it exits nonzero and writes
 UTF-16 diagnostics, so its name on PATH does not make it a usable interpreter
 for the POSIX fixtures. Run a small script before using bash; skip with the
-probe reason when it cannot run one.
+probe reason when it cannot run one on Windows, and fail on POSIX so a CI host
+cannot lose the tests silently.
 """
 
 from __future__ import annotations
 
+import os
 import shutil
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
+from scripts.lib.safe_subprocess import CommandTimedOut
+from scripts.lib.safe_subprocess import run as run_command
+
 PROBE_MARKER = "vmafx-bash-probe-ok"
 PROBE_TIMEOUT_SECONDS = 10
+_MIN_PRINTABLE_CODE = 0x20
 
 
 def _output_excerpt(data: bytes) -> str:
@@ -31,7 +36,7 @@ def _output_excerpt(data: bytes) -> str:
     if not lines:
         return ""
     first = lines[0]
-    if "\ufffd" in first or any(ord(char) < 32 for char in first):
+    if "\ufffd" in first or any(ord(char) < _MIN_PRINTABLE_CODE for char in first):
         return f"{len(data)} bytes of non-text output"
     return first[:160]
 
@@ -42,14 +47,14 @@ def bash_probe_failure(candidate: str) -> str | None:
         script = Path(directory) / "probe.sh"
         script.write_text(f"printf '%s\\n' {PROBE_MARKER}\n", encoding="utf-8", newline="\n")
         try:
-            result = subprocess.run(  # noqa: S603 - candidate comes from PATH or a test fake
+            result = run_command(
                 [candidate, str(script)],
+                allowed_executables=(candidate,),
                 capture_output=True,
-                check=False,
-                stdin=subprocess.DEVNULL,
-                timeout=PROBE_TIMEOUT_SECONDS,
+                text=False,
+                timeout_seconds=PROBE_TIMEOUT_SECONDS,
             )
-        except subprocess.TimeoutExpired:
+        except CommandTimedOut:
             return f"{candidate} did not run the probe script within {PROBE_TIMEOUT_SECONDS}s"
         except OSError as error:
             return f"{candidate} could not be executed: {error}"
@@ -77,8 +82,11 @@ def probe_bash() -> tuple[str | None, str]:
 
 
 def usable_bash_or_skip() -> str:
-    """Return a probed bash path or raise :class:`unittest.SkipTest` with the reason."""
+    """Return a probed bash path, or fail on POSIX / skip elsewhere with the reason."""
     bash, reason = probe_bash()
     if bash is None:
-        raise unittest.SkipTest(f"no usable bash: {reason}")
+        message = f"no usable bash: {reason}"
+        if os.name == "posix":
+            raise RuntimeError(message)
+        raise unittest.SkipTest(message)
     return bash
