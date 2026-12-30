@@ -57,38 +57,38 @@ struct RootCase {
  * relative paths and drive-relative paths. */
 constexpr RootCase kRootCases[] = {
     /* Relative paths: no structural root. */
-    {"a", "", true},                /* one-character relative (regression) */
-    {"ab", "", true},               /* two-character relative */
-    {"a/b", "", true},              /* nested relative */
-    {"a/b/c", "", true},            /* deeper relative */
-    {"C:rel", "", true},            /* drive-relative: creatable as-is */
+    {"a", "", true},     /* one-character relative (regression) */
+    {"ab", "", true},    /* two-character relative */
+    {"a/b", "", true},   /* nested relative */
+    {"a/b/c", "", true}, /* deeper relative */
+    {"C:rel", "", true}, /* drive-relative: creatable as-is */
     /* Drive roots. */
-    {"C:", "C:", true},             /* bare drive: root alone */
-    {"C:\\", "C:\\", true},         /* drive root with separator */
-    {"C:\\dir", "C:\\", true},      /* boundary: component after the root */
+    {"C:", "C:", true},        /* bare drive: root alone */
+    {"C:\\", "C:\\", true},    /* drive root with separator */
+    {"C:\\dir", "C:\\", true}, /* boundary: component after the root */
     {"C:\\dir\\leaf", "C:\\", true},
-    {"z:\\dir", "z:\\", true},      /* lowercase drive letter */
+    {"z:\\dir", "z:\\", true}, /* lowercase drive letter */
     /* Plain UNC. */
-    {"\\\\server\\share", "\\\\server\\share", true}, /* root alone */
+    {"\\\\server\\share", "\\\\server\\share", true},     /* root alone */
     {"\\\\server\\share\\", "\\\\server\\share\\", true}, /* trailing separator */
     {"\\\\server\\share\\dir", "\\\\server\\share\\", true},
     {"//server/share/dir", "//server/share/", true}, /* forward-slash style */
-    {"\\\\", "", false},            /* no server, no share */
-    {"\\\\server", "", false},      /* server only */
-    {"\\\\server\\", "", false},    /* server only, empty share */
+    {"\\\\", "", false},                             /* no server, no share */
+    {"\\\\server", "", false},                       /* server only */
+    {"\\\\server\\", "", false},                     /* server only, empty share */
     /* Extended-length device forms. */
-    {"\\\\?\\C:\\", "\\\\?\\C:\\", true},  /* device root alone */
+    {"\\\\?\\C:\\", "\\\\?\\C:\\", true}, /* device root alone */
     {"\\\\?\\C:\\dir", "\\\\?\\C:\\", true},
-    {"\\\\?\\C:", "\\\\?\\C:", true},      /* device root, no separator */
+    {"\\\\?\\C:", "\\\\?\\C:", true}, /* device root, no separator */
     {"\\\\?\\UNC\\server\\share", "\\\\?\\UNC\\server\\share", true},
     {"\\\\?\\UNC\\server\\share\\", "\\\\?\\UNC\\server\\share\\", true},
     {"\\\\?\\UNC\\server\\share\\dir", "\\\\?\\UNC\\server\\share\\", true},
-    {"\\\\?", "", false},           /* device form with no volume */
-    {"\\\\?\\", "", false},         /* device form with no volume */
-    {"\\\\?\\UNC", "", false},      /* no server after UNC */
-    {"\\\\?\\UNC\\", "", false},    /* no server after UNC */
-    {"\\\\?\\UNC\\server", "", false},    /* no share */
-    {"\\\\?\\UNC\\server\\", "", false},  /* empty share */
+    {"\\\\?", "", false},                /* device form with no volume */
+    {"\\\\?\\", "", false},              /* device form with no volume */
+    {"\\\\?\\UNC", "", false},           /* no server after UNC */
+    {"\\\\?\\UNC\\", "", false},         /* no server after UNC */
+    {"\\\\?\\UNC\\server", "", false},   /* no share */
+    {"\\\\?\\UNC\\server\\", "", false}, /* empty share */
 };
 
 /* Runs every root-parsing case; returns the number of failures. */
@@ -139,21 +139,19 @@ mu_message_t run_tests(void)
     mu_assert("mkdirp root parser table must pass", table_fails == 0);
 
     /* Regression: a one-character relative path must reach the walk. */
-    mu_assert("one-character relative path creates",
-              expect_calls("a", 0, {"a"}) == 0);
+    mu_assert("one-character relative path creates", expect_calls("a", 0, {"a"}) == 0);
     mu_assert("drive-relative path skips the drive designator",
               expect_calls("C:rel", 0, {"C:rel"}) == 0);
     mu_assert("drive path skips the drive root",
               expect_calls("C:\\dir\\leaf", 0, {"C:\\dir", "C:\\dir\\leaf"}) == 0);
     mu_assert("UNC walk starts after the share",
               expect_calls("\\\\server\\share\\dir", 0, {"\\\\server\\share\\dir"}) == 0);
-    mu_assert("extended-length UNC walk starts after the share",
-              expect_calls("\\\\?\\UNC\\server\\share\\dir", 0,
-                           {"\\\\?\\UNC\\server\\share\\dir"}) == 0);
+    mu_assert(
+        "extended-length UNC walk starts after the share",
+        expect_calls("\\\\?\\UNC\\server\\share\\dir", 0, {"\\\\?\\UNC\\server\\share\\dir"}) == 0);
     mu_assert("exact UNC share root creates nothing",
               expect_calls("\\\\server\\share", 0, {}) == 0);
-    mu_assert("incomplete UNC root is rejected",
-              expect_calls("\\\\server", -1, {}) == 0);
+    mu_assert("incomplete UNC root is rejected", expect_calls("\\\\server", -1, {}) == 0);
     mu_assert("unknown device form is rejected", expect_calls("\\\\?\\foo", -1, {}) == 0);
     return NULL;
 }

@@ -142,7 +142,7 @@ inline constexpr std::size_t kInvalidRoot = static_cast<std::size_t>(-1);
         if (n == 2)
             return 2; /* bare drive "X:" — nothing below to create. */
         if (is_sep(path[2]))
-            return 3; /* "X:\dir" — skip the existing drive root "X:\". */
+            return 3;   /* "X:\dir" — skip the existing drive root "X:\". */
         return kNoRoot; /* "X:rel" is drive-relative: every part is creatable. */
     }
     return kNoRoot;

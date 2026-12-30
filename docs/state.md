@@ -6,7 +6,7 @@ search:
 
 <!-- markdownlint-disable MD013 MD037 MD038 MD041 MD060 -->
 _Updated: 2026-12-18 (`fix/mkdirp-unc-root-3741`, #3868): issue
-[#3741](https://github.com/VMAFx/vmafx/issues/3741), the Windows `mkdirp` walk
+[#3741](https://github.com/vidiko/vmafx/issues/3741), the Windows `mkdirp` walk
 that tried to create the UNC server name, closes — the volume root
 (`\\server\share`, `\\?\C:\`, `\\?\UNC\server\share`) is parsed and skipped,
 incomplete UNC roots are rejected, and the parser is table-tested on every
