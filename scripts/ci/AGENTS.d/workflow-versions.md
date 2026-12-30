@@ -70,12 +70,12 @@ in `tests/test_renovate_file_patterns.py`. New pin site -> both, same commit.
 cosign-installer (audit C2-07): `COSIGN_VERSION` in `build-config.env` owns
 the release. `with:` inputs cannot source the file, so every signing workflow
 carries one top-level `COSIGN_VERSION` mirror and each `cosign-release` input
-is `v${{ env.COSIGN_VERSION }}`; `check_cosign_pins()` parses the workflow as
-YAML, requires exactly one top-level declaration (duplicates are counted
-through `yaml.compose`), rejects any job or step `COSIGN_VERSION` override
-including flow mappings and quoted keys, and requires each installer step's
-input to match the exact expression. The repository has 25 steps across nine
-workflows. Fixture: `tests/test_cosign_version_single_source.py` (15 tests).
+is `v${{ env.COSIGN_VERSION }}`. `check_cosign_pins()` parses the workflow as
+YAML and requires exactly one top-level declaration (duplicates counted
+through `yaml.compose`). It rejects any job or step `COSIGN_VERSION` override,
+flow mappings and quoted keys included. Each installer step's input must match
+the exact expression. The repository has 23 steps across ten workflows.
+Fixture: `tests/test_cosign_version_single_source.py` (16 tests).
 Renovate: one `custom.regex` manager reads `build-config.env` plus every
 workflow mirror, so one bump moves both. New workflow or input -> widen both,
 same commit.
