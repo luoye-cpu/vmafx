@@ -1,8 +1,8 @@
 # release-dry-run -- build and run, without publishing, what the release-only
 # workflows publish (ADR-1595).
 #
-# docker-publish-production.yml, docker-publish-operator-node.yml and
-# supply-chain.yml start only when a release is published, so a change to their
+# docker-publish-production.yml, docker-publish-operator-node.yml (which calls
+# release-image.yml) and supply-chain.yml start only when a release is published, so a change to their
 # inputs (a Dockerfile, a toolkit pin, the vmaf-mcp package) is first built by the
 # release itself. This workflow builds the same targets on the pull request that
 # changes those inputs, with no registry login, no push, no signature and no
@@ -218,7 +218,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: "3.14.10"
+          python-version: "3.14.11"
       - name: Read the version the distribution is built as
         id: version
         run: |

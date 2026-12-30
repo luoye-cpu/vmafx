@@ -105,10 +105,12 @@ class HookFixture(unittest.TestCase):
             GIT_CONFIG_GLOBAL=os.devnull,
             PATH=str(self.bin) + os.pathsep + self.environment["PATH"],
             VMAFX_PR_LOOKUP_TIMEOUT_SECONDS="1",
+            GIT_AUTHOR_NAME="Fixture",
+            GIT_AUTHOR_EMAIL="fixture@example.invalid",
+            GIT_COMMITTER_NAME="Fixture",
+            GIT_COMMITTER_EMAIL="fixture@example.invalid",
         )
         self.git("init", "-q", "--initial-branch=master")
-        self.git("config", "user.name", "Fixture")
-        self.git("config", "user.email", "fixture@example.invalid")
         self.git("remote", "add", "origin", "git@github.com:vidiko/vmafx.git")
         self.git("commit", "--allow-empty", "-qm", "base")
         self.git("update-ref", "refs/remotes/origin/master", "HEAD")
@@ -167,6 +169,18 @@ class HookFixture(unittest.TestCase):
 
 
 class PullRequestLookup(HookFixture):
+    def test_fast_gh_releases_captured_pipes_before_lookup_deadline(self) -> None:
+        # The parent can exit while a watchdog still owns its output pipes.
+        # Let the existing hook deadline detect that without tight timing.
+        self.environment["VMAFX_PR_LOOKUP_TIMEOUT_SECONDS"] = str(HOOK_DEADLINE_SECONDS + 10)
+        self.write_tool("gh", """echo '{"state":"OPEN","isDraft":true,"body":""}'\n""")
+        self.write_tool("curl", "exit 22\n")
+
+        result = self.run_hook()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("is a draft", result.stderr)
+
     def test_hung_gh_falls_back_to_public_page_for_draft(self) -> None:
         self.write_tool("gh", "exec sleep 30\n")
         self.write_public_page_stub()
