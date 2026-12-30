@@ -47,12 +47,12 @@ except ImportError:
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from scripts.ci.tests import bash_test_support as shells
 from scripts.lib.safe_subprocess import CommandResult
 from scripts.lib.safe_subprocess import run as run_command
 
 ROOT = Path(__file__).resolve().parents[2]
 GIT = shutil.which("git") or "/usr/bin/git"
-BASH = shutil.which("bash") or "/bin/bash"
 VARIABLES = (
     "GIT_DIR",
     "GIT_COMMON_DIR",
@@ -1193,7 +1193,7 @@ def sentinel_damage(script: str, directory: Path) -> list[str]:
     sentinel = make_sentinel(directory)
     before = snapshot(sentinel)
     path = Path(script) if Path(script).is_absolute() else ROOT / script
-    executable = sys.executable if path.suffix == ".py" else BASH
+    executable = sys.executable if path.suffix == ".py" else shells.usable_bash_or_skip()
     result = run_command(
         [executable, str(path)],
         allowed_executables=(executable,),
@@ -1271,6 +1271,18 @@ def linked_hook_command(root: Path, old_command: bool) -> list[str]:
     ]
 
 
+# Only the runs of this script are skipped on Windows; the static gate and the other
+# fixtures do not depend on it and keep running there.
+CLEANUP_FIXTURE = "scripts/dev/test-cleanup-agent-state.sh"
+skip_cleanup_fixture_on_windows = unittest.skipIf(
+    os.name == "nt",
+    "the Git Bash fixture quotes spaces in the scratch worktree path, so git "
+    "refuses to register it on Windows ('agent-clean\\ space: not a registered "
+    "worktree'); the Tooling Tests job (ubuntu-26.04) holds the evidence "
+    "(HISS-21)",
+)
+
+
 class GitFixtureIsolation(unittest.TestCase):
     def exercise(self, helper: str, variables: tuple[str, ...]) -> None:
         with tempfile.TemporaryDirectory(prefix="git-fixture-isolation-") as directory:
@@ -1299,7 +1311,7 @@ class GitFixtureIsolation(unittest.TestCase):
                 "TMPDIR": str(temporary),
             }
             before = snapshot(caller)
-            executable = sys.executable if helper.endswith(".py") else BASH
+            executable = sys.executable if helper.endswith(".py") else shells.usable_bash_or_skip()
             result = run_command(
                 [executable, str(ROOT / helper)],
                 allowed_executables=(executable,),
@@ -1320,6 +1332,7 @@ class GitFixtureIsolation(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
 
     def check_helper(self, helper: str) -> None:
+        shells.usable_bash_or_skip()
         for variables in (*((variable,) for variable in VARIABLES), VARIABLES):
             with self.subTest(helper=helper, variables=variables):
                 self.exercise(helper, variables)
@@ -1330,8 +1343,9 @@ class GitFixtureIsolation(unittest.TestCase):
     def test_smoke_fixture(self) -> None:
         self.check_helper("scripts/ci/test_ffmpeg_patch_smoke_safety.py")
 
+    @skip_cleanup_fixture_on_windows
     def test_cleanup_fixture(self) -> None:
-        self.check_helper("scripts/dev/test-cleanup-agent-state.sh")
+        self.check_helper(CLEANUP_FIXTURE)
 
     def test_state_md_resolver_fixture(self) -> None:
         self.check_helper("scripts/dev/test-resolve-state-md-conflict.py")
@@ -1642,10 +1656,12 @@ class GitFixtureIsolation(unittest.TestCase):
             'commit -q --allow-empty -m x 2>&1\nrm -rf "$tmp"\n'
         )
 
+        bash = shells.usable_bash_or_skip()
+
         def trace(helper: str) -> str:
             done = run_command(
-                [BASH, "-c", script, "trace", str(ROOT / "scripts/lib" / helper)],
-                allowed_executables=(BASH,),
+                [bash, "-c", script, "trace", str(ROOT / "scripts/lib" / helper)],
+                allowed_executables=(bash,),
                 env=clean_git_environment(),
                 text=True,
                 capture_output=True,
@@ -2236,8 +2252,11 @@ class GitFixtureIsolation(unittest.TestCase):
 
     def sentinel_run(self, shard: str) -> None:
         """Run one shard's scripts the way a hook runs them; none may change the sentinel."""
+        shells.usable_bash_or_skip()
         scripts = sentinel_shards(scratch_scripts())[shard]
         self.assertTrue(scripts, f"shard {shard} holds no script")
+        if os.name == "nt":  # see skip_cleanup_fixture_on_windows
+            scripts = [script for script in scripts if script != CLEANUP_FIXTURE]
 
         def damage(script: str) -> list[str]:
             with tempfile.TemporaryDirectory(prefix="git-identity-sentinel-") as directory:
