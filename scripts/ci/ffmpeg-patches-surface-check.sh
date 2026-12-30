@@ -76,8 +76,8 @@
 #       test measures the fd-0 decision, not the tree scans. Nothing
 #       about how the body stage answers changes, and CI never passes
 #       the flag — test_ffmpeg_patches_surface_check.py fails if any
-#       workflow, composite action, .pre-commit-config.yaml or
-#       lefthook.yml does.
+#       workflow, composite action, .pre-commit-config.yaml,
+#       lefthook.yml, Makefile or scripts/ci/pr-body-gates.sh does.
 #
 # Exits 0 on PASS or no-public-surface-touched, 1 on a missing
 # patch update or a failed tree check, 2 on an environment / setup
