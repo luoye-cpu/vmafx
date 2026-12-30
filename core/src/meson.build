@@ -494,8 +494,7 @@ if is_hipcc_enabled and is_hip_enabled
         # `warp_reduce` (warpSize=32 `__shfl_down_sync`) is replaced by a
         # per-thread `atomicAdd` into the int64/uint64 accumulator on AMD
         # (associative, bit-exact). The xxd-embedded `_hsaco` blobs from
-        # these targets define the strong symbols that override the weak
-        # fallbacks in `hip_hsaco_stubs.c`.
+        # these targets are the only definitions of their symbols.
         'adm_dwt2'        : feature_src_dir + 'hip/integer_adm/adm_dwt2.hip',
         'adm_csf'         : feature_src_dir + 'hip/integer_adm/adm_csf.hip',
         'adm_csf_den'     : feature_src_dir + 'hip/integer_adm/adm_csf_den.hip',
@@ -565,7 +564,7 @@ if is_hipcc_enabled and is_hip_enabled
         'feature/integer_adm.h',
         'feature/adm_cm_accumulator.h',
         'feature/hip/integer_adm_hip.h',
-        'feature/hip/integer_adm/adm_decouple_inline.hip',
+        'feature/hip/integer_adm/adm_decouple_inline.h',
         # ADR-1377 / ADR-1381: tile-load index guard and the ADM scale-0
         # vertical DWT row arithmetic, shared by the kernels and host tests.
         'feature/hip/hip_tile_index.h',
@@ -3090,9 +3089,8 @@ libvmafx_sources = [
     # ADR-1113: vendored Pelorus <-> vmafx interop ABI (pack/parse, deband +
     # denoise param contracts, x265 CSV QP-report reader, version/result-string
     # accessors). CPU-only, dependency-free, NO Vulkan. Verbatim mirror of
-    # vidiko/pelorus@e2e4040311a443210927549c3a336f909c6473f3 (v0.3.0, ABI 1.3).
-    # DO NOT EDIT; re-sync via
-    # scripts/sync-pelorus-interop.sh. See docs/api/pelorus-interop.md.
+    # vidiko/pelorus at the commit scripts/sync-pelorus-interop.sh pins.
+    # DO NOT EDIT; re-sync via that script. See docs/api/pelorus-interop.md.
     src_dir + 'interop/pelorus_interop.c',
     src_dir + 'interop/pelorus_deband_params.c',
     src_dir + 'interop/pelorus_denoise_params.c',
@@ -3263,6 +3261,20 @@ vmaf_msvc_static_names = cc.get_argument_syntax() == 'msvc' \
 vmaf_static_name_kwargs = vmaf_msvc_static_names ? \
     {'name_prefix' : '', 'name_suffix' : 'lib'} : {}
 
+libvmafx_deps = [
+  thread_lib,
+  math_lib,
+  dl_dependency,
+  stdatomic_dependency,
+  pthread_dependency,
+  cuda_dependency,
+  sycl_dependency,
+  dnn_deps,
+  hip_deps,
+  metal_deps,
+  rust_core_dep,
+  zimg_dependency,
+]
 libvmafx = library(
     'vmafx',
     [libvmafx_sources, rev_target, vmafx_build_commit_h, json_model_c_sources, dnn_sources,
@@ -3272,20 +3284,7 @@ libvmafx = library(
     cpp_args : vmaf_cppflags_common + dnn_defines,
     link_args : vmaf_link_args,
     link_depends : vmafx_link_depends,
-    dependencies : [
-      thread_lib,
-      math_lib,
-      dl_dependency,
-      stdatomic_dependency,
-      pthread_dependency,
-      cuda_dependency,
-      sycl_dependency,
-      dnn_deps,
-      hip_deps,
-      metal_deps,
-      rust_core_dep,
-      zimg_dependency,
-    ],
+    dependencies : libvmafx_deps,
     objects : [
         platform_specific_cpu_objects,
         libvmaf_feature_static_lib.extract_all_objects(recursive: true),
@@ -3376,9 +3375,32 @@ libvmaf = vmaf_default_library == 'static' ? libvmaf_static_lib : libvmaf_shared
 # which carries libvmafx.a.
 libvmaf_public_libs = vmaf_default_library == 'static' ? [libvmaf_static_lib] \
     : [libvmaf_shared_lib, libvmafx_shared_lib]
+# Issue #3777: a shared-only build has no libvmafx.a, but white-box tests and
+# fuzz harnesses call engine-internal symbols the shared libraries hide. Build
+# uninstalled static archives from the same objects. They are only built when a
+# target links vmaf_test_link: a shared build that includes the default test
+# targets builds the compat archive once, while a build with tests disabled
+# does not build it.
+libvmafx_test_static = disabler()
+libvmaf_test_static = disabler()
+if vmaf_default_library == 'shared'
+    libvmafx_test_static = static_library('vmafx_test',
+        objects : libvmafx.extract_all_objects(recursive : true),
+        dependencies : libvmafx_deps,
+        build_by_default : false,
+        install : false,
+    )
+    libvmaf_test_static = static_library('vmaf_test',
+        libvmaf_compat_sources,
+        kwargs : libvmaf_compat_kwargs + vmaf_static_name_kwargs,
+        link_with : libvmafx_test_static,
+        build_by_default : false,
+        install : false,
+    )
+endif
 # What a white-box test links: the static libraries when built (libvmafx.a
-# exports the engine's internal symbols), else the shared ones.
-vmaf_test_link = vmaf_default_library == 'shared' ? [libvmaf_shared_lib, libvmafx_shared_lib] \
+# exports the engine's internal symbols), else the internal archives above.
+vmaf_test_link = vmaf_default_library == 'shared' ? [libvmaf_test_static] \
     : [libvmaf_static_lib]
 
 # ADR-1360: fail the build, not the first cold start, when AOT goes inert.

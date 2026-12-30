@@ -33,6 +33,14 @@ blank lines and `#` comments are allowed. A `PAUSED` file blocks all remote
 mutations. Preserve current holds when creating the policy: the example is not
 a replacement for the live inventory.
 
+The guard (`_open_master_pr` in `scripts/dev/merge_train_guard.py`) also refuses
+every mutating action (`promote`, `rebase`, `arm`, `merge`, and `cycle --apply`
+for that candidate), `inspect`, and `admit-fork` when a pull request carries the
+GitHub label `hold`, matched without regard to case (`str.casefold`). If a pull
+request's `labels` list is missing or any label entry lacks a non-empty string
+`name`, the guard refuses it (`PR labels are unreadable; refusing mutations`).
+Explicit `validate` still runs for a held pull request.
+
 ```bash
 python3 scripts/dev/merge_train_guard.py inspect 1421 \
   --repo-root /home/kilian/dev/vmafx/vmafx --state-dir /home/kilian/dev/vmafx/vmafx/.claude/mergetrain
@@ -45,6 +53,12 @@ without `--apply`. A refused candidate explains its hold, base, ownership, or
 missing metadata. Network errors and incomplete inventories never become an
 empty, apparently green queue. `cycle` refuses to act if an ineligible PR already
 has GitHub auto-merge enabled; its owner must disable that server-side state.
+
+The cycle requests up to 1,001 open PRs across pages. It accepts up to 1,000
+unique entries and refuses overflow, duplicate numbers or missing inventory
+fields before any mutation. It lists all ineligible PRs with auto-merge enabled
+together. Forks use the separate admission path below. Every same-repository
+candidate still gets a fresh full guard check.
 
 ## Fork pull requests
 
@@ -119,6 +133,14 @@ python3 scripts/dev/merge_train_guard.py queue-audit \
   clean, it prints `queue audit: 0 problems` and exits `0`; when any cross-repository
   entry fails, it prints one problem per line and exits `1`, and the operator removes the
   failing entry from the merge queue immediately.
+
+Approve fork workflow runs waiting in `action_required` after reviewing the exact
+head with
+`python3 scripts/dev/merge_train_guard.py approve-fork-runs <number> --reviewed-head <sha> --state-dir .claude/mergetrain`
+(add `--apply` to approve). Without `--apply`, the command prints the approval
+plan; `--apply` refuses while merge-group work waits longer than 30 minutes
+(queued `merge_group` runs or queued jobs of in-progress `merge_group` runs).
+See [CI overview](ci.md#merge-queue).
 
 ## Ownership and promotion
 

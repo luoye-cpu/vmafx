@@ -14,18 +14,23 @@
 package y4mdecode
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
+	"sync"
+	"sync/atomic"
+
+	"github.com/VMAFx/vmafx/internal/executil"
 )
 
 // Window is a validated time window in seconds. The zero value is unset: the
@@ -119,15 +124,18 @@ const stderrLimit = 4096
 
 // Stream is a running decode: ffmpeg's Y4M output. Read returns ffmpeg's
 // failure, or ErrNoFrame, in place of io.EOF; Close stops ffmpeg.
+// One reader may read while another goroutine calls Close.
 type Stream struct {
 	cmd       *exec.Cmd
 	out       io.ReadCloser
 	stderr    *limitedBuffer
 	src       string
+	closed    atomic.Bool
+	waitOnce  sync.Once
+	waitErr   error
 	total     int64
 	headerEnd int64 // offset of the header's newline, -1 until seen
-	done      bool
-	err       error
+	readErr   error // terminal result, accessed only by the reader
 }
 
 // Open starts ffmpeg on src and returns its Y4M output. ctx bounds ffmpeg.
@@ -138,7 +146,7 @@ func Open(ctx context.Context, ffmpeg, src string, w Window) (*Stream, error) {
 	// #nosec G204 -- ffmpeg is the operator-configured binary; argv is fixed
 	// flags, the validated window and the scoped source path.
 	cmd := exec.CommandContext(ctx, ffmpeg, Argv(src, "-", 0, 0, w)...)
-	cmd.WaitDelay = 2 * time.Second
+	cmd.WaitDelay = executil.SubprocessWaitDelay
 	stderr := &limitedBuffer{limit: stderrLimit}
 	cmd.Stderr = stderr
 	out, err := cmd.StdoutPipe()
@@ -151,10 +159,13 @@ func Open(ctx context.Context, ffmpeg, src string, w Window) (*Stream, error) {
 	return &Stream{cmd: cmd, out: out, stderr: stderr, src: src, headerEnd: -1}, nil
 }
 
-// Read implements io.Reader.
+// Read implements io.Reader. Reads started after Close return io.ErrClosedPipe.
 func (s *Stream) Read(p []byte) (int, error) {
-	if s.done {
-		return 0, s.err
+	if s.closed.Load() {
+		return 0, io.ErrClosedPipe
+	}
+	if s.readErr != nil {
+		return 0, s.readErr
 	}
 	n, err := s.out.Read(p)
 	if n > 0 && s.headerEnd < 0 {
@@ -166,14 +177,19 @@ func (s *Stream) Read(p []byte) (int, error) {
 	if err == nil {
 		return n, nil
 	}
-	s.done = true
-	s.err = s.finish(err)
-	return n, s.err
+	s.readErr = s.finish(err)
+	return n, s.readErr
+}
+
+// wait reaps ffmpeg and shares the result with Read and Close.
+func (s *Stream) wait() error {
+	s.waitOnce.Do(func() { s.waitErr = s.cmd.Wait() })
+	return s.waitErr
 }
 
 // finish waits for ffmpeg once the output ended and names the outcome.
 func (s *Stream) finish(readErr error) error {
-	waitErr := s.cmd.Wait()
+	waitErr := s.wait()
 	if waitErr != nil {
 		return fmt.Errorf("y4mdecode: decode %q failed: %w: %s",
 			filepath.Base(s.src), waitErr, strings.TrimSpace(s.stderr.String()))
@@ -189,22 +205,24 @@ func (s *Stream) finish(readErr error) error {
 
 // Close stops ffmpeg if it still runs and reaps it.
 func (s *Stream) Close() error {
-	if s.done {
+	if s.closed.Swap(true) {
 		return nil
 	}
-	s.done = true
-	s.err = io.ErrClosedPipe
-	var killErr error
+	var stopErr error
 	if err := s.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-		killErr = fmt.Errorf("y4mdecode: stop ffmpeg: %w", err)
+		stopErr = fmt.Errorf("y4mdecode: stop ffmpeg: %w", err)
+	}
+	// Interrupt a blocked pipe read before waiting for the process to be reaped.
+	if err := s.out.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+		stopErr = errors.Join(stopErr, fmt.Errorf("y4mdecode: close ffmpeg stdout: %w", err))
 	}
 	// ffmpeg killed above exits with a signal; only a failure to reap it is
 	// an error.
 	var exitErr *exec.ExitError
-	if err := s.cmd.Wait(); err != nil && !errors.As(err, &exitErr) {
-		return errors.Join(killErr, fmt.Errorf("y4mdecode: reap ffmpeg: %w", err))
+	if err := s.wait(); err != nil && !errors.As(err, &exitErr) {
+		return errors.Join(stopErr, fmt.Errorf("y4mdecode: reap ffmpeg: %w", err))
 	}
-	return killErr
+	return stopErr
 }
 
 // limitedBuffer keeps the first limit bytes written to it.
@@ -224,3 +242,52 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 }
 
 func (b *limitedBuffer) String() string { return b.buf.String() }
+
+// Geometry reads the W and H tokens of a Y4M stream header.
+func Geometry(path string) (int, int, error) {
+	// #nosec G304 -- path is the caller's reference video.
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, 0, fmt.Errorf("open %q: %w", path, err)
+	}
+	defer func() {
+		if closeErr := f.Close(); closeErr != nil {
+			slog.Warn("y4mdecode: close y4m", "error", closeErr, "path", path)
+		}
+	}()
+	line, err := bufio.NewReaderSize(f, 512).ReadString('\n')
+	if err != nil {
+		return 0, 0, fmt.Errorf("read Y4M header of %q: %w", path, err)
+	}
+	return ParseHeader(line)
+}
+
+// ParseHeader extracts the frame geometry from a YUV4MPEG2 header line.
+func ParseHeader(line string) (int, int, error) {
+	fields := strings.Fields(line)
+	if len(fields) == 0 || fields[0] != "YUV4MPEG2" {
+		return 0, 0, errors.New("not a YUV4MPEG2 header")
+	}
+	w := headerInt(fields[1:], 'W')
+	h := headerInt(fields[1:], 'H')
+	if w <= 0 || h <= 0 {
+		return 0, 0, fmt.Errorf("Y4M header without geometry: %q", strings.TrimSpace(line))
+	}
+	return w, h, nil
+}
+
+// headerInt returns the integer of the first header token tagged tag, or 0
+// when there is none or it does not parse.
+func headerInt(tokens []string, tag byte) int {
+	for _, tok := range tokens {
+		if tok[0] != tag {
+			continue
+		}
+		n, err := strconv.Atoi(tok[1:])
+		if err != nil {
+			return 0
+		}
+		return n
+	}
+	return 0
+}

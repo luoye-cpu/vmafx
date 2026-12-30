@@ -6,8 +6,8 @@
 The active ``vidiko/vmafx`` repository started a new issue/PR number space after
 the project moved away from ``lusoris/vmaf``.  A bare ``#NNN`` therefore points
 at the active repository even when the surrounding historical record describes
-an issue or pull request from the archived repository. The former ``VMAFx/vmafx``  # old-org-ok
-URLs redirect to ``vidiko/vmafx`` and share its issue/PR number space.
+an issue or pull request from the archived repository. URLs of the repository's
+former organisation redirect to ``vidiko/vmafx`` and share its issue/PR number space.
 
 This checker is deliberately context-scoped.  It protects only references whose
 origin is established by repository history, and it does not reject bare issue
@@ -26,6 +26,14 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from scripts.docs.state_fragments import (
+    LEDGER,
+    FragmentError,
+    ledger_view,
+)
 
 
 @dataclass(frozen=True)
@@ -140,7 +148,7 @@ CONTRACTS = (
     ),
     ProvenanceContract(
         "changelog.d/changed/state-md-github-issues-crossref.md",
-        "Cross-reference `docs/state.md` against `VMAFx/vmafx`",  # old-org-ok
+        "Cross-reference `docs/state.md` against",
         (
             "lusoris/vmaf#239",
             "lusoris/vmaf#241",
@@ -255,7 +263,7 @@ CONTRACTS = (
     ),
     ProvenanceContract(
         "CHANGELOG.md",
-        "Cross-reference `docs/state.md` against `VMAFx/vmafx`",  # old-org-ok
+        "Cross-reference `docs/state.md` against",
         (
             "lusoris/vmaf#239",
             "lusoris/vmaf#241",
@@ -356,9 +364,14 @@ def released_changelog_text(root: Path) -> str | None:
 
 
 def contract_text(root: Path, relative: str) -> str | None:
-    """Read a contract's file, following changelog prose a release cut moved."""
+    """Read a contract's file, following changelog prose a release cut moved.
+
+    The state ledger is read with its pending fragments applied (ADR-3668).
+    """
 
     path = root / relative
+    if relative == LEDGER and path.is_file():
+        return ledger_view(root)
     changelog_owned = relative == "CHANGELOG.md" or relative.startswith("changelog.d/")
     released = released_changelog_text(root) if changelog_owned else None
     if path.is_file():
@@ -376,7 +389,12 @@ def check_root(root: Path, contracts: Sequence[ProvenanceContract] = CONTRACTS) 
     texts: dict[str, str | None] = {}
     for contract in contracts:
         if contract.path not in texts:
-            texts[contract.path] = contract_text(root, contract.path)
+            try:
+                texts[contract.path] = contract_text(root, contract.path)
+            except FragmentError as exc:
+                texts[contract.path] = None
+                findings.append(f"{contract.path}: {exc}")
+                continue
             if texts[contract.path] is None:
                 findings.append(f"{contract.path}: file not found")
         text = texts[contract.path]
