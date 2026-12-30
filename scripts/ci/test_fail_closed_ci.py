@@ -2660,10 +2660,8 @@ class InstallStepContract(unittest.TestCase):
 
     def installer_tools(self) -> tuple[str, str]:
         """Locate the host tools needed to build the installer fixture."""
-        bash, bash_reason = shells.probe_bash()
+        bash = shells.usable_bash_or_skip()
         checksum = shutil.which("sha256sum")
-        if bash is None:
-            self.skipTest(f"Ubuntu installer fixture requires a working bash: {bash_reason}")
         if checksum is None:
             self.skipTest("Ubuntu installer fixture requires sha256sum")
         return bash, checksum
