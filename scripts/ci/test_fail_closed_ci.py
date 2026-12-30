@@ -2669,7 +2669,6 @@ class InstallStepContract(unittest.TestCase):
     def write_installer_stubs(self, stubs: Path, bash: str, checksum: str) -> Path:
         """Write the installer tool stubs and return the path to their call log."""
         links.skip_without_symlinks(stubs)
-        calls = stubs / "calls"
         # A caller's rm wrapper can find this same stub again on the isolated PATH.
         rm = shutil.which("rm", path=os.defpath) or "/bin/rm"
         py = shlex.quote(str(Path(sys.executable).resolve()))
@@ -2726,7 +2725,7 @@ class InstallStepContract(unittest.TestCase):
         for tool in ("awk", "dirname", "grep"):
             (stubs / tool).symlink_to(shutil.which(tool) or f"/usr/bin/{tool}")
         shutil.copy(ROOT / "scripts/ci/apt-install-cached.sh", stubs)
-        return calls
+        return stubs / "calls"
 
     def write_source_stubs(self, stubs: Path, source_files: bool) -> Path:
         """Create the controlled APT source files."""
