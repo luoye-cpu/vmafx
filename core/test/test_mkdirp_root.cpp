@@ -142,6 +142,7 @@ mu_message_t run_tests(void)
     mu_assert("one-character relative path creates", expect_calls("a", 0, {"a"}) == 0);
     mu_assert("drive-relative path skips the drive designator",
               expect_calls("C:rel", 0, {"C:rel"}) == 0);
+#ifdef _WIN32
     mu_assert("drive path skips the drive root",
               expect_calls("C:\\dir\\leaf", 0, {"C:\\dir", "C:\\dir\\leaf"}) == 0);
     mu_assert("UNC walk starts after the share",
@@ -153,5 +154,12 @@ mu_message_t run_tests(void)
               expect_calls("\\\\server\\share", 0, {}) == 0);
     mu_assert("incomplete UNC root is rejected", expect_calls("\\\\server", -1, {}) == 0);
     mu_assert("unknown device form is rejected", expect_calls("\\\\?\\foo", -1, {}) == 0);
+#else
+    /* The walk only applies Windows root rules under _WIN32; on POSIX a
+     * backslash is an ordinary filename character, so this stays one
+     * creatable component instead of producing drive-root prefixes. */
+    mu_assert("POSIX keeps backslash as a filename character",
+              expect_calls("C:\\dir\\leaf", 0, {"C:\\dir\\leaf"}) == 0);
+#endif
     return NULL;
 }
