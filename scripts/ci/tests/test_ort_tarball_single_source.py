@@ -17,7 +17,7 @@ import yaml  # type: ignore[import-untyped]  # PyYAML ships no stubs in the hook
 from scripts.ci import check_ort_tarball_pins as guard
 
 ROOT = Path(__file__).resolve().parents[3]
-SHAPE_FINDING = "container ort_nuget_install.py instruction violates canonical RUN shape"
+SHAPE_FINDING = "container ort_nuget_install.py instruction violates canonical RUN shape (allowed beside the helper: an ORT_VERSION assignment and ldconfig; put other commands in their own RUN)"
 ORT_CI_STEP_NAME = "ONNX Runtime C tarballs have verified sha256 pins (ADR-3334)"
 ORT_GUARD_RUN = '"$RUNNER_TEMP/dist/bin/python" -B scripts/ci/check_ort_tarball_pins.py'
 
@@ -464,6 +464,14 @@ class TestOrtGuard(unittest.TestCase):
             guard._parse_container_helper_instruction(call, call + " # ort_nuget_install.py"),
             "a fused comment token must match the helper token count",
         )
+        overcounted = (
+            "RUN python3 scripts/ci/ort_nuget_install.py --version 1.30.0"
+            " --prefix /o/ort_nuget_install.py"
+        )
+        self.assertIsNone(
+            guard._parse_container_helper_instruction(overcounted, overcounted),
+            "a helper token inside a flag value must not satisfy the token count",
+        )
 
     def test_container_continuation_comment_split_release_refused(self) -> None:
         container = Path(self.temp.name) / "Containerfile"
@@ -886,6 +894,12 @@ class TestOrtGuard(unittest.TestCase):
                 "RUN python3 -m scripts.ci.ort_nuget_install --package cpu"
                 " --version 1.99.0 --prefix /usr/local\n",
                 1,
+            ),
+            (
+                "ARG ORT_VERSION=1.30.0\n"
+                "RUN set -eux && python3 scripts/ci/ort_nuget_install.py"
+                ' --package cpu --version "${ORT_VERSION}" --prefix /usr/local\n',
+                2,
             ),
         )
         for text, line_no in cases:

@@ -82,7 +82,7 @@ HELPER_FLAGS: frozenset[str] = frozenset(
     }
 )
 MAX_HELPER_FLAGS = len(HELPER_FLAGS)
-CONTAINER_SHAPE_FINDING = "container ort_nuget_install.py instruction violates canonical RUN shape"
+CONTAINER_SHAPE_FINDING = "container ort_nuget_install.py instruction violates canonical RUN shape (allowed beside the helper: an ORT_VERSION assignment and ldconfig; put other commands in their own RUN)"
 CONTAINER_RUN_RE = re.compile(r"^RUN\s+(?!-|\s*\[)(.+)$", re.I)
 CONTAINER_FORBIDDEN_RE = re.compile(
     r"[\"'`;|(){}]|<<|\$\(|(?<!&)&(?!&)|\beval\b|\b(?:sh|bash)\s+-[A-Za-z]*c\b|\benv\s"
@@ -1432,7 +1432,7 @@ def _scan_workflow_candidate(
     if boundary_finding:
         return [f"{path}:{idx + 1}: {boundary_finding}"]
     findings = _scan_source_markers(lines, idx, path, clean, True)
-    if _has_helper_token(clean) and packages is not None:
+    if "ort_nuget_install.py" in clean and packages is not None:
         findings.extend(_check_helper_step(lines, idx, path, packages, True, clean))
     return findings
 
