@@ -40,9 +40,11 @@ follow a single-line link label in square brackets (one level of nested
 bracket pairs, none directly followed by `(`), and single digits, and
 normalizes thousands separators; malformed or more deeply nested targets,
 parentheses after an escaped or unmatched `]`, and links whose `[` follows an
-odd number of backslashes remain checked. Evidence files
-are checked separately. A match confirms token presence only; verify that the
-evidence supports each claim in context.
+odd number of backslashes remain checked. Digits joined to an identifier by an
+underscore in the draft (`cos_1deg_sq`, `sm_75`, `2026_tail`) are not claims.
+Evidence files are checked separately and still split at underscores, so
+`src01_hrc00_576x324.yuv` supplies the claim `576x324`. A match confirms token
+presence only; verify that the evidence supports each claim in context.
 
 ## What it checks
 
@@ -71,6 +73,7 @@ parser enforces:
    | Ticked item       | Required diff entry                              |
    |-------------------|--------------------------------------------------|
    | Research digest   | `^docs/research/[0-9]+-`                         |
+   | Decision matrix   | ADR with `## Alternatives considered`, or digest |
    | CHANGELOG fragment| `^CHANGELOG\.md` or `^changelog\.d/<sec>/.*\.md` |
    | Rebase note       | `^docs/rebase-notes\.md$`                        |
 
@@ -132,6 +135,14 @@ gh pr view 260 --json body -q .body \
 git diff --name-only origin/master..HEAD > /tmp/diff.txt
 scripts/ci/validate-pr-body.sh --body pr-body.md --diff /tmp/diff.txt
 ```
+
+A `--diff` list that names a file in `docs/state.d/` needs `origin/master`: only
+the commit range tells an added state fragment from a rendered one. Without it the
+script exits 2 and names the command that is missing:
+
+- No `origin/master`, as in a clone of one branch:
+  `git fetch origin master:refs/remotes/origin/master`.
+- A shallow clone without a common commit: `git fetch --unshallow origin`.
 
 Exit codes:
 
@@ -252,7 +263,8 @@ re-regression is reported as a hang instead of becoming one.
      with the author, head ref and changed files CI passes it; needs `gh`
      metadata, the public-page fallback never exempts),
    - the PR body is empty (CI will catch it),
-   - `origin/master` is missing locally (run `git fetch origin master`).
+   - `origin/master` is missing locally (run
+     `git fetch origin master:refs/remotes/origin/master`).
 5. Otherwise computes
    `git diff --name-only $(git merge-base origin/master HEAD)..HEAD` and
    feeds body and diff into `scripts/ci/validate-pr-body.sh`.

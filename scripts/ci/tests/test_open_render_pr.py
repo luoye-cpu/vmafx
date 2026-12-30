@@ -154,6 +154,8 @@ RENDERED_FILES = (
     "docs/adr/titles.md",
     "docs/research/titles.md",
     "docs/rebase-notes.md",
+    "docs/state.md",
+    "docs/state.d/_README.md",
 )
 
 
@@ -502,6 +504,22 @@ class OpenRenderPrTest(unittest.TestCase):
         self.set_merge_queue(answers=[None])
         self.assert_queue_read_stopped_render()
 
+    def test_case_h3_non_string_or_empty_queue_id_stops_render(self) -> None:
+        bad_ids: tuple[object, ...] = (12345, True, {"x": 1}, "")
+        for idx, bad_id in enumerate(bad_ids):
+            with self.subTest(id=bad_id):
+                self._fresh_case(f"bad-id-{idx}")
+                self.stage_own_open_pr_with_render_diff()
+                self.set_merge_queue(queued=False, id=bad_id)
+                self.assert_queue_read_stopped_render()
+
+    def test_case_h4_single_char_queue_id_renders_and_pushes(self) -> None:
+        self.stage_own_open_pr_with_render_diff(number=42)
+        self.set_merge_queue(queued=False, id="P")
+
+        res = self.run_script(render_due=True)
+        self.assert_existing_pr_rendered_and_pushed(res, number=42)
+
     def bare_head(self) -> str:
         return git("-C", str(self.bare_repo), "rev-parse", self.render_branch).strip()
 
@@ -710,6 +728,28 @@ class OpenRenderPrTest(unittest.TestCase):
 
         bare_branches = git("-C", str(self.bare_repo), "branch")
         self.assertIn(self.render_branch, bare_branches)
+
+    def test_case_d2_state_render_commits_the_ledger_and_the_consumed_fragment(self) -> None:
+        (self.repo / "docs/state.d/x.md").write_text("row\n", encoding="utf-8")
+        git("-C", str(self.repo), "add", "-A")
+        git("-C", str(self.repo), "commit", "-q", "-m", "land a state fragment")
+        self.set_prs([])
+        (self.state_dir / "prs_after_create.json").write_text(
+            json.dumps([self.own_pr_record()]), encoding="utf-8"
+        )
+        (self.state_dir / "make_action.py").write_text(
+            "from pathlib import Path\n"
+            "Path('docs/state.md').write_text('row', encoding='utf-8')\n"
+            "Path('docs/state.d/x.md').unlink()\n",
+            encoding="utf-8",
+        )
+
+        res = self.run_script(render_due=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        changed = git(
+            "-C", str(self.bare_repo), "show", "--name-status", "--format=", self.render_branch
+        )
+        self.assertEqual(sorted(changed.splitlines()), ["D\tdocs/state.d/x.md", "M\tdocs/state.md"])
 
     def test_case_e_runner_temp_unset_exits_nonzero_before_gh_calls(self) -> None:
         # Case e: RUNNER_TEMP unset -> script exits non-zero before any gh call.
