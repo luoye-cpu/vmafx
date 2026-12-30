@@ -27,7 +27,7 @@ recorded in the replay index: `git apply --3way` reconstructs a pre-image from t
 CR-free context that differs from the recorded CRLF blob and refuses with
 "Did you hand edit your patch? It does not apply to blobs recorded in its index."
 
-Fixing the fixture exposed four further Windows-only defects that the `git am`
+Fixing the fixture exposed five further Windows-only defects that the `git am`
 conflict had been masking, each reproduced and fixed with the smallest change that
 the evidence supports:
 
@@ -47,12 +47,18 @@ the evidence supports:
    `C:` of a backslash path as a remote host ("tarball cannot be unpacked"). The
    script now strips the escape marker in `sha256_of` and normalises the cache
    directory through `cygpath` (`posix_path`) before mktemp/sha256sum/tar use it.
+5. `apply_shared_series()` ran the first `bash.exe` on `PATH`; a stock Windows host
+   resolves that to the System32/WindowsApps WSL launcher, which cannot run the
+   Windows-path helper and emits UTF-16 diagnostics that fail UTF-8 decoding.
+   `posix_bash()` now skips those stubs, prefers Git for Windows' bundled bash, and
+   the disposable replay and shared-series Git config pin `core.autocrlf=false` and
+   `core.eol=lf`.
 
 After the fixes the whole `test_ffmpeg_patch_stack.py` file passes on Windows under
-CPython 3.14.7 (the CI version), so the maintainer's done-when is met without a
-skip: `RealReplay.test_empty_or_corrupt_cache_is_refetched` passes on a Windows
-host. Under CPython 3.12.10 the same suite passes everything except
-`test_empty_or_corrupt_cache_is_refetched`, whose remaining failure is a
+CPython 3.14.11 (135 passed, 2 host-dependent skips, 0 failed), so the maintainer's
+done-when is met without a skip: `RealReplay.test_empty_or_corrupt_cache_is_refetched`
+passes on a Windows host. Under CPython 3.12.10 the same suite passes everything
+except `test_empty_or_corrupt_cache_is_refetched`, whose remaining failure is a
 pre-existing 3.12-only environment artifact (see "Residual notes").
 
 ## Problem analysis
@@ -141,7 +147,7 @@ fixture blobs are LF there and the replay matches. The fixture half is Windows-o
 
 ### 5. The masked defects behind the first fix
 
-With the fixture blobs LF, the suite advanced past `git am` and failed on four
+With the fixture blobs LF, the suite advanced past `git am` and failed on five
 further Windows-only defects that the conflict had hidden. Each was reproduced on
 this host (failure text verbatim) and fixed:
 
@@ -169,6 +175,14 @@ this host (failure text verbatim) and fixed:
    `cygpath -u` (`posix_path`) before mktemp/sha256sum/tar consume it. The apply
    path needs no change: `git -C <Windows tree>` and `file://C:\...` downloads
    (`cp`) handle Windows paths natively.
+5. **WSL `bash` selected on Windows.** `apply_shared_series` called
+   `shutil.which("bash")`, which resolves to `C:\Windows\System32\bash.exe` (or the
+   WindowsApps alias) on a stock Windows host. That WSL launcher cannot run the
+   Windows path passed to `ffmpeg-shared-series.sh` and writes UTF-16 diagnostics,
+   so `safe_subprocess` failed decoding them as UTF-8. `select_bash()` rejects the
+   System32/WindowsApps stubs, `posix_bash()` searches `PATH` and Git for Windows'
+   `bin`/`usr/bin` locations, and `REPLAY_TEXT` pins `core.autocrlf=false` and
+   `core.eol=lf` in the replay and shared-series Git configuration.
 
 ## Root cause statement
 
@@ -176,11 +190,11 @@ The replay fixture wrote blob-carrying files with Python text mode, so on Window
 the fixture upstream stored CRLF blobs while `git am --3way` presents CR-free patch
 context: context matching fails and the replay aborts with "patch does not apply".
 The fixture's `write_text` calls are a fidelity bug — the fixture upstream simulates
-the FFmpeg remote, whose blobs are LF. Behind that headline failure sat four further
+the FFmpeg remote, whose blobs are LF. Behind that headline failure sat five further
 Windows-only defects in the receipt surface (`settle_updates` separators), the
-fixture's bash-consumed files (`build-config.env`, `SHA256SUMS`) and the shared
-series script (`sha256_of` escape marker, `tar` drive-letter path), all masked by
-the conflict and all reproduced on this host.
+fixture's bash-consumed files (`build-config.env`, `SHA256SUMS`), the shared series
+script (`sha256_of` escape marker, `tar` drive-letter path, and the WSL `bash` stub
+selected from `PATH`), all masked by the conflict and all reproduced on this host.
 
 ## Fix
 
@@ -204,6 +218,9 @@ the conflict and all reproduced on this host.
    and tar use it.
 5. `RealReplay.git_bytes(path, *args)` — raw-bytes fixture Git capture (text capture
    would itself strip CR through universal newlines and hide the defect).
+6. `select_bash()` / `posix_bash()` — reject the Windows WSL bash stubs and pick a
+   POSIX bash capable of running the Windows-path helper; `REPLAY_TEXT` pins
+   `core.autocrlf=false` and `core.eol=lf` in the replay and shared-series config.
 
 Regression pins (offline, no network):
 
@@ -216,6 +233,8 @@ Regression pins (offline, no network):
   choreography (isolated config, `--depth=1` tag fetch, `switch --detach`,
   `git am --3way`) and asserts the CRLF blob conflicts with "patch does not apply"
   while the LF blob applies. ~1 s.
+- Pin C — `BashSelection`: covers skipping the System32/WindowsApps WSL stubs,
+  rejecting a PATH with no POSIX bash, and case-insensitive stub matching.
 - The end-to-end Windows coverage of the shared-series script fixes is carried by
   `SharedSeriesReplay` itself (it drives the real `ffmpeg-shared-series.sh` through
   `apply_shared_series`) and by `test_ffmpeg_shared_series_fallback.py`, whose
@@ -262,9 +281,9 @@ python -m pytest -q scripts/ci/test_ffmpeg_patch_stack.py::UpstreamBlobLineEndin
 python -m pytest -q \
   scripts/ci/test_ffmpeg_patch_stack.py::RealReplay::test_fixture_upstream_blobs_and_patch_are_lf
 
-# after all fixes, on the same Windows host, CPython 3.14.7 (the CI Python):
+# after all fixes, on the same Windows host, CPython 3.14.11:
 python -m pytest -q scripts/ci/test_ffmpeg_patch_stack.py
-#   -> 133 passed, 0 failed
+#   -> 135 passed, 2 skipped, 0 failed
 ```
 
 ## Residual notes
