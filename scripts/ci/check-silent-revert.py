@@ -148,26 +148,26 @@ class Repo:
     def run(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
         """Invoke git with a fixed argv (never a shell) and return the result."""
         try:
-            proc = subprocess.run(  # noqa: S603 -- fixed argv list, no shell, no user string splicing
-                [GIT, "-C", str(self.root), *args],
-                capture_output=True,
-                text=True,
-                # git content is bytes: a file auto-detected as text may hold any
-                # byte (a flat-grey raw frame is all 0x80). Strict UTF-8 decoding
-                # crashed the gate; surrogateescape keeps every byte and compares
-                # removed and added lines exactly.
-                encoding="utf-8",
-                errors="surrogateescape",
-                check=False,
-                timeout=GIT_TIMEOUT_S,
+            proc = (
+                subprocess.run(  # noqa: S603 -- fixed argv list, no shell, no user string splicing
+                    [GIT, "-C", str(self.root), *args],
+                    capture_output=True,
+                    check=False,
+                    timeout=GIT_TIMEOUT_S,
+                )
             )
         except subprocess.TimeoutExpired as exc:
             raise GitError(f"git {' '.join(args)} timed out after {GIT_TIMEOUT_S}s") from exc
+        # Decode bytes ourselves rather than in text mode: universal-newline
+        # conversion turns a lone carriage return into a line break and shifts
+        # generated-block ranges away from Git's LF-based hunk coordinates.
+        # surrogateescape keeps every byte (a flat-grey raw frame is all 0x80)
+        # and compares removed and added lines exactly.
+        stdout = proc.stdout.decode("utf-8", errors="surrogateescape")
+        stderr = proc.stderr.decode("utf-8", errors="surrogateescape")
         if check and proc.returncode != 0:
-            raise GitError(
-                f"git {' '.join(args)} failed ({proc.returncode}): {proc.stderr.strip()}"
-            )
-        return proc
+            raise GitError(f"git {' '.join(args)} failed ({proc.returncode}): {stderr.strip()}")
+        return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
 
     def out(self, *args: str) -> str:
         return self.run(*args).stdout
@@ -645,6 +645,7 @@ def detect_unintended(
     detail: str,
     *,
     once_on: tuple[str, int] | None = None,
+    prose_only_survivor: bool = False,
 ) -> list[Finding]:
     """Lines the merge moves that no non-merge branch commit moved.
 
@@ -672,7 +673,11 @@ def detect_unintended(
         candidates = sorted(line for line in extra if is_evidence(line))
         if not candidates:
             continue
-        surviving = repo.blob_lines(survivor, path)
+        surviving = (
+            prose_lines_at(repo, survivor, path)
+            if prose_only_survivor
+            else repo.blob_lines(survivor, path)
+        )
         evidence = [line for line in candidates if line not in surviving]
         if evidence and once_on is not None:
             ref, window = once_on
@@ -791,6 +796,7 @@ def analyse(repo: Repo, base: str, head: str, window: int) -> list[Finding]:
             int_removed,
             "dropped",
             "gone from the merge that the branch never removed",
+            prose_only_survivor=True,
         ),
         *detect_unintended(
             repo,

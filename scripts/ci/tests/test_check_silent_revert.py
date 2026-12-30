@@ -399,6 +399,65 @@ class SilentRevertGateTest(unittest.TestCase):
         self.assertIn("dropped", result.stdout)
         self.assertIn("Shared sentence that is both", result.stdout)
 
+    def test_generated_row_does_not_hide_same_prose_dropped_in_merge(self) -> None:
+        """A generated row surviving with the same text must not excuse dropped prose."""
+        line = "Shared sentence that is both a generated row and prose."
+        with_prose = credits_page("1 entry.", f"| row-zero |\n{line}", prose=f"{line}\n")
+        without_prose = credits_page("1 entry.", f"| row-zero |\n{line}", prose="")
+        self.write("README.md", "# fixture\n")
+        start = self.commit("docs: seed readme")
+
+        self.write("docs/credits.md", with_prose)
+        base = self.commit("docs: add credits with shared sentence")
+
+        git(self.repo, "checkout", "-q", "-b", "feature", start)
+        self.write("extra.txt", "feature work\n")
+        self.commit("feat: branch work")
+
+        git(self.repo, "merge", "--no-commit", "--no-ff", base, check=False)
+        self.write("docs/credits.md", without_prose)
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "merge master into feature")
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("dropped", result.stdout)
+        self.assertIn(line, result.stdout)
+
+    def test_lone_carriage_return_does_not_shift_generated_block_ranges(self) -> None:
+        """Git's LF-based line numbers stay aligned when a block contains lone CRs."""
+        with_prose = (
+            b"# Credits\r\rX\n"
+            b"<!-- credits:table code -->\n"
+            b"| row-zero |\n"
+            b"<!-- credits:end -->\n"
+            b"Handwritten prose stays protected.\n"
+        )
+        without_prose = with_prose.replace(b"Handwritten prose stays protected.\n", b"")
+        self.write("README.md", "# fixture\n")
+        start = self.commit("docs: seed readme")
+
+        target = self.repo / "docs" / "credits.md"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(with_prose)
+        base = self.commit("docs: add the credits page")
+
+        git(self.repo, "checkout", "-q", "-b", "feature", start)
+        self.write("extra.txt", "feature work\n")
+        self.commit("feat: branch work")
+
+        git(self.repo, "merge", "--no-commit", "--no-ff", base, check=False)
+        target.write_bytes(without_prose)
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "merge master into feature")
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("dropped", result.stdout)
+        self.assertIn("Handwritten prose stays protected.", result.stdout)
+
     def test_hardware_needs_begin_marker_is_generated(self) -> None:
         """The `hardware-needs:begin` form is treated like `credits:table`."""
         page = """# Hardware we need
