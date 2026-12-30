@@ -9,7 +9,7 @@ paths:
   - scripts/ci/test_git_fixture_isolation.py
   - scripts/ci/tests/test_semgrep_new_session_leader_kill.py
   - scripts/ci/test_fail_closed_ci.py
-invariant: Third-party code enters through Meson wraps or `ffmpeg-patches/`, never a submodule; verify hook revision bumps.
+invariant: Third-party code only via Meson wraps/`ffmpeg-patches/`, no submodules; verify hook revisions.
 area: gates
 ---
 <!-- markdownlint-disable MD013 MD060 -->

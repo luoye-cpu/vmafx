@@ -9,7 +9,7 @@ paths:
   - scripts/ci/tests/test_check_windows_c_syntax_new.py
   - scripts/ci/tests/test_semgrep_new_session_leader_kill.py
   - scripts/ci/test_fail_closed_ci.py
-invariant: ADR-3535 Python fixture filters exclude whole `GIT_` prefix; fixture files assign global + system config isolation.
+invariant: ADR-3535 Python fixtures exclude all `GIT_*` and isolate global/system config.
 area: gates
 ---
 # Fixture Git configuration (ADR-3535)

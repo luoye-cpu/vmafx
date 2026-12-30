@@ -12,7 +12,7 @@ paths:
   - scripts/ci/test_git_fixture_isolation.py
   - scripts/ci/tests/test_semgrep_new_session_leader_kill.py
   - scripts/ci/test_fail_closed_ci.py
-invariant: Focused push tests reuse registry; clean selected HEAD paths, unmapped-file discovery, NOT RUN reasons + CI coverage.
+invariant: Focused push tests reuse registry; clean HEAD paths, unmapped discovery, NOT RUN reasons + CI coverage.
 area: gates
 ---
 # Affected push tests

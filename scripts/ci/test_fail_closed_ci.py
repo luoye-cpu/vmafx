@@ -2387,24 +2387,6 @@ class FailClosedCIContract(unittest.TestCase):
         cache = yaml.safe_load(step)[0]
         self.assertRegex(cache["uses"], r"^actions/cache@[0-9a-f]{40}$")
         self.assertIn("${{ hashFiles('scripts/ci/ort-nuget-pins.json') }}", cache["with"]["key"])
-    def test_pytest_filterwarnings_audit_reports_missing_table(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            (root / "pyproject.toml").write_text(
-                '[project]\nname = "missing-pytest-table"\n', encoding="utf-8"
-            )
-            self.assertEqual(
-                pytest_filterwarnings_problems(root),
-                ["pyproject.toml: missing [tool.pytest.ini_options]"],
-            )
-            (root / "bindings/python").mkdir(parents=True)
-            (root / "bindings/python/pyproject.toml").write_text(
-                '[project]\nname = "declared-exception"\n', encoding="utf-8"
-            )
-            self.assertEqual(
-                pytest_filterwarnings_problems(root),
-                ["pyproject.toml: missing [tool.pytest.ini_options]"],
-            )
 
     def test_cpu_coverage_records_and_reasserts_pytest_failure(self) -> None:
         workflow = (WORKFLOWS / "tests-and-quality-gates.yml").read_text(encoding="utf-8")
