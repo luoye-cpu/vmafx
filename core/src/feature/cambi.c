@@ -1125,6 +1125,9 @@ static int validate_image_hbd(const VmafPicture *pic)
     const uint16_t *data = (const uint16_t *)pic->data[channel];
     size_t stride = pic->stride[channel] / 2;
     for (unsigned i = 0; i < pic->h[channel]; i++) {
+        // SAFETY: `stride` counts 16-bit samples (bytes / 2) and spans at least w[channel] of
+        // them; the picture holds h[channel] such rows and i < h[channel], j < w[channel]. The
+        // caller holds a reference to `pic`, so the buffer outlives this function.
         const uint16_t *row = data + i * stride;
         uint16_t row_max = 0;
         for (unsigned j = 0; j < pic->w[channel]; j++) {
@@ -1680,38 +1683,78 @@ static int dump_c_values(FILE *heatmaps_files[], const float *c_values, int widt
  * then falls back to spatial_pooling(). Eight independent accumulators let the loop
  * vectorize; the summation order differs from quick_select's partition order, which can
  * change the last bits of the double. */
+#define SPARSE_LANES 8
+/* Values between two checks of the count, a multiple of SPARSE_LANES: a check after every
+ * block would cost more on sparse frames than it saves on dense ones. */
+#define SPARSE_RUN 1024
+
+typedef struct SparseSums {
+    double acc[SPARSE_LANES];
+    unsigned nz[SPARSE_LANES];
+    unsigned bad;
+} SparseSums;
+
+/* Adds `count` values, a multiple of SPARSE_LANES, to the lanes. The local copies keep the
+ * loop free of aliasing, so it vectorizes. */
+static void sparse_add_run(SparseSums *sums, const float *c_values, int count)
+{
+    SparseSums s = *sums;
+    for (int i = 0; i < count; i += SPARSE_LANES) {
+        for (int l = 0; l < SPARSE_LANES; l++) {
+            float v = c_values[i + l];
+            s.acc[l] += v;
+            s.nz[l] += (v != 0.0f);
+            s.bad |= !(v >= 0.0f);
+        }
+    }
+    *sums = s;
+}
+
+static bool sparse_ruled_out(const SparseSums *s, int topk_num_elements)
+{
+    const unsigned *nz = s->nz;
+    unsigned nonzero = nz[0] + nz[1] + nz[2] + nz[3] + nz[4] + nz[5] + nz[6] + nz[7];
+    return s->bad || nonzero > (unsigned)topk_num_elements;
+}
+
 static bool spatial_pooling_sparse(const float *c_values, double topk, unsigned width,
                                    unsigned height, double *result)
 {
     int num_elements = height * width;
     int topk_num_elements = clip((int)(topk * num_elements), 1, num_elements);
 
-    double acc[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-    unsigned nz[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-    unsigned bad = 0;
+    SparseSums s = {{0}, {0}, 0};
+    const int in_blocks = num_elements - num_elements % SPARSE_LANES;
     int i = 0;
-    for (; i + 8 <= num_elements; i += 8) {
-        for (int l = 0; l < 8; l++) {
-            float v = c_values[i + l];
-            acc[l] += v;
-            nz[l] += (v != 0.0f);
-            bad |= !(v >= 0.0f);
-        }
+    while (i < in_blocks) {
+        const int run = MIN(in_blocks - i, SPARSE_RUN);
+        // SAFETY: i + run <= in_blocks <= width * height, the length of `c_values`.
+        sparse_add_run(&s, c_values + i, run);
+        i += run;
+        if (sparse_ruled_out(&s, topk_num_elements))
+            return false;
     }
     for (; i < num_elements; i++) {
         float v = c_values[i];
-        acc[0] += v;
-        nz[0] += (v != 0.0f);
-        bad |= !(v >= 0.0f);
+        s.acc[0] += v;
+        s.nz[0] += (v != 0.0f);
+        s.bad |= !(v >= 0.0f);
     }
-
-    unsigned nonzero = nz[0] + nz[1] + nz[2] + nz[3] + nz[4] + nz[5] + nz[6] + nz[7];
-    if (bad || nonzero > (unsigned)topk_num_elements)
+    if (sparse_ruled_out(&s, topk_num_elements))
         return false;
 
+    const double *acc = s.acc;
     double sum = ((acc[0] + acc[1]) + (acc[2] + acc[3])) + ((acc[4] + acc[5]) + (acc[6] + acc[7]));
     *result = sum / topk_num_elements;
     return true;
+}
+
+double vmaf_cambi_pool_scale(float *c_values, double topk, unsigned width, unsigned height)
+{
+    double pooled;
+    if (spatial_pooling_sparse(c_values, topk, width, height, &pooled))
+        return pooled;
+    return spatial_pooling(c_values, topk, width, height);
 }
 
 static int cambi_score(VmafPicture *pics, uint16_t window_size, double topk,
@@ -1763,13 +1806,8 @@ static int cambi_score(VmafPicture *pics, uint16_t window_size, double topk,
             }
         }
 
-        double pooled;
-        if (!spatial_pooling_sparse(buffers->c_values, topk, scaled_width, scaled_height,
-                                    &pooled)) {
-            pooled =
-                vmaf_cambi_spatial_pooling(buffers->c_values, topk, scaled_width, scaled_height);
-        }
-        scores_per_scale[scale] = pooled;
+        scores_per_scale[scale] =
+            vmaf_cambi_pool_scale(buffers->c_values, topk, scaled_width, scaled_height);
     }
 
     uint16_t pixels_in_window = vmaf_cambi_get_pixels_in_window(window_size);

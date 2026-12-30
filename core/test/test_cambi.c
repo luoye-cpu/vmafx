@@ -34,6 +34,7 @@
 #include "test.h"
 #include "ref.h"
 #include "compat/path_utf8.h"
+#include "float_bits.h"
 #include "cpu.h"
 #include "mem.h"
 #include "feature/cambi.h"
@@ -1163,47 +1164,53 @@ static int close_rel(double a, double b)
     return fabs(a - b) <= 1e-12 * (scale > 1.0 ? scale : 1.0);
 }
 
-static char *test_validate_image_hbd_10bit(void)
+static char *check_validate_image_hbd_10bit(VmafPicture *pic)
 {
-    VmafPicture pic;
-    int err = vmaf_picture_alloc(&pic, VMAF_PIX_FMT_YUV420P, 10, 67, 5);
-    mu_assert("test_validate_image_hbd alloc error", !err);
-    uint16_t *data = pic.data[0];
-    ptrdiff_t stride = pic.stride[0] >> 1;
-    for (unsigned i = 0; i < pic.h[0]; i++) {
-        for (unsigned j = 0; j < pic.w[0]; j++) {
+    uint16_t *data = pic->data[0];
+    ptrdiff_t stride = pic->stride[0] >> 1;
+    for (unsigned i = 0; i < pic->h[0]; i++) {
+        for (unsigned j = 0; j < pic->w[0]; j++) {
             data[i * stride + j] = (uint16_t)((i * 131 + j * 17) % 1024);
         }
     }
-    mu_assert("validate_image_hbd accepts valid 10-bit", vmaf_cambi_test_validate_image(&pic) == 0);
+    mu_assert("validate_image_hbd accepts valid 10-bit", vmaf_cambi_test_validate_image(pic) == 0);
 
     data[2 * stride + 66] = 1023;
-    mu_assert("validate_image_hbd accepts max value", vmaf_cambi_test_validate_image(&pic) == 0);
+    mu_assert("validate_image_hbd accepts max value", vmaf_cambi_test_validate_image(pic) == 0);
 
     data[4 * stride + 66] = 1024;
     mu_assert("validate_image_hbd rejects value > max (last pixel)",
-              vmaf_cambi_test_validate_image(&pic) == -EINVAL);
+              vmaf_cambi_test_validate_image(pic) == -EINVAL);
     data[4 * stride + 66] = 5;
     data[0] = 1024;
     mu_assert("validate_image_hbd rejects value > max (first pixel)",
-              vmaf_cambi_test_validate_image(&pic) == -EINVAL);
+              vmaf_cambi_test_validate_image(pic) == -EINVAL);
     data[0] = 0;
     data[3 * stride + 31] = 0xFFFF;
-    mu_assert("validate_image_hbd rejects 0xFFFF", vmaf_cambi_test_validate_image(&pic) == -EINVAL);
-    vmaf_picture_unref(&pic);
+    mu_assert("validate_image_hbd rejects 0xFFFF", vmaf_cambi_test_validate_image(pic) == -EINVAL);
     return NULL;
+}
+
+static char *test_validate_image_hbd_10bit(void)
+{
+    VmafPicture pic = {0};
+    int err = vmaf_picture_alloc(&pic, VMAF_PIX_FMT_YUV420P, 10, 67, 5);
+    mu_assert("test_validate_image_hbd alloc error", !err);
+    char *error = check_validate_image_hbd_10bit(&pic);
+    return unref_picture_if_allocated(&pic, true, error, "test_validate_image_hbd unref failed");
 }
 
 static char *test_validate_image_hbd_16bit(void)
 {
-    VmafPicture pic;
+    VmafPicture pic = {0};
     int err = vmaf_picture_alloc(&pic, VMAF_PIX_FMT_YUV420P, 16, 16, 2);
     mu_assert("test_validate_image_hbd alloc error 16-bit", !err);
     ((uint16_t *)pic.data[0])[0] = 0xFFFF;
-    mu_assert("validate_image_hbd accepts any value at 16-bit",
-              vmaf_cambi_test_validate_image(&pic) == 0);
-    vmaf_picture_unref(&pic);
-    return NULL;
+    char *error = vmaf_cambi_test_validate_image(&pic) == 0 ?
+                      NULL :
+                      "validate_image_hbd accepts any value at 16-bit";
+    return unref_picture_if_allocated(&pic, true, error,
+                                      "test_validate_image_hbd unref failed 16-bit");
 }
 
 static char *test_validate_image_hbd(void)
@@ -1304,6 +1311,24 @@ static char *test_spatial_pooling_sparse_declines_invalid_values(void)
     mu_assert("accepts negative zero",
               vmaf_cambi_test_spatial_pooling_sparse(arr, 0.6, 8, 8, &got));
     mu_assert("negative zero result", close_rel(got, reference_spatial_pooling(arr, 0.6, 8, 8)));
+    return NULL;
+}
+
+/* The bits also stand in pooling.rs (sparse_sum_keeps_the_c_lanes): both twins
+ * put the tail in lane 0 and add the lanes in the same order. */
+static char *test_spatial_pooling_sparse_lane_order(void)
+{
+    float arr[99];
+    for (int i = 0; i < 99; i++)
+        arr[i] = ldexpf(1.0f + (float)i / 97.0f, (i * 3) % 37);
+
+    double got = 0.0;
+    mu_assert("99 values at a count of 99 are sparse",
+              vmaf_cambi_test_spatial_pooling_sparse(arr, 1.0, 11, 9, &got));
+    /* 0x41f6d9e108e39524 */
+    mu_assert("the lanes add up in the written order", got == 0x1.6d9e108e39524p+32);
+    mu_assert("the pooling step takes the sparse sum",
+              vmaf_test_identical_f64(vmaf_cambi_pool_scale(arr, 1.0, 11, 9), got));
     return NULL;
 }
 
@@ -2026,6 +2051,7 @@ static char *run_cambi_sparse_pooling(void)
     mu_run_test(test_spatial_pooling_sparse_matches_reference);
     mu_run_test(test_spatial_pooling_sparse_boundary);
     mu_run_test(test_spatial_pooling_sparse_declines_invalid_values);
+    mu_run_test(test_spatial_pooling_sparse_lane_order);
     mu_run_test(test_spatial_pooling_sparse_all_zero);
     mu_run_test(test_average_topk_elements);
     return NULL;

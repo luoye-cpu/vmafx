@@ -47,13 +47,13 @@ area: ssim-and-metrics
   [ADR-1357](../../../../docs/adr/1357-sycl-cambi-device-resident.md).**
   Hybrid twins offload only embarrassingly-parallel phases (derivative +
   7×7 spatial mask + 2× decimate + 3-tap mode filter) and call
-  `vmaf_cambi_calculate_c_values` + `vmaf_cambi_spatial_pooling` on host
+  `vmaf_cambi_calculate_c_values` + `vmaf_cambi_pool_scale` on host
   against GPU-produced image + mask; those call sites stay lock-step with
   CPU `calculate_c_values` because they *are* CPU code. `cambi_sycl`
   reimplements c-values (per-chunk column histograms) and top-K pooling
   (radix select + exact 128-bit fixed-point sum) on device: any CPU-side
   change to `c_value_pixel`, histogram window walk,
-  `spatial_pooling`, `cambi_preprocessing` or `filter_mode` must be
+  `spatial_pooling`, `spatial_pooling_sparse`, `cambi_preprocessing` or `filter_mode` must be
   mirrored into `sycl/integer_cambi_sycl.cpp` in same PR
   (`test_sycl_cambi_parity` asserts bit-exact per frame). Open host-residual rows
   `T-{CUDA,HIP,METAL}-CAMBI-HOST-RESIDUAL-2026-09-29` in

@@ -148,6 +148,11 @@ void vmaf_cambi_calculate_c_values(VmafPicture *pic, const VmafPicture *mask_pic
 /* Top-K spatial pooling. Mutates `c_values` in place via quick-select. */
 double vmaf_cambi_spatial_pooling(float *c_values, double topk, unsigned width, unsigned height);
 
+/* The pooling step of cambi_score(): the plain sum when at most the top-K count
+ * of values is non-zero, else vmaf_cambi_spatial_pooling(). The two add in a
+ * different order, so a twin that pools on the host calls this one. */
+double vmaf_cambi_pool_scale(float *c_values, double topk, unsigned width, unsigned height);
+
 /* The reciprocal table c_value_pixel() multiplies by (reciprocal_lut[i] =
  * 1.0f / i, [0] = 0). Returns the table and stores its entry count in `*size`
  * when `size` is non-NULL. Device-resident twins upload it verbatim (ADR-1357). */
