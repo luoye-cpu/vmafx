@@ -200,6 +200,12 @@ class MatrixRecordGateTest(unittest.TestCase):
         self.branch({"docs/research/0001-foo.md": "# Digest\n"})
         self.assert_passes(self.gate(RESEARCH_TICKED))
 
+    def test_uncommitted_digest_is_refused_with_commit_hint(self) -> None:
+        self.branch({"scripts/ci/foo.py": "x = 1\n"})
+        result = self.gate(RESEARCH_TICKED)
+        self.assert_refused(result)
+        self.assertIn("commit the digest first", result.stdout + result.stderr)
+
     def test_unticked_matrix_with_the_opt_out_needs_no_record(self) -> None:
         self.branch({"scripts/ci/foo.py": "x = 1\n"})
         self.assert_passes(self.gate(OPTED_OUT))
@@ -241,6 +247,21 @@ class MatrixRecordGateTest(unittest.TestCase):
                 self.assert_refused(result)
                 if body == RESEARCH_TICKED:
                     self.assertIn("ADR-0108 research digest", result.stdout + result.stderr)
+
+    def test_invalid_research_digest_shapes_are_refused(self) -> None:
+        for rel in (
+            "docs/research/0123-notes/data.md",
+            "docs/research/123-n.md",
+            "docs/research/12345-n.md",
+            "docs/research/0123-n.txt",
+        ):
+            with self.subTest(path=rel):
+                self.branch({rel: "# Digest\n"})
+                for body in (TICKED, RESEARCH_TICKED):
+                    result = self.gate(body)
+                    self.assert_refused(result)
+                    if body == RESEARCH_TICKED:
+                        self.assertIn("ADR-0108 research digest", result.stdout + result.stderr)
 
     def test_file_under_a_directory_named_like_an_adr_is_not_a_record(self) -> None:
         self.branch({"docs/adr/0001-foo.md/inner.md": ADR})

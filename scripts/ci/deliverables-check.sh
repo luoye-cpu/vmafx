@@ -150,16 +150,13 @@ tmp_diff="$(mktemp)"
 git diff --name-only "${diff_base}..${diff_head}" >"$tmp_diff"
 
 # A diff path is not proof that a file exists in the proposed tree: Git lists
-# deletions too. Resolve the head revision once and keep a single canonical
-# research-digest candidate for both ticked-file checks below.
-research_head="${diff_head}"
-if [ "${research_head}" = "validator-head" ]; then
-  research_head="HEAD"
-fi
+# deletions too. Keep a single canonical research-digest candidate for both
+# ticked-file checks below; the local validator's Git shim resolves its
+# sentinel head for this lookup as it does for the ADR lookup.
 research_digest_record=""
 while IFS= read -r f; do
   [[ "$f" =~ ^docs/research/[0-9]{4}-[^/]+\.md$ ]] || continue
-  if [ "$(git cat-file -t "${research_head}:${f}" 2>/dev/null)" = "blob" ]; then
+  if [ "$(git cat-file -t "${diff_head}:${f}" 2>/dev/null)" = "blob" ]; then
     research_digest_record="$f"
     break
   fi
@@ -402,7 +399,7 @@ echo "deliverables-check: verifying ticked file-referencing items appear in diff
 if grep -qiE -- '- \[x\].*Research digest' "$tmp_body"; then
   if [ -z "$research_digest_record" ]; then
     echo "::error title=ADR-0108 research digest::Checkbox ticked but no changed docs/research/NNNN-*.md file exists at the PR head."
-    echo "  Hint: untick the box AND write 'no digest needed: <reason>' for the opt-out."
+    echo "  Hint: commit the digest first (this check reads the PR head), or untick the box AND write 'no digest needed: <reason>' for the opt-out."
     fail=1
   fi
 fi
@@ -412,17 +409,13 @@ fi
 # A table left in the PR description alone is not a decision record. A digest counts
 # by the same head-checked candidate as the Research digest check above. The local
 # validator (scripts/ci/validate-pr-body.sh) names its checkout's head validator-head,
-# so ADR and digest content are read at HEAD there.
+# and its Git shim resolves that sentinel for the ADR and digest reads.
 if grep -qiE -- '- \[x\].*Decision matrix' "$tmp_body"; then
-  matrix_rev="${diff_head}"
-  if [ "${diff_head}" = "validator-head" ]; then
-    matrix_rev="HEAD"
-  fi
   matrix_record="${research_digest_record}"
   while IFS= read -r f; do
     [[ "$f" =~ ^docs/adr/[0-9]+-[^/]*\.md$ ]] || continue
-    [ "$(git cat-file -t "${matrix_rev}:${f}" 2>/dev/null)" = "blob" ] || continue
-    adr_text="$(git show "${matrix_rev}:${f}")"
+    [ "$(git cat-file -t "${diff_head}:${f}" 2>/dev/null)" = "blob" ] || continue
+    adr_text="$(git show "${diff_head}:${f}")"
     if grep -qiE '^##[[:space:]]+Alternatives considered' <<<"$adr_text"; then
       matrix_record="$f"
       break

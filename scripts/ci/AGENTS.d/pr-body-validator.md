@@ -80,10 +80,10 @@ parser's actual behaviour.
 
 For ADR-0108's Research digest and Decision matrix references, a research
 record must be a changed, surviving direct child matching
-`docs/research/NNNN-*.md` at the proposed head. The local validator uses
-`HEAD` for the sentinel head, as it does for ADR content. Keep deleted-path,
-nested-path, and ticked-digest cases in
-`tests/test_deliverables_matrix_record.py` aligned with this contract.
+`docs/research/NNNN-*.md` at the proposed head. The local validator's Git shim
+resolves its sentinel head for this lookup, as it does for ADR content. Keep
+deleted-path, nested-path, wrong-shape, missing-digest, and ticked-digest cases
+in `tests/test_deliverables_matrix_record.py` aligned with this contract.
 
 **Invariant — shim scope**: `git` shim built inside
 `validate-pr-body.sh` intercepts only `diff --name-only` call
