@@ -399,6 +399,7 @@
         "scripts/ci/check-dev-container-build-secret.py",
         "scripts/ci/docker-hub-mirror.sh",
         "scripts/ci/free-runner-disk.sh",
+        "scripts/ci/git_clone_retry.py",
         "scripts/ci/install-cuda-toolkit.sh"
       ]
     },
@@ -463,6 +464,7 @@
       "patterns": [
         ".github/workflows/windows-tester-bundle.yml",
         "scripts/ci/build-windows-tester-bundle.py",
+        "scripts/ci/git_clone_retry.py",
         "requirements/locks/windows-tester-zip.txt",
         "scripts/ci/check-windows-bundle-imports.py",
         "tools/rc1-tester/image/windows/*",
@@ -514,6 +516,7 @@
         "scripts/lib/safe_subprocess.py",
         "scripts/lib/test_safe_subprocess.py",
         "scripts/ci/werror-args.sh",
+        "scripts/ci/git_clone_retry.py",
         "scripts/ci/check_msvc_library_names.py",
         "scripts/ci/run_meson_test.py",
         "requirements/locks/build.txt"

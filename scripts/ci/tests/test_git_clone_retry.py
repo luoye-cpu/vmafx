@@ -21,33 +21,57 @@ MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 
 
+class FakeProcess:
+    """Small Popen stand-in that can fail, time out, or succeed."""
+
+    pid = 4242
+
+    def __init__(self, status: int = 0, *, timeout: bool = False, action=None) -> None:
+        self.status = status
+        self.timeout = timeout
+        self.action = action
+        self.wait_calls = 0
+        self.killed = False
+
+    def wait(self, timeout: float | None = None) -> int:
+        self.wait_calls += 1
+        if self.action is not None:
+            self.action()
+        if self.timeout and self.wait_calls == 1:
+            raise subprocess.TimeoutExpired(["git"], timeout or 1)
+        return self.status
+
+    def kill(self) -> None:
+        self.killed = True
+
+
 class GitCloneRetryTests(unittest.TestCase):
-    def result(self, status: int) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(["git"], status)
+    def result(self, status: int) -> FakeProcess:
+        return FakeProcess(status)
 
     def test_second_attempt_returns_success(self) -> None:
         with mock.patch.object(
-            MODULE.subprocess, "run", side_effect=[self.result(1), self.result(0)]
-        ) as run:
+            MODULE.subprocess, "Popen", side_effect=[self.result(1), self.result(0)]
+        ) as popen:
             self.assertEqual(
                 MODULE.main(["--attempts=3", "--delay=0", "--", "--depth=1", "url", "dest"]),
                 0,
             )
-        self.assertEqual(run.call_count, 2)
+        self.assertEqual(popen.call_count, 2)
         self.assertEqual(
-            run.call_args_list[0].args[0][1:],
+            popen.call_args_list[0].args[0][1:],
             ["clone", "--depth=1", "url", "dest"],
         )
 
     def test_all_attempts_fail_with_the_last_status(self) -> None:
         with mock.patch.object(
-            MODULE.subprocess, "run", side_effect=[self.result(1), self.result(2), self.result(3)]
-        ) as run:
+            MODULE.subprocess, "Popen", side_effect=[self.result(1), self.result(2), self.result(3)]
+        ) as popen:
             self.assertEqual(
                 MODULE.main(["--attempts=3", "--delay=0", "--", "url", "dest"]),
                 3,
             )
-        self.assertEqual(run.call_count, 3)
+        self.assertEqual(popen.call_count, 3)
 
     def test_attempts_are_bounded(self) -> None:
         for value in ("0", "11", "not-a-number"):
@@ -60,30 +84,42 @@ class GitCloneRetryTests(unittest.TestCase):
             with self.subTest(value=value):
                 with self.assertRaises(ValueError):
                     MODULE.parse_args([f"--timeout={value}", "--", "url", "dest"])
-        with mock.patch.object(
-            MODULE.subprocess,
-            "run",
-            side_effect=subprocess.TimeoutExpired(["git"], 1),
-        ) as run:
+        process = FakeProcess(timeout=True)
+        with (
+            mock.patch.object(MODULE.subprocess, "Popen", return_value=process),
+            mock.patch.object(MODULE, "_kill_process_group") as kill_group,
+        ):
             self.assertEqual(
                 MODULE.main(["--attempts=1", "--delay=0", "--timeout=1", "--", "url", "dest"]),
                 124,
             )
-        self.assertEqual(run.call_args.kwargs["timeout"], 1)
+        kill_group.assert_called_once_with(process)
+
+    def test_timeout_ends_the_whole_process_group(self) -> None:
+        process = FakeProcess(timeout=True)
+        with (
+            mock.patch.object(MODULE.os, "name", "posix"),
+            mock.patch.object(MODULE.os, "killpg", create=True) as killpg,
+        ):
+            MODULE._kill_process_group(process)
+        killpg.assert_called_once_with(process.pid, MODULE.KILL_SIGNAL)
 
     def test_timed_out_attempt_removes_the_destination_it_created(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             destination = Path(temporary) / "clone"
-            attempts: list[object] = []
+            attempts: list[list[str]] = []
 
-            def clone(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            def start(command: list[str], **kwargs: object) -> FakeProcess:
                 attempts.append(command)
                 if len(attempts) == 1:
                     destination.mkdir()
-                    raise subprocess.TimeoutExpired(command, 1)
-                return self.result(0)
+                    return FakeProcess(timeout=True)
+                return FakeProcess(0)
 
-            with mock.patch.object(MODULE.subprocess, "run", side_effect=clone):
+            with (
+                mock.patch.object(MODULE.subprocess, "Popen", side_effect=start),
+                mock.patch.object(MODULE, "_kill_process_group"),
+            ):
                 self.assertEqual(
                     MODULE.main(
                         [
@@ -100,6 +136,41 @@ class GitCloneRetryTests(unittest.TestCase):
             self.assertEqual(len(attempts), 2)
             self.assertFalse(destination.exists())
 
+    def test_existing_destination_survives_a_failed_clone(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary) / "clone"
+            destination.mkdir()
+            sentinel = destination / "keep.txt"
+            sentinel.write_text("kept", encoding="utf-8")
+            with mock.patch.object(
+                MODULE.subprocess, "Popen", side_effect=[FakeProcess(1), FakeProcess(0)]
+            ):
+                self.assertEqual(
+                    MODULE.main(["--attempts=2", "--delay=0", "--", "url", str(destination)]),
+                    0,
+                )
+            self.assertTrue(destination.is_dir())
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "kept")
+
+    def test_clone_uses_the_cleaned_environment(self) -> None:
+        with (
+            mock.patch.dict(
+                MODULE.os.environ,
+                {"GIT_DIR": "/tmp/leak", "GIT_WORK_TREE": "/tmp/leak", "KEEP_ME": "1"},
+                clear=False,
+            ),
+            mock.patch.object(MODULE.subprocess, "Popen", return_value=FakeProcess(0)) as popen,
+        ):
+            self.assertEqual(MODULE.main(["url", "dest"]), 0)
+        env = popen.call_args.kwargs["env"]
+        self.assertFalse(any(key.startswith("GIT_") for key in env))
+        self.assertEqual(env["KEEP_ME"], "1")
+
+    def test_missing_destination_is_refused(self) -> None:
+        with mock.patch.object(MODULE.subprocess, "Popen") as popen:
+            self.assertEqual(MODULE.main(["url"]), 2)
+        popen.assert_not_called()
+
     def test_clone_arguments_need_no_separator(self) -> None:
         attempts, delay, timeout, arguments, config = MODULE.parse_args(
             ["--attempts", "4", "--branch", "v1.34.0", "url", "dest"]
@@ -114,6 +185,11 @@ class GitCloneRetryTests(unittest.TestCase):
         )
         self.assertEqual((attempts, delay, timeout), (4, 2, 600))
         self.assertEqual(arguments, ["--filter=blob:none", "url", "dest"])
+        self.assertEqual(config, [])
+
+    def test_leading_clone_subcommand_is_dropped(self) -> None:
+        _, _, _, arguments, config = MODULE.parse_args(["clone", "--quiet", "url", "dest"])
+        self.assertEqual(arguments, ["--quiet", "url", "dest"])
         self.assertEqual(config, [])
 
     def test_git_config_options_are_hoisted_in_front_of_clone(self) -> None:
@@ -152,24 +228,24 @@ class GitCloneRetryTests(unittest.TestCase):
         self.assertEqual(config, [])
 
     def test_main_keeps_config_option_after_the_subcommand(self) -> None:
-        with mock.patch.object(MODULE.subprocess, "run", return_value=self.result(0)) as run:
+        with mock.patch.object(MODULE.subprocess, "Popen", return_value=self.result(0)) as popen:
             self.assertEqual(
                 MODULE.main(["-c", "a=b", "url", "dest"]),
                 0,
             )
         self.assertEqual(
-            run.call_args.args[0][1:],
+            popen.call_args.args[0][1:],
             ["clone", "-c", "a=b", "url", "dest"],
         )
 
     def test_main_hoists_config_before_the_subcommand(self) -> None:
-        with mock.patch.object(MODULE.subprocess, "run", return_value=self.result(0)) as run:
+        with mock.patch.object(MODULE.subprocess, "Popen", return_value=self.result(0)) as popen:
             self.assertEqual(
                 MODULE.main(["-c", "a=b", "clone", "url", "dest"]),
                 0,
             )
         self.assertEqual(
-            run.call_args.args[0][1:],
+            popen.call_args.args[0][1:],
             ["-c", "a=b", "clone", "url", "dest"],
         )
 
@@ -178,16 +254,19 @@ class GitCloneRetryTests(unittest.TestCase):
             worktree = Path(temporary) / "scratch"
             worktree.mkdir()
             destination = worktree / "dest"
-            attempts: list[object] = []
+            attempts: list[list[str]] = []
 
-            def clone(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            def start(command: list[str], **kwargs: object) -> FakeProcess:
                 attempts.append(command)
                 if len(attempts) == 1:
                     destination.mkdir()
-                    raise subprocess.TimeoutExpired(command, 1)
-                return self.result(0)
+                    return FakeProcess(timeout=True)
+                return FakeProcess(0)
 
-            with mock.patch.object(MODULE.subprocess, "run", side_effect=clone):
+            with (
+                mock.patch.object(MODULE.subprocess, "Popen", side_effect=start),
+                mock.patch.object(MODULE, "_kill_process_group"),
+            ):
                 self.assertEqual(
                     MODULE.main(
                         [
@@ -213,7 +292,7 @@ class GitCloneRetryTests(unittest.TestCase):
         )
 
     def test_missing_executable_is_a_clean_error(self) -> None:
-        with mock.patch.object(MODULE.subprocess, "run", side_effect=FileNotFoundError("git")):
+        with mock.patch.object(MODULE.subprocess, "Popen", side_effect=FileNotFoundError("git")):
             self.assertEqual(
                 MODULE.main(["--attempts=2", "--delay=0", "url", "dest"]),
                 1,

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess  # nosec B404 - argv list, no shell; see the call below.
 import sys
 import time
@@ -36,6 +37,7 @@ DEFAULT_DELAY = 1
 DEFAULT_TIMEOUT = 600
 MAX_ATTEMPTS = 10
 MAX_TIMEOUT = 3600
+KILL_SIGNAL = getattr(signal, "SIGKILL", signal.SIGTERM)
 # A destination is explicit only when the URL and directory are both present.
 CLONE_POSITIONAL_MIN = 2
 # git -c <name>=<value> and git -C <path>: option token plus its value.
@@ -107,7 +109,7 @@ def _hoist_options(arguments: list[str]) -> tuple[list[str], list[str]]:
             raise ValueError(f"{arguments[index]} needs a value")
         config.extend([arguments[index], arguments[index + 1]])
         index += OPTION_VALUE_TOKENS
-    if config and index < len(arguments) and arguments[index] == "clone":
+    if index < len(arguments) and arguments[index] == "clone":
         return config, arguments[index + 1 :]
     return [], arguments
 
@@ -199,22 +201,57 @@ def _remove_destination(destination: Path) -> None:
         shutil.rmtree(destination)
 
 
+def _start_clone(command: list[str]) -> subprocess.Popen[str]:
+    """Start one clone in its own process group so a timeout can stop children."""
+    kwargs: dict[str, object] = {"env": _clean_env()}
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        kwargs["start_new_session"] = True
+    # argv form, no shell; workflow-owned clone arguments.
+    return subprocess.Popen(command, **kwargs)  # noqa: S603  # nosec B603
+
+
+def _kill_process_group(process: subprocess.Popen[str]) -> None:
+    """Terminate a timed-out clone and any helpers it spawned."""
+    if os.name == "nt":
+        subprocess.run(  # noqa: S603  # nosec B603
+            ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            process.kill()
+        except OSError:
+            pass
+        return
+    try:
+        os.killpg(process.pid, KILL_SIGNAL)
+    except ProcessLookupError:
+        pass
+
+
 def _run_clone(command: list[str], timeout: int, attempt: int, attempts: int) -> int:
     """Run one clone attempt and name a timeout or an unavailable git."""
     try:
-        # argv form, no shell; workflow-owned clone arguments.
-        return subprocess.run(  # noqa: S603  # nosec B603
-            command, check=False, timeout=timeout, env=_clean_env()
-        ).returncode
+        process = _start_clone(command)
+    except OSError as error:
+        print(f"git_clone_retry: cannot run git: {error}", file=sys.stderr)
+        return 1
+    try:
+        return process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
+        _kill_process_group(process)
+        try:
+            process.wait()
+        except (OSError, subprocess.TimeoutExpired):
+            pass
         print(
             f"git_clone_retry: attempt {attempt} of {attempts} timed out after " f"{timeout}s",
             file=sys.stderr,
         )
         return 124
-    except OSError as error:
-        print(f"git_clone_retry: cannot run git: {error}", file=sys.stderr)
-        return 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -226,6 +263,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     git = shutil.which("git") or "git"
     destination = _clone_destination(clone_args, _worktree(config))
+    if destination is None:
+        print(
+            "git_clone_retry: git clone needs an explicit destination directory",
+            file=sys.stderr,
+        )
+        return 2
     command = _clone_command(git, config, clone_args)
     status = 1
     for attempt in range(1, attempts + 1):

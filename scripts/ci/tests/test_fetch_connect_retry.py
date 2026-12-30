@@ -87,7 +87,7 @@ OLD_CURL_STAGES = (
     ),
 )
 FETCH = re.compile(r"(?<![\w.-])(curl(?:\.exe)?|wget)\s+(?=[\"']?(?:-|https?://|\$|%))")
-GIT_CLONE = re.compile(r"(?<![\w.-])git\s+(?:(?:-c|-C)\s+\S+\s+)*clone\b")
+GIT_CLONE = re.compile(r"(?<![\w.-])git\s+(?:(?:-c|-C)\s+(?:\"[^\"]*\"|'[^']*'|\S+)\s+)*clone\b")
 # A remote source in a clone command: any URL scheme but file://, the scp form
 # [user@]host:path, or an unexpanded variable (POSIX, PowerShell or cmd).
 GIT_CLONE_REMOTE = re.compile(
@@ -499,13 +499,13 @@ def git_clone_errors(path: str, text: str) -> list[str]:
     for line, source_line in logical_lines(text):
         command = strip_comment(source_line)
         for match in GIT_CLONE.finditer(command):
-            tail = command[match.start() :]
-            if re.search(r"--shared\b", tail):
+            args = command_args(command[match.start() :])
+            if "--shared" in args:
                 # --shared only references a local repository's objects, so a
                 # variable-shaped destination is not a network marker here
                 # (the standards-gate scratch clone of the checkout).
                 continue
-            if GIT_CLONE_REMOTE.search(tail):
+            if GIT_CLONE_REMOTE.search(" ".join(args)):
                 errors.append(f"{path}:{line}: git clone must use {GIT_CLONE_HELPER}")
     return errors
 
@@ -953,12 +953,30 @@ class FetchConnectRetryTests(unittest.TestCase):
             "git -c advice.detachedHead=false clone https://example.invalid/r.git dest",
             "git -C /tmp/src -c advice.detachedHead=false clone https://example.invalid/r.git",
             "git -c a=b -C /tmp/src -c c=d clone https://example.invalid/r.git dest",
+            'git -C "/tmp/a b" clone https://example.invalid/r.git dest',
+            "git -c 'advice.detachedHead=false x' clone https://example.invalid/r.git dest",
         ):
             with self.subTest(command=command):
                 self.assertEqual(
                     self.check_script(command),
                     ["fetch.sh:1: git clone must use scripts/ci/git_clone_retry.py"],
                 )
+
+    def test_shared_local_clone_does_not_excuse_another_command(self) -> None:
+        self.assertEqual(
+            self.check_script(
+                "git clone https://example.invalid/r.git dest; "
+                "git clone --shared /tmp/local dest2"
+            ),
+            ["fetch.sh:1: git clone must use scripts/ci/git_clone_retry.py"],
+        )
+        self.assertEqual(
+            self.check_script(
+                "git clone --shared /tmp/local dest2 && "
+                "git clone https://example.invalid/r.git dest"
+            ),
+            ["fetch.sh:1: git clone must use scripts/ci/git_clone_retry.py"],
+        )
 
     def test_helper_invocation_is_not_a_raw_clone(self) -> None:
         self.assertEqual(
