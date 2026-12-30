@@ -43,7 +43,7 @@ from __future__ import annotations
 
 import argparse
 import re
-import subprocess
+import subprocess  # argv-list calls only, no shell  # nosec B404
 import tempfile
 from pathlib import Path
 
