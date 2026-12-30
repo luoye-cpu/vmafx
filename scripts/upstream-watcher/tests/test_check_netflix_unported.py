@@ -42,7 +42,9 @@ HANDLED_DISPOSITIONS = (
 )
 
 
-@pytest.mark.parametrize(("sha", "state"), HANDLED_DISPOSITIONS)
+@pytest.mark.parametrize(  # type: ignore[untyped-decorator]  # pytest is untyped for the mypy gate (--no-site-packages)
+    ("sha", "state"), HANDLED_DISPOSITIONS
+)
 def test_handled_alerts_in_repository_ledger(sha: str, state: str) -> None:
     """Load the real ledger, preserving each reviewed alert's disposition."""
     entries = MODULE.load_ledger(SCRIPT_PATH.with_name("netflix-dispositions.tsv"))
@@ -51,7 +53,7 @@ def test_handled_alerts_in_repository_ledger(sha: str, state: str) -> None:
     assert reference
 
 
-@pytest.mark.parametrize(
+@pytest.mark.parametrize(  # type: ignore[untyped-decorator]  # pytest is untyped for the mypy gate (--no-site-packages)
     ("sha", "scalar_path"),
     [
         ("1cdb171abf132660445e10108437985abaf62c2a", "scalar tail"),
