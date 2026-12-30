@@ -46,5 +46,8 @@ covers rendered files only; never widen it to source trees.
 `is_evidence()` drops conflict markers — `0c494cca0` committed three into
 `core/src/feature/cuda/integer_vif_cuda.c`, and PR deleting them reset file to
 pre-marker blob.
+`docs/credits.md` and `docs/usage/hardware-we-need.md` exclude lines inside
+their generator marker blocks (`credits`, `hardware-needs`); marker lines,
+prose outside them, and malformed blocks stay checked or fail closed.
 
-Regression: `python3 scripts/ci/tests/test_check_silent_revert.py` (22 tests).
+Regression: `python3 scripts/ci/tests/test_check_silent_revert.py` (42 tests).

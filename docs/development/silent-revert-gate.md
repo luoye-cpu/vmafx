@@ -80,14 +80,22 @@ non-merge branch commit, and those are new authorship, not recovered text.
 Two more filters keep the set arithmetic honest. Rendered files (`CHANGELOG.md`,
 `docs/adr/README.md`, `docs/adr/by-tag/`, `mkdocs.yml`, the tidy and standards
 baselines) are skipped: a rewind there is a regeneration artefact, and the
-generator's input is what matters. A hand-written page can carry the same kind
-of generated island: lines strictly between `<!-- name:begin -->` or
-`<!-- name:table ... -->` and `<!-- name:end -->` (for example the credits
-summary and table blocks) are skipped, while the marker lines themselves and
-prose outside them stay checked. The branch's own commits are read the same
-way, so removing a generated row never excuses the loss of the same line in
-prose. An unterminated or nested block is malformed input, in the merge or in a
-commit of the branch, so the gate fails closed instead of silently passing it.
+generator's input is what matters. Two hand-written pages own generated
+islands: `docs/credits.md` (`<!-- credits:table ... -->` ...
+`<!-- credits:end -->` blocks) and `docs/usage/hardware-we-need.md`
+(`hardware-needs` blocks). Lines strictly between the markers are skipped,
+while the marker lines themselves and prose outside them stay checked. The
+branch's own commits are read the same way, so removing a generated row never
+excuses the loss of the same line in prose. An unterminated or nested block is
+malformed input, in the merge or in a commit of the branch, so the gate fails
+closed instead of silently passing it. A malformed block in a commit on the
+target has the same effect while that commit is in the 40-commit history
+window the gate reads; no target commit has one today, and the exit-2 failure
+clears only when the broken commit ages out of the window. Treated as
+generated, one report is lost on these pages: when a target commit adds one
+prose line and one generated row and a merge undoes both, `reverse-hunk` can
+fall below `MIN_EVIDENCE_LINES`; `rewind` still reports when the whole page
+reverts to an older blob.
 Conflict
 markers are never evidence — `0c494cca0` once left three in
 `core/src/feature/cuda/integer_vif_cuda.c`, and the PR that deleted them must

@@ -148,13 +148,12 @@ class Repo:
     def run(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
         """Invoke git with a fixed argv (never a shell) and return the result."""
         try:
-            proc = (
-                subprocess.run(  # noqa: S603 -- fixed argv list, no shell, no user string splicing
-                    [GIT, "-C", str(self.root), *args],
-                    capture_output=True,
-                    check=False,
-                    timeout=GIT_TIMEOUT_S,
-                )
+            proc = subprocess.run(  # noqa: S603 -- fixed argv list, no shell, no user string splicing
+                [GIT, "-C", str(self.root), *args],
+                # Bytes, not text: decoded below so a lone carriage return survives.
+                capture_output=True,
+                check=False,
+                timeout=GIT_TIMEOUT_S,
             )
         except subprocess.TimeoutExpired as exc:
             raise GitError(f"git {' '.join(args)} timed out after {GIT_TIMEOUT_S}s") from exc
