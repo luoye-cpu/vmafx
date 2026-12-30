@@ -24,6 +24,7 @@ for a usage error.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import signal
@@ -150,22 +151,30 @@ def _non_negative(value: str, option: str) -> int:
 
 
 def _worktree(config: list[str]) -> Path | None:
-    """The path from a hoisted `-C`, if any."""
+    """Resolve successive hoisted `-C` paths in the order Git applies them."""
+    worktree: Path | None = None
     for index in range(0, len(config) - 1, OPTION_VALUE_TOKENS):
-        if config[index] == "-C":
-            return Path(config[index + 1])
-    return None
+        if config[index] != "-C":
+            continue
+        path = Path(config[index + 1])
+        worktree = path if path.is_absolute() or worktree is None else worktree / path
+    return worktree
 
 
 def _clone_destination(arguments: list[str], worktree: Path | None) -> Path | None:
     """The explicit destination of a clone, if the caller supplied one."""
     positional: list[str] = []
     skip_value = False
+    after_separator = False
     for argument in arguments:
         if skip_value:
             skip_value = False
             continue
+        if after_separator:
+            positional.append(argument)
+            continue
         if argument == "--":
+            after_separator = True
             continue
         if argument.startswith("-"):
             if "=" not in argument and argument in CLONE_OPTIONS_WITH_VALUE:
@@ -201,35 +210,44 @@ def _remove_destination(destination: Path) -> None:
         shutil.rmtree(destination)
 
 
-def _start_clone(command: list[str]) -> subprocess.Popen[str]:
+def _empty_destination(destination: Path) -> None:
+    """Remove what a failed attempt wrote into an initially empty destination."""
+    for child in destination.iterdir():
+        _remove_destination(child)
+
+
+def _start_clone(command: list[str]) -> subprocess.Popen[bytes]:
     """Start one clone in its own process group so a timeout can stop children."""
-    kwargs: dict[str, object] = {"env": _clean_env()}
-    if os.name == "nt":
-        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    else:
-        kwargs["start_new_session"] = True
     # argv form, no shell; workflow-owned clone arguments.
-    return subprocess.Popen(command, **kwargs)  # noqa: S603  # nosec B603
+    if os.name == "nt":
+        return subprocess.Popen(  # noqa: S603  # nosec B603
+            command,
+            env=_clean_env(),
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        )
+    return subprocess.Popen(  # noqa: S603  # nosec B603
+        command,
+        env=_clean_env(),
+        start_new_session=True,
+    )
 
 
-def _kill_process_group(process: subprocess.Popen[str]) -> None:
+def _kill_process_group(process: subprocess.Popen[bytes]) -> None:
     """Terminate a timed-out clone and any helpers it spawned."""
     if os.name == "nt":
-        subprocess.run(  # noqa: S603  # nosec B603
-            ["taskkill", "/F", "/T", "/PID", str(process.pid)],
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        try:
+        taskkill = shutil.which("taskkill")
+        if taskkill is not None:
+            subprocess.run(  # noqa: S603  # nosec B603
+                [taskkill, "/F", "/T", "/PID", str(process.pid)],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        with contextlib.suppress(OSError):
             process.kill()
-        except OSError:
-            pass
         return
-    try:
+    with contextlib.suppress(ProcessLookupError):
         os.killpg(process.pid, KILL_SIGNAL)
-    except ProcessLookupError:
-        pass
 
 
 def _run_clone(command: list[str], timeout: int, attempt: int, attempts: int) -> int:
@@ -243,15 +261,23 @@ def _run_clone(command: list[str], timeout: int, attempt: int, attempts: int) ->
         return process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         _kill_process_group(process)
-        try:
-            process.wait()
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            process.wait(timeout=5)
         print(
             f"git_clone_retry: attempt {attempt} of {attempts} timed out after " f"{timeout}s",
             file=sys.stderr,
         )
         return 124
+    except BaseException:
+        _kill_process_group(process)
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            process.wait(timeout=5)
+        raise
+
+
+def _handle_sigterm(signum: int, _frame: object) -> None:
+    """Turn SIGTERM into an exception so _run_clone kills the clone group."""
+    raise SystemExit(128 + signum)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -270,21 +296,23 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     command = _clone_command(git, config, clone_args)
+    destination_existed = destination.exists()
+    destination_was_empty = destination.is_dir() and not any(destination.iterdir())
     status = 1
     for attempt in range(1, attempts + 1):
-        destination_existed = destination is not None and destination.exists()
         status = _run_clone(command, timeout, attempt, attempts)
         if status == 0:
             return 0
-        if destination is not None and not destination_existed and destination.exists():
-            try:
+        try:
+            if destination_was_empty:
+                _empty_destination(destination)
+            elif not destination_existed and destination.exists():
                 _remove_destination(destination)
-            except OSError as error:
-                print(
-                    f"git_clone_retry: cannot remove partial destination "
-                    f"{destination}: {error}",
-                    file=sys.stderr,
-                )
+        except OSError as error:
+            print(
+                f"git_clone_retry: cannot remove partial destination " f"{destination}: {error}",
+                file=sys.stderr,
+            )
         if attempt < attempts:
             pause = attempt * delay
             print(
@@ -302,4 +330,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    if hasattr(signal, "SIGTERM"):
+        with contextlib.suppress(OSError, ValueError):
+            signal.signal(signal.SIGTERM, _handle_sigterm)
     raise SystemExit(main())

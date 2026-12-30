@@ -9,6 +9,7 @@ import importlib.util
 import subprocess  # nosec B404 - CompletedProcess is the mock return type only.
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
@@ -26,7 +27,9 @@ class FakeProcess:
 
     pid = 4242
 
-    def __init__(self, status: int = 0, *, timeout: bool = False, action=None) -> None:
+    def __init__(
+        self, status: int = 0, *, timeout: bool = False, action: Callable[[], None] | None = None
+    ) -> None:
         self.status = status
         self.timeout = timeout
         self.action = action
@@ -36,7 +39,8 @@ class FakeProcess:
     def wait(self, timeout: float | None = None) -> int:
         self.wait_calls += 1
         if self.action is not None:
-            self.action()
+            action, self.action = self.action, None
+            action()
         if self.timeout and self.wait_calls == 1:
             raise subprocess.TimeoutExpired(["git"], timeout or 1)
         return self.status
@@ -156,7 +160,7 @@ class GitCloneRetryTests(unittest.TestCase):
         with (
             mock.patch.dict(
                 MODULE.os.environ,
-                {"GIT_DIR": "/tmp/leak", "GIT_WORK_TREE": "/tmp/leak", "KEEP_ME": "1"},
+                {"GIT_DIR": "leak", "GIT_WORK_TREE": "leak", "KEEP_ME": "1"},
                 clear=False,
             ),
             mock.patch.object(MODULE.subprocess, "Popen", return_value=FakeProcess(0)) as popen,
@@ -284,6 +288,81 @@ class GitCloneRetryTests(unittest.TestCase):
                 )
             self.assertEqual(len(attempts), 2)
             self.assertFalse(destination.exists())
+
+    def test_repeated_worktree_options_resolve_in_order(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            worktree = Path(temporary) / "work"
+            config = ["-C", str(worktree), "-C", "nested"]
+            self.assertEqual(MODULE._worktree(config), worktree / "nested")
+            self.assertEqual(
+                MODULE._clone_destination(["url", "dest"], MODULE._worktree(config)),
+                worktree / "nested" / "dest",
+            )
+
+    def test_destination_after_separator_is_positional(self) -> None:
+        self.assertEqual(MODULE._clone_destination(["url", "--", "-dest"], None), Path("-dest"))
+
+    def test_initially_empty_destination_is_cleaned_for_retry(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary) / "clone"
+            destination.mkdir()
+            calls: list[list[str]] = []
+
+            def start(command: list[str], **kwargs: object) -> FakeProcess:
+                calls.append(command)
+                if len(calls) == 1:
+                    partial = destination / "partial"
+                    partial.mkdir()
+                    (partial / "file").write_text("leftover", encoding="utf-8")
+                    return FakeProcess(1)
+                self.assertEqual(list(destination.iterdir()), [])
+                return FakeProcess(0)
+
+            with mock.patch.object(MODULE.subprocess, "Popen", side_effect=start):
+                self.assertEqual(
+                    MODULE.main(["--attempts=2", "--delay=0", "--", "url", str(destination)]),
+                    0,
+                )
+            self.assertEqual(len(calls), 2)
+            self.assertTrue(destination.is_dir())
+            self.assertEqual(list(destination.iterdir()), [])
+
+    def test_clone_starts_in_its_own_session(self) -> None:
+        process = FakeProcess(0)
+        with (
+            mock.patch.object(MODULE.os, "name", "posix"),
+            mock.patch.object(MODULE.subprocess, "Popen", return_value=process) as popen,
+        ):
+            self.assertIs(MODULE._start_clone(["git", "clone", "url", "dest"]), process)
+        self.assertTrue(popen.call_args.kwargs["start_new_session"])
+        with (
+            mock.patch.object(MODULE.os, "name", "nt"),
+            mock.patch.object(MODULE.subprocess, "Popen", return_value=process) as popen,
+        ):
+            MODULE._start_clone(["git", "clone", "url", "dest"])
+        self.assertEqual(
+            popen.call_args.kwargs["creationflags"],
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        )
+
+    def test_cancellation_kills_process_group(self) -> None:
+        def interrupt() -> None:
+            raise KeyboardInterrupt
+
+        process = FakeProcess(0, action=interrupt)
+        with (
+            mock.patch.object(MODULE.subprocess, "Popen", return_value=process),
+            mock.patch.object(MODULE, "_kill_process_group") as kill_group,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            MODULE.main(["--attempts=2", "--delay=0", "--", "url", "dest"])
+        kill_group.assert_called_once_with(process)
+        self.assertEqual(process.wait_calls, 2)
+
+    def test_sigterm_handler_raises_system_exit(self) -> None:
+        with self.assertRaises(SystemExit) as caught:
+            MODULE._handle_sigterm(15, None)
+        self.assertEqual(caught.exception.code, 143)
 
     def test_clone_option_values_are_not_mistaken_for_the_destination(self) -> None:
         self.assertEqual(
