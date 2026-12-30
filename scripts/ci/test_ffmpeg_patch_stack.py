@@ -197,6 +197,26 @@ class BashInputsLineEndings(unittest.TestCase):
         self.assertEqual(result.stdout.splitlines(), [f"{path}: eol: lf" for path in paths])
 
 
+class BashSelection(unittest.TestCase):
+    """WSL's System32/WindowsApps bash stubs cannot run the series script."""
+
+    def test_skips_wsl_stubs_and_picks_posix_bash(self) -> None:
+        self.assertEqual(
+            STACK.select_bash(
+                [r"C:\Windows\System32\bash.exe", r"C:\Program Files\Git\bin\bash.exe"]
+            ),
+            r"C:\Program Files\Git\bin\bash.exe",
+        )
+
+    def test_all_wsl_candidates_are_refused(self) -> None:
+        self.assertIsNone(
+            STACK.select_bash([r"C:\Windows\System32\bash.exe", r"C:\store\WindowsApps\bash.exe"])
+        )
+
+    def test_case_insensitive_stub_detection(self) -> None:
+        self.assertIsNone(STACK.select_bash([r"C:\WINDOWS\SYSTEM32\bash.exe"]))
+
+
 class SharedSeriesTimeoutDerivation(unittest.TestCase):
     """Verify shared-series wrapper timeout derivation in ffmpeg_patch_stack.py."""
 
