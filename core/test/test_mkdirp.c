@@ -1105,11 +1105,12 @@ static char *test_strerror_portable_no_buffer(void)
 static char *check_strerror_cut(const char *full, char *cut)
 {
     fill_bytes(cut, 8, 'x');
-    const char *short_text = vmaf_strerror_portable(ENOENT, cut, 4);
     const int cut_ok = strncmp(cut, full, 3) == 0 && cut[3] == '\0';
 #if defined(_MSC_VER)
+    const char *short_text = vmaf_strerror_portable(ENOENT, cut, 4);
     const int fallback_ok = strcmp(short_text, "unknown error") == 0;
 #else
+    (void)vmaf_strerror_portable(ENOENT, cut, 4);
     const int fallback_ok = 0;
 #endif
     const int tail_untouched = memcmp(cut + 4, "xxxx", 4) == 0;
