@@ -61,3 +61,6 @@ dae0d43e4e16e0253ffe33314dc6368cec3056c2	in-fork	core/test/test_integer_adm_simd
 5e57ae014f859a6b04bd1b2a1cfc44ab26fc6c35	in-fork	ADR-1413: cvttpd truncation in every decouple gain path (avx512.c L459, avx2.c L224)
 f023d6e6d9c41b2b359c0bd1c820ab18cea887b9	not-applicable	compat/msvc/stdatomic.h removed (c66e4780f); MSVC native stdatomic
 5c15b0f12740e5e7324e8bcf13b60065f861e415	in-fork	core/src/output.cpp uses >= at the feature-vector capacity guard (ADR-0606)
+5b7c336980dc613768bbed43d2eb0c4429f984f2	ported	#3828
+2ac25352d871ec082f157382d5d09c23398ffb26	ported	#3828
+cf677baaa039723876fff8c2677164f25102e684	in-fork	#1601 (aaa1d97fd); std::min/std::max part not-applicable (fork keeps libsvm's own min/max on purpose: tie/NaN return order would change training results)
