@@ -15,7 +15,7 @@ paths:
   - Dockerfile*
   - Containerfile.vmafx
   - dev/Containerfile
-  - docker/*Dockerfile*
+  - docker/**/*Dockerfile*
   - mcp-server/vmaf-mcp/Dockerfile
   - .pre-commit-config.yaml
   - scripts/ci/tests/test_*suite*.py
