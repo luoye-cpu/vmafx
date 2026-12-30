@@ -17,13 +17,13 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext, redirect_stdout
 from io import StringIO
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from scripts.ci import ffmpeg_shared_series_fixture as shared_series
-from scripts.lib.safe_subprocess import CommandResult
+from scripts.lib.safe_subprocess import CommandResult, TextCommandResult
 from scripts.lib.safe_subprocess import run as run_command
 from scripts.lib.scratch_program import remove_file, remove_tree, walk_tree
 from scripts.lib.test_scratch_program import windows_rmtree
@@ -42,6 +42,7 @@ MAINTENANCE_SETTINGS = (
     "maintenance.autoDetach=false",
 )
 _MAX_FIXTURE_ENTRIES = 128
+REPLAY_TEXT_SETTINGS = ("core.autocrlf=false", "core.eol=lf")
 
 
 def remove_fixture_objects(objects: Path) -> None:
@@ -215,6 +216,72 @@ class BashSelection(unittest.TestCase):
 
     def test_case_insensitive_stub_detection(self) -> None:
         self.assertIsNone(STACK.select_bash([r"C:\WINDOWS\SYSTEM32\bash.exe"]))
+
+
+class PosixBashOnWindows(unittest.TestCase):
+    """The Windows branch must resolve a real bash.exe without calling shutil.which."""
+
+    def test_uses_first_bash_exe_on_path(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        candidate = bin_dir / "bash.exe"
+        candidate.write_text("#!/bin/sh\n", encoding="utf-8")
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.dict(
+                os.environ,
+                {
+                    "PATH": str(bin_dir),
+                    "ProgramFiles": "",
+                    "ProgramFiles(x86)": "",
+                    "LocalAppData": "",
+                },
+            ),
+        ):
+            self.assertEqual(STACK.posix_bash(), str(candidate.resolve(strict=True)))
+
+    def test_falls_back_to_program_files_git_bash(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        program_files = root / "ProgramFiles"
+        candidate = program_files / "Git" / "usr" / "bin" / "bash.exe"
+        candidate.parent.mkdir(parents=True)
+        candidate.write_text("#!/bin/sh\n", encoding="utf-8")
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.dict(
+                os.environ,
+                {
+                    "PATH": "",
+                    "ProgramFiles": str(program_files),
+                    "ProgramFiles(x86)": "",
+                    "LocalAppData": "",
+                },
+            ),
+        ):
+            self.assertEqual(STACK.posix_bash(), str(candidate.resolve(strict=True)))
+
+
+class ReceiptPathSeparators(unittest.TestCase):
+    """The receipt's changed list is platform-stable POSIX paths."""
+
+    def test_changed_receipt_uses_posix_separators(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        repo = root / "repo"
+        path = repo / "ffmpeg-patches" / "README.md"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"old\n")
+        receipt: dict[str, object] = {}
+        with (
+            patch.object(
+                Path,
+                "relative_to",
+                return_value=PureWindowsPath("ffmpeg-patches/README.md"),
+            ),
+            self.assertRaisesRegex(ValueError, "drift"),
+        ):
+            STACK.settle_updates(repo, {path: b"new\n"}, False, receipt)
+        self.assertEqual(receipt["changed"], ["ffmpeg-patches/README.md"])
 
 
 class SharedSeriesTimeoutDerivation(unittest.TestCase):
@@ -400,12 +467,14 @@ class UpstreamBlobLineEndings(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
 
-    def git(self, path: Path, *args: str, check: bool = True) -> CommandResult:
+    def git(self, path: Path, *args: str, check: bool = True) -> TextCommandResult:
         """Fixture Git with isolated configuration; text capture strips CR."""
         git = shutil.which("git")
         self.assertIsNotNone(git)
         assert git is not None
-        return fixture_git(path, *args, check=check, text=True, assert_not_none=git)
+        result = fixture_git(path, *args, check=check, text=True, assert_not_none=git)
+        assert isinstance(result, TextCommandResult)
+        return result
 
     def replay_am(self, blob: bytes) -> tuple[bool, str]:
         """Apply a CR-free patch to an upstream whose sample blob is *blob*."""
@@ -739,13 +808,17 @@ class RealReplay(unittest.TestCase):
         self.assertIn(f"FFmpeg patch stack FAILED: {receipt['error']}\n", stdout)
         self.assertIn(f"Diagnostics: {report}", stdout)
 
-    def test_replay_prefix_disables_automatic_git_maintenance(self) -> None:
-        """Prevent automatic Git writers from racing disposable checkout removal."""
+    def test_replay_prefix_pins_lf_text_and_disables_automatic_maintenance(self) -> None:
+        """Keep replay on LF text and prevent automatic Git writers racing cleanup."""
         prefix = STACK.Replay(self.root / "checkout", self.output).prefix
         settings = [prefix[index + 1] for index, flag in enumerate(prefix) if flag == "-c"]
         self.assertCountEqual(
-            [setting for setting in settings if setting.startswith(("gc.", "maintenance."))],
-            MAINTENANCE_SETTINGS,
+            [
+                setting
+                for setting in settings
+                if setting.startswith(("gc.", "maintenance.", "core.autocrlf", "core.eol"))
+            ],
+            MAINTENANCE_SETTINGS + REPLAY_TEXT_SETTINGS,
         )
 
     def test_network_failure_is_failure_and_preserves_files(self) -> None:
@@ -1317,7 +1390,7 @@ class SharedSeriesReplay(RealReplay):
         def observe_shared_series(command: list[str], **kwargs: object) -> object:
             if command[1:2] == [str(STACK.SHARED_SERIES_SCRIPT)]:
                 checkout = Path(command[-1])
-                for setting in MAINTENANCE_SETTINGS:
+                for setting in MAINTENANCE_SETTINGS + REPLAY_TEXT_SETTINGS:
                     key, value = setting.split("=", 1)
                     configured = self.git(checkout, "config", "--local", "--get", key)
                     self.assertEqual(configured.strip(), value)

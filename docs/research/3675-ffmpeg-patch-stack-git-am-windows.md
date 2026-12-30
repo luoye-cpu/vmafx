@@ -50,9 +50,10 @@ the evidence supports:
 5. `apply_shared_series()` ran the first `bash.exe` on `PATH`; a stock Windows host
    resolves that to the System32/WindowsApps WSL launcher, which cannot run the
    Windows-path helper and emits UTF-16 diagnostics that fail UTF-8 decoding.
-   `posix_bash()` now skips those stubs, prefers Git for Windows' bundled bash, and
-   the disposable replay and shared-series Git config pin `core.autocrlf=false` and
-   `core.eol=lf`.
+   `posix_bash()` now takes the first usable `bash.exe` from `PATH` (skipping the
+   System32/WindowsApps stubs) and falls back to Git for Windows' `bin`/`usr/bin`
+   locations, while the disposable replay and shared-series Git config pin
+   `core.autocrlf=false` and `core.eol=lf`.
 
 After the fixes the whole `test_ffmpeg_patch_stack.py` file passes on Windows under
 CPython 3.14.11 (135 passed, 2 host-dependent skips, 0 failed), so the maintainer's
@@ -104,13 +105,13 @@ hint: Use 'git am --show-current-patch=diff' to see the failed patch
 
 `test_conflicting_release_preserves_every_input` still passes by coincidence (it
 expects a `CONFLICT` for unrelated content reasons); the other 18 `RealReplay`
-failures and all `SharedSeriesReplay` replay failures are this mechanism. The full
-failure list is preserved in the branch NOTES (`worktrees/_r54/3675/NOTES.md` points
-at the archived probe output).
+failures and all `SharedSeriesReplay` replay failures are this mechanism. The
+CRLF-versus-LF blob contrast is reproduced offline by
+`UpstreamBlobLineEndings.test_crlf_blobs_conflict_and_lf_blobs_apply`.
 
 ### 3. The decisive experiment: blob endings x patch endings
 
-A standalone probe (`probe_matrix.py`, archived outside the worktree) replayed the
+A standalone probe (not checked into the repository) replayed the
 script's exact environment — fresh `git init`, `GIT_CONFIG_NOSYSTEM=1`,
 `GIT_CONFIG_GLOBAL=devnull`, `core.hooksPath=/dev/null`, `--depth=1` fetch of a
 fixture tag, `switch --detach`, `git am --3way <patch>` — against every combination

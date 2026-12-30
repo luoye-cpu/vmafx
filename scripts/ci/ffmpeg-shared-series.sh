@@ -149,9 +149,9 @@ load_config() {
 sha256_of() { # sha256_of FILE
   local digest
   if command -v sha256sum >/dev/null 2>&1; then
-    digest="$(sha256sum "$1" | cut -d' ' -f1)"
+    digest="$(sha256sum "$1" | cut -d' ' -f1)" || return
   elif command -v shasum >/dev/null 2>&1; then
-    digest="$(shasum -a 256 "$1" | cut -d' ' -f1)"
+    digest="$(shasum -a 256 "$1" | cut -d' ' -f1)" || return
   else
     die 2 "sha256sum or shasum is required"
   fi
