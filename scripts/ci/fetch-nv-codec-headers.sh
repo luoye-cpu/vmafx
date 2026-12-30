@@ -73,10 +73,13 @@ if [ -z "$fetched" ]; then
 fi
 
 if ! git -C "$dest" -c advice.detachedHead=false checkout -q FETCH_HEAD; then
-  echo "fetch-nv-codec-headers: checkout of the pinned commit failed" >&2
+  echo "fetch-nv-codec-headers: checkout of $commit in $dest failed" >&2
   exit 1
 fi
-head=$(git -C "$dest" rev-parse HEAD)
+if ! head=$(git -C "$dest" rev-parse HEAD); then
+  echo "fetch-nv-codec-headers: cannot read the checked-out commit in $dest" >&2
+  exit 1
+fi
 if [ "$head" != "$commit" ]; then
   echo "fetch-nv-codec-headers: $fetched gave $head, not $commit" >&2
   exit 1
