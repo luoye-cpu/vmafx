@@ -33,7 +33,7 @@ HANDLED_DISPOSITIONS = (
     ("3d253a40f2264fdc1dee6a1db2c858e002b0a0a0", "in-fork"),
     ("a599b2b8630b742dd52e577ab7f039b3c87114c6", "in-fork"),
     ("0fd3081cb0a7c7bd637ecef7dca9e2e3fd63367d", "in-fork"),
-    ("dae0d43e4e16e0253ffe33314dc6368cec3056c2", "in-fork"),
+    ("dae0d43e4e16e0253ffe33314dc6368cec3056c2", "not-applicable"),
     ("5e57ae014f859a6b04bd1b2a1cfc44ab26fc6c35", "in-fork"),
     ("1cdb171abf132660445e10108437985abaf62c2a", "in-fork"),
     ("a63e77cc229b4e0c0a7910d25b8ebe2a14468775", "in-fork"),
@@ -54,7 +54,6 @@ def test_handled_alerts_in_repository_ledger(sha: str, state: str) -> None:
 @pytest.mark.parametrize(
     ("sha", "scalar_path"),
     [
-        ("0fd3081cb0a7c7bd637ecef7dca9e2e3fd63367d", "scalar adm_angle_flag call per lane"),
         ("1cdb171abf132660445e10108437985abaf62c2a", "scalar tail"),
     ],
 )

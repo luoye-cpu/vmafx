@@ -79,11 +79,9 @@ recording a disposition prevents another alert but does not close an existing
 issue. Do not add a row for a port that is still in flight.
 
 Keep result parity separate from performance parity in both the ledger and
-the pull request summary. For example, `0fd3081cb0a7` has matching ADM results
-but the fork keeps a scalar `adm_angle_flag` call per lane; its upstream
-speed-up was not taken. For `1cdb171abf13`, the last-column fix is present but
-the fork keeps a scalar tail, not the upstream masked-remainder speed change.
-The reviewed explanations live in
+the pull request summary. For example, `1cdb171abf13` has the last-column fix
+present but the fork keeps a scalar tail, not the upstream masked-remainder
+speed change. The reviewed explanations live in
 `scripts/upstream-watcher/netflix-dispositions.tsv`; do not replace them with
 claims that the upstream optimizations were ported.
 
