@@ -549,9 +549,16 @@ class SkipInvariantsModeTests(_FixtureTree, unittest.TestCase):
         while the run still logs a pass, so every automation surface that
         could invoke the gate is scanned for the flag — the workflows, the
         composite actions under .github/actions/ (review of PR #3461), the
-        pre-commit config and the lefthook config.
+        pre-commit config, the lefthook config, the PR-body gate runner and
+        the Makefile. A named file that is gone fails: a renamed surface must
+        be renamed here too, not dropped from the scan.
         """
-        surfaces: list[Path] = [ROOT / ".pre-commit-config.yaml", ROOT / "lefthook.yml"]
+        surfaces: list[Path] = [
+            ROOT / ".pre-commit-config.yaml",
+            ROOT / "lefthook.yml",
+            ROOT / "Makefile",
+            ROOT / "scripts" / "ci" / "pr-body-gates.sh",
+        ]
         workflows = ROOT / ".github" / "workflows"
         if workflows.is_dir():
             surfaces.extend(sorted(p for p in workflows.iterdir() if p.suffix in (".yml", ".yaml")))
@@ -559,9 +566,8 @@ class SkipInvariantsModeTests(_FixtureTree, unittest.TestCase):
         if actions.is_dir():
             surfaces.extend(sorted(actions.glob("*/action.y*ml")))
         for path in surfaces:
-            if not path.is_file():
-                continue
             with self.subTest(surface=str(path.relative_to(ROOT))):
+                self.assertTrue(path.is_file(), "automation surface is gone")
                 self.assertNotIn(
                     self.FLAG,
                     path.read_text(encoding="utf-8"),

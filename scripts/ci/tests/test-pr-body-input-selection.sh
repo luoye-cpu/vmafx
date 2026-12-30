@@ -465,6 +465,30 @@ fi
 
 echo "--- planted hangs (issue #3457): the HUNG verdict stays armed ---"
 
+# expect_hung_failure <name> <HUNG-text> <snippet> <budget> [rerun-budget]
+#
+# run_case with a numeric expectation, as every real case has, must FAIL on a
+# hang. The counters are put back afterwards, so the planted failure does not
+# count for this file.
+expect_hung_failure() {
+  local name="$1" text="$2" snippet="$3" budget="$4" rerun_budget="${5:-}"
+  local passed_before="${pass_count}" failed_before="${fail_count}" passed=0 failed=0
+  run_case 0 "planted" "${snippet}" "${budget}" "${rerun_budget}" >"${work}/planted-output.txt"
+  passed=$((pass_count - passed_before))
+  failed=$((fail_count - failed_before))
+  pass_count="${passed_before}"
+  fail_count="${failed_before}"
+  if [ "${passed}" -eq 0 ] && [ "${failed}" -eq 1 ] &&
+    grep -qF -- "FAIL: planted — HUNG (${text}" "${work}/planted-output.txt"; then
+    pass "${name}"
+  else
+    fail "${name}"
+    echo "----- captured output -----"
+    cat "${work}/planted-output.txt"
+    echo "---------------------------"
+  fi
+}
+
 # A gate that blocks must be reported as HUNG, never as a slow pass. Four
 # planted shapes, all through run_case's own "hung" expectation so the
 # verdict and the real cases share one code path, at 2 s / 4 s budgets —
@@ -493,6 +517,14 @@ run_case hung "planted: a gate that prints the decision line and then blocks on 
 
 run_case 0 "planted: a slow gate that decided and then completes passes on the re-run" \
   "echo 'planted-gate: PR body from empty (closed stdin), diff from env'; sleep 5" 4
+
+expect_hung_failure "planted: a hang before the PR-body line fails a case that expects an exit code" \
+  "killed at 2 s before the PR-body line" \
+  "sleep 30 2>/dev/null | bash -c 'PR_BODY=\"\$(cat 2>/dev/null)\"'" 2
+
+expect_hung_failure "planted: a hang after the PR-body line fails a case that expects an exit code" \
+  "killed again at 4 s after the PR-body decision" \
+  "echo 'planted-gate: PR body from empty (closed stdin), diff from env'; sleep 90 2>/dev/null | cat" 2 4
 
 probe_code=0
 # shellcheck disable=SC2016  # the planted snippet must reach the probe unexpanded

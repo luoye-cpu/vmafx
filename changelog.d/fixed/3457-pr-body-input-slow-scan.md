@@ -8,11 +8,11 @@
   intersection verdict run exactly as a full pass — and the selection test passes it in
   every surface case, so its hang budget (raised to 120 s in #3679) measures the fd-0 decision, not the scans;
   CI never passes the flag, which the gate's python suite pins against every workflow,
-  composite action, `.pre-commit-config.yaml` and `lefthook.yml`. `run_case` keeps the
+  composite action, `.pre-commit-config.yaml`, `lefthook.yml`, `scripts/ci/pr-body-gates.sh` and the `Makefile`. `run_case` keeps the
   hang verdict honest: a 124 whose output carries the gate's `PR body from ...` line
   decided fd 0 inside the budget, so the case is re-run once with twice the budget and
   judged on its verdict — a slow case that completes passes, a second timeout is still
-  HUNG — and a 124 without the line never reached the decision and is HUNG outright.
+  HUNG — and a 124 without the line stopped before it, at the decision or in the diff, and is HUNG outright.
   Planted cases keep the verdict armed: a gate blocked on a silent stdin (portable), one
   that prints the decision line and then blocks, a slow one that must pass on the re-run, and, where the platform hangs instead
   of reporting EBADF, the exact pre-fix closed-fd-0 `PR_BODY="$(cat)"` repro.

@@ -3,7 +3,7 @@ paths:
   - scripts/ci/tests/test-pr-body-input-selection.sh
   - scripts/ci/ffmpeg-patches-surface-check.sh
   - scripts/ci/tests/test_ffmpeg_patches_surface_check.py
-invariant: Tree checks run in hook (--surface-only) + CI; scan failure or zero docs fails closed; bash 3.2 safe.
+invariant: Tree checks: hook (--surface-only) + CI; scan failure, zero docs fail closed; bash 3.2 safe.
 area: gates
 ---
 <!-- markdownlint-disable MD013 MD060 -->
