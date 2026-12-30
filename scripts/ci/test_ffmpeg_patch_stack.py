@@ -261,6 +261,26 @@ class PosixBashOnWindows(unittest.TestCase):
         ):
             self.assertEqual(STACK.posix_bash(), str(candidate.resolve(strict=True)))
 
+    def test_falls_back_to_local_appdata_programs_git_bash(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        local_app_data = root / "LocalAppData"
+        candidate = local_app_data / "Programs" / "Git" / "bin" / "bash.exe"
+        candidate.parent.mkdir(parents=True)
+        candidate.write_text("#!/bin/sh\n", encoding="utf-8")
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.dict(
+                os.environ,
+                {
+                    "PATH": "",
+                    "ProgramFiles": "",
+                    "ProgramFiles(x86)": "",
+                    "LocalAppData": str(local_app_data),
+                },
+            ),
+        ):
+            self.assertEqual(STACK.posix_bash(), str(candidate.resolve(strict=True)))
+
 
 class ReceiptPathSeparators(unittest.TestCase):
     """The receipt's changed list is platform-stable POSIX paths."""

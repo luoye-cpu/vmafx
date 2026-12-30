@@ -125,10 +125,13 @@ def posix_bash() -> str:
     for variable in ("ProgramFiles", "ProgramFiles(x86)", "LocalAppData"):
         base = os.environ.get(variable)
         if base:
-            root = Path(base) / "Git"
-            candidates.extend(
-                [str(root / "bin" / "bash.exe"), str(root / "usr" / "bin" / "bash.exe")]
-            )
+            roots = [Path(base) / "Git"]
+            if variable == "LocalAppData":
+                roots.append(Path(base) / "Programs" / "Git")
+            for root in roots:
+                candidates.extend(
+                    [str(root / "bin" / "bash.exe"), str(root / "usr" / "bin" / "bash.exe")]
+                )
     for candidate in candidates:
         if not Path(candidate).is_file():
             continue

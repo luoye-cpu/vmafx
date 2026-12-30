@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 import tempfile
@@ -476,8 +477,12 @@ class SharedSeriesFallbackTest(unittest.TestCase):
         self.assertIn("fetched", res.stderr)
 
     def test_posix_path_invokes_cygpath(self) -> None:
-        """Verify fetch normalises its cache directory through cygpath when available."""
+        """Verify fetch normalises and uses the cache directory cygpath returns."""
         log = self.temp_dir / "cygpath.log"
+        converted_cache = self.temp_dir / "converted_cygpath_cache"
+        converted_cache.mkdir()
+        drive, tail = os.path.splitdrive(converted_cache.resolve().as_posix())
+        converted_posix = f"/{drive[0].lower()}{tail}" if drive else tail
         self.write_stub_tool(
             "cygpath",
             "#!/usr/bin/env python3\n"
@@ -485,16 +490,21 @@ class SharedSeriesFallbackTest(unittest.TestCase):
             "import os, sys\n"
             "from pathlib import Path\n"
             "Path(os.environ['CYGPATH_LOG']).write_text(' '.join(sys.argv[1:]) + '\\n', encoding='utf-8')\n"
-            "print(sys.argv[-1])\n",
+            "print(os.environ['CYGPATH_CONVERTED_CACHE'])\n",
         )
         dest = self.temp_dir / "dest_cygpath"
         res = self.run_script(
             "fetch",
             str(dest),
-            extra_env={"CURL_STUB_MODE": "ok", "CYGPATH_LOG": str(log)},
+            extra_env={
+                "CURL_STUB_MODE": "ok",
+                "CYGPATH_LOG": str(log),
+                "CYGPATH_CONVERTED_CACHE": converted_posix,
+            },
         )
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertTrue((dest / "series.txt").exists())
+        self.assertTrue((converted_cache / self.tarball_path.name).is_file())
         self.assertTrue(log.exists())
         self.assertTrue(log.read_text(encoding="utf-8").startswith("-u "))
 
