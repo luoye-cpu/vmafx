@@ -150,8 +150,9 @@ style of `scripts/release/check_glibc_floor.py`) reads each staged artifact
 and fails on: ELF type EXEC; an executable without the PIE flag (a shared
 object declares a SONAME and is exempt); missing PT_GNU_RELRO; RELRO without
 BIND_NOW; no `__stack_chk_fail` import; no `__*_chk` import; a DT_RPATH; or
-any RPATH/RUNPATH entry that is not `$ORIGIN`-relative or that contains
-`..` (the Meson build-tree `$ORIGIN/../src` and absolute build-directory
+any RPATH/RUNPATH entry that is not `$ORIGIN`-relative, contains
+`..`, or is empty (the loader treats an empty entry after `:` as the current
+directory; the Meson build-tree `$ORIGIN/../src` and absolute build-directory
 entries are rejected). It is wired as a supply-chain release step beside the
 glibc-floor check, for both bundle architectures.
 
@@ -168,17 +169,41 @@ shared library). It skips where those tools are absent, like
 The flags change the generated code of every feature extractor, so the score
 parity gates must be re-run on a hardened build before merge; these run in
 CI on the Linux runners and cannot be produced locally on this Windows
-checkout. The PR body requests:
+checkout. The normal `netflix-golden` job configures Meson **without**
+`--native-file`, so a green result from the normal development lane does not
+establish hardened-build parity. The PR body requests evidence from the
+following runs, keeping the normal development lane unchanged:
 
-1. **Netflix golden gate** — the merge train's golden-data job builds the
-   CPU core and compares the pooled `vmaf` mean against the preserved
-   Netflix pins (ADR-0024/ADR-1828). Requested evidence: green run of the
-   golden gate job on this branch; the pooled mean and the per-twin deltas
-   quoted in the PR body.
-2. **Exact-twin comparison** — `scripts/ci/exact_twin_matrix.py` /
-   `twin-drift-check.sh` against the unhardened master build. Requested
-   evidence: zero drift on every twin pair (the twins compare extractor
-   outputs, which the stack protector and fortified calls must not move).
+1. **Hardened Netflix golden gate** — a separate golden invocation that
+   configures the same options as the `netflix-golden` job
+   (`.github/workflows/tests-and-quality-gates.yml`) plus
+   `--native-file core/native/release-hardening.ini`, builds `tools/vmaf`,
+   and runs `QualityRunnerTest::test_run_vmaf_runner`,
+   `QualityRunnerTest::test_run_vmaf_runner_checkerboard` and
+   `scripts/ci/run-hdr-golden-pins.sh` against that hardened build. For
+   example, set up `build-golden-hardened` with `core/native/release-hardening.ini`
+   in the Meson command line and run the three golden checks with
+   `VMAF_BUILD_DIR` pointing at that build; confirm the profile was loaded
+   (the checker accepts the built `tools/vmaf`). Requested evidence: green
+   run of this hardened golden invocation; the pooled `vmaf` mean and the
+   per-twin deltas quoted in the PR body.
+2. **Hardened exact-twin invocation** — the existing single-binary twin
+   matrix, run with the hardened build on a device host:
+   `python3 scripts/ci/exact_twin_matrix.py --vmaf-binary build-golden-hardened/tools/vmaf --backends cuda`
+   (or `sycl` / `hip`). It compares CPU and GPU outputs from that one
+   binary. Requested evidence: zero drift on every twin pair.
+   `scripts/ci/twin-drift-check.sh` is a source-twin/build-file reference
+   gate and does not compare extractor outputs; it is not part of this
+   numerical evidence.
+3. **Hardened-versus-unhardened two-build score comparison** — separately
+   rebuild the same source with the same compiler and Meson options without
+   `--native-file core/native/release-hardening.ini` (the unhardened baseline
+   build), then run the same golden pair through both built `tools/vmaf`
+   binaries and compare the resulting frame/pooled score outputs. The paired
+   runs are the comparison: `exact_twin_matrix.py` accepts only one binary,
+   so no existing single script performs this cross-build comparison.
+   Requested evidence: zero per-frame/pooled score drift between the
+   hardened and unhardened builds, with the compared outputs attached.
 
 ## Per-frame cost measurement plan (CI evidence)
 

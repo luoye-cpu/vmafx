@@ -56,6 +56,17 @@ def test_the_linux_wheel_build_passes_the_release_profile() -> None:
     assert 'cmd.append(str(root / "core" / "native" / "release-hardening.ini"))' in text
 
 
+def test_the_supply_chain_workflow_runs_the_hardening_checker() -> None:
+    text = (ROOT / ".github/workflows/supply-chain.yml").read_text(encoding="utf-8")
+    assert "python3 scripts/release/check_release_hardening.py" in text
+    assert "artifacts/vmaf artifacts/libvmaf.so* artifacts/libvmafx.so*" in text
+
+
+def test_the_production_image_removes_the_staged_cli_run_path() -> None:
+    text = (ROOT / "docker/Dockerfile.production").read_text(encoding="utf-8")
+    assert "patchelf --remove-rpath /dist/bin/vmaf" in text
+
+
 def test_the_vmaf_executable_is_position_independent() -> None:
     text = (ROOT / "core/tools/meson.build").read_text(encoding="utf-8")
     target = re.search(r"(?ms)^vmaf = executable\(\n(.*?)^\)", text)

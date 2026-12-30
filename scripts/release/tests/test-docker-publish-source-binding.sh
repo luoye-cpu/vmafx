@@ -113,6 +113,41 @@ def check_profile_overlays() -> None:
 
 
 
+def check_reusable_profile_overlay() -> None:
+    """The reusable build job overlays the profile when any caller's Dockerfile needs it."""
+    _, called = (root / IMAGE_WORKFLOW).read_text(encoding="utf-8").split("\njobs:\n", maxsplit=1)
+    build = job_block(called, "build")
+    if "          file: ${{ inputs.file }}\n" not in build:
+        raise AssertionError(f"{IMAGE_WORKFLOW}: build does not build the caller's file input")
+    needed = [
+        job
+        for job, (dockerfile, _stage, _source) in IMAGE_CALLERS.items()
+        if uses_profile(dockerfile)
+    ]
+    if not needed:
+        raise AssertionError(f"{IMAGE_WORKFLOW}: no caller Dockerfile uses {HARDENING_PROFILE}")
+    if not any(HARDENING_PROFILE in paths for paths in overlays(build)):
+        raise AssertionError(
+            f"{IMAGE_WORKFLOW}: build overlay lacks {HARDENING_PROFILE} "
+            f"(needed by {', '.join(needed)})"
+        )
+    print(f"PASS: {IMAGE_WORKFLOW} overlays the hardening profile for {len(needed)} callers")
+
+
+def check_oneapi_overlay() -> None:
+    """The oneAPI production job overlays the build script its Dockerfile runs."""
+    relative_path = ".github/workflows/docker-publish-production.yml"
+    text = (root / relative_path).read_text(encoding="utf-8")
+    _, jobs_text = text.split("\njobs:\n", maxsplit=1)
+    block = job_block(jobs_text, "build-oneapi")
+    if not any("scripts/ci/build-oneapi-libvmaf.sh" in paths for paths in overlays(block)):
+        raise AssertionError(
+            f"{relative_path}: build-oneapi recovery overlay lacks "
+            "scripts/ci/build-oneapi-libvmaf.sh"
+        )
+    print(f"PASS: {relative_path} overlays the oneAPI build script")
+
+
 def overlays(block: str) -> list[list[str]]:
     """The paths of every `git checkout FETCH_HEAD --` in a job, continuations joined."""
     return [
@@ -165,6 +200,8 @@ def job_block(jobs_text: str, job_prefix: str) -> str:
 
 
 check_profile_overlays()
+check_reusable_profile_overlay()
+check_oneapi_overlay()
 
 for relative_path, build_jobs in workflows.items():
     text = (root / relative_path).read_text(encoding="utf-8")

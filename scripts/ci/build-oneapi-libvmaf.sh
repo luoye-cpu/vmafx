@@ -21,6 +21,9 @@ jobs="${VMAF_BUILD_JOBS:-4}"
 export ONEAPI_ROOT="${oneapi_root}"
 export PATH="${oneapi_root}/compiler/latest/bin:${PATH}"
 
+# The SYCL runtime files libvmaf loads, from this compiler's installation and
+# its credist.txt (the Redistributables of the Intel EULA for Developer Tools,
+# 2.1.D), go to the image with their licence texts; the compiler stays in the builder.
 if ! command -v patchelf >/dev/null; then
   echo "ERROR: patchelf is required to clear the staged CLI's build-tree RUNPATH; the builder stages install it" >&2
   exit 1

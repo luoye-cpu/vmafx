@@ -142,7 +142,7 @@ def _check_runpaths(dynamic: str) -> str | None:
         for raw_entry in runpath.split(":"):
             entry = raw_entry.strip()
             if not entry:
-                continue
+                return "RUNPATH contains an empty entry (the loader treats it as the current directory)"
             if ".." in entry:
                 return f"RUNPATH entry escapes its directory: [{entry}]"
             if not ORIGIN_RELATIVE_RE.match(entry):

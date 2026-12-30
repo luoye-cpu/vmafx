@@ -243,6 +243,19 @@ def test_rejects_an_absolute_run_path_entry(tmp_path: Path) -> None:
     assert problem == "RUNPATH entry is not $ORIGIN-relative: [/build/src]"
 
 
+def test_accepts_an_absent_run_path(tmp_path: Path) -> None:
+    problem = _check_with(_stub(pie=True, runpath=None), tmp_path / "vmaf")
+    assert problem is None
+
+
+def test_rejects_empty_run_path_components(tmp_path: Path) -> None:
+    for runpath in ("$ORIGIN:", ":$ORIGIN", "$ORIGIN::", "$ORIGIN:$ORIGIN:"):
+        problem = _check_with(_stub(pie=True, runpath=runpath), tmp_path / "vmaf")
+        assert problem == (
+            "RUNPATH contains an empty entry (the loader treats it as the current directory)"
+        )
+
+
 def test_rejects_a_run_path_with_one_bad_entry_among_good_ones(tmp_path: Path) -> None:
     problem = _check_with(_stub(pie=True, runpath="$ORIGIN:$ORIGIN/../lib"), tmp_path / "vmaf")
     assert problem is not None
