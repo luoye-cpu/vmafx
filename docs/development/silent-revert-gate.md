@@ -89,13 +89,22 @@ branch's own commits are read the same way, so removing a generated row never
 excuses the loss of the same line in prose. An unterminated or nested block is
 malformed input, in the merge or in a commit of the branch, so the gate fails
 closed instead of silently passing it. A malformed block in a commit on the
-target has the same effect while that commit is in the 40-commit history
-window the gate reads; no target commit has one today, and the exit-2 failure
-clears only when the broken commit ages out of the window. Treated as
-generated, one report is lost on these pages: when a target commit adds one
-prose line and one generated row and a merge undoes both, `reverse-hunk` can
-fall below `MIN_EVIDENCE_LINES`; `rewind` still reports when the whole page
-reverts to an older blob.
+target has the same effect on a merge that removes a prose line from that page;
+a merge that only adds lines passes. The gate reads the last 40 target commits
+of the page, and for each of them the parent too. The exit-2 failure therefore
+ends only when both the commit that broke the block and the commit that
+repaired it have left that window. No target commit has a malformed block today.
+
+Skipping generated rows also costs some `reverse-hunk` reports on these two
+pages, because only prose lines count toward `MIN_EVIDENCE_LINES` (2), and the
+lines a commit added and the lines it removed must each reach it. Two shapes
+were measured where an undone target commit is no longer reported:
+
+- it added one prose line and one generated row;
+- it added two prose lines and removed one prose line and one generated row.
+
+`rewind` still reports when the whole page reverts to an older blob.
+
 Conflict
 markers are never evidence — `0c494cca0` once left three in
 `core/src/feature/cuda/integer_vif_cuda.c`, and the PR that deleted them must
