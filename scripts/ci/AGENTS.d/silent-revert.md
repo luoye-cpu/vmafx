@@ -16,15 +16,17 @@ Four load-bearing properties. Drop one, gate becomes decoration.
    `git merge-tree --write-tree base head` — tree that squash merge commits.
    `git diff base..head` is no substitute: reports every file target changed
    and branch never touched. Red on any behind branch.
-2. **Intent excludes merge commits.** `branch_intent()` unions diffs of
-   `git rev-list --no-merges merge_base..head`. Conflict resolution is not
-   branch work. Resolutions taken against target are what `dropped` and
-   `resurrected` hunt. Re-adding `--merges` makes every bad resolution
-   self-justifying. Both detectors then check surviving tree — `dropped` needs
-   line absent from merged blob, `resurrected` absent from base blob. Drop that
-   check and both fire on diff-alignment artefact: insert text above line,
-   cumulative diff re-pairs line as delete plus add, no single commit diff shows
-   pair.
+2. **Intent excludes merge commits.** `branch_changes()` unions diffs of
+   `git rev-list --no-merges merge_base..head`, follows rename headers so an
+   edit made before a rename stays attributed to the file at the branch tip,
+   and carries the branch rename map into `diff_mapped_trees()`. Merge commits
+   are excluded on purpose: conflict resolution is not branch work.
+   Resolutions taken against target are what `dropped` and `resurrected` hunt.
+   Re-adding `--merges` makes every bad resolution self-justifying. Both
+   detectors then check surviving tree — `dropped` needs line absent from
+   merged blob, `resurrected` absent from base blob. Drop that check and both
+   fire on diff-alignment artefact: insert text above line, cumulative diff
+   re-pairs line as delete plus add, no single commit diff shows pair.
 3. **Workflow resolves live target tip.** `Silent-Revert Guard` fetches
    `github.event.pull_request.base.ref`, uses its tip. Never `base.sha` —
    `base.sha` records base branch at PR open, and defect class is target
@@ -49,4 +51,4 @@ covers rendered files only; never widen it to source trees.
 `core/src/feature/cuda/integer_vif_cuda.c`, and PR deleting them reset file to
 pre-marker blob.
 
-Regression: `python3 scripts/ci/tests/test_check_silent_revert.py` (33 tests).
+Regression: `python3 scripts/ci/tests/test_check_silent_revert.py` (41 tests).

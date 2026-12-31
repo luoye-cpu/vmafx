@@ -102,6 +102,7 @@ ALLOWLIST_PATH = Path("scripts/ci/silent-revert-allowlist.json")
 # set arithmetic fire on unrelated edits.
 MIN_EVIDENCE_LEN = 6
 MIN_EVIDENCE_LINES = 2
+LS_TREE_FIELDS = 3
 
 # Conflict markers are never content worth protecting: `scripts/ci/
 # check-conflict-markers.sh` exists because master has carried them before
@@ -249,10 +250,21 @@ def _unquote_git_path(token: str) -> str:
     raise DiffHeaderError(f"unterminated quoted diff path: {token!r}")
 
 
-def _merge_header_paths(old_path: str | None, new_path: str | None) -> str | None:
-    """Return the path named by both sides of a ``---``/``+++`` header pair."""
+def _merge_header_paths(
+    old_path: str | None,
+    new_path: str | None,
+    rename_from: str | None,
+    rename_to: str | None,
+) -> str | None:
+    """Return the path named by both sides of a ``---``/``+++`` header pair.
+
+    A rename-and-edit diff carries the old path on ``---`` and the new path on
+    ``+++``.  That mismatch is valid only when it matches the preceding
+    ``rename from``/``rename to`` pair; any other mismatch still fails closed.
+    """
     if old_path is not None and new_path is not None and old_path != new_path:
-        raise DiffHeaderError(f"mismatched diff header paths: {old_path!r} != {new_path!r}")
+        if rename_from != old_path or rename_to != new_path:
+            raise DiffHeaderError(f"mismatched diff header paths: {old_path!r} != {new_path!r}")
     return new_path if new_path is not None else old_path
 
 
@@ -270,6 +282,14 @@ def _parse_header_path(line: str, marker: str) -> str | None:
     return raw[len(prefix) :]
 
 
+def _parse_rename_path(line: str, marker: str) -> str:
+    """Extract the repo path from a ``rename from``/``rename to`` metadata line."""
+    rest = line[len(marker) :]
+    if not rest:
+        raise DiffHeaderError(f"unreadable rename header: {line!r}")
+    return _unquote_git_path(rest) if rest.startswith('"') else rest.removesuffix("\t")
+
+
 def _count_diff_line(added: FileLines, removed: FileLines, path: str, line: str) -> None:
     if line.startswith("+"):
         added[path][line[1:].rstrip()] += 1
@@ -277,8 +297,10 @@ def _count_diff_line(added: FileLines, removed: FileLines, path: str, line: str)
         removed[path][line[1:].rstrip()] += 1
 
 
-def parse_diff(diff: str) -> tuple[FileLines, FileLines]:
-    """Split a ``-U0`` unified diff into per-file added and removed line bags.
+def parse_diff_details(
+    diff: str,
+) -> tuple[FileLines, FileLines, list[tuple[str, str]]]:
+    """Split a ``-U0`` diff into line bags plus its rename pairs.
 
     Git may quote paths containing non-ASCII bytes, quotes or backslashes and
     appends a tab to unquoted paths containing spaces.  Every ``---``/``+++``
@@ -290,17 +312,31 @@ def parse_diff(diff: str) -> tuple[FileLines, FileLines]:
     old_path: str | None = None
     new_path: str | None = None
     path: str | None = None
+    rename_from: str | None = None
+    rename_to: str | None = None
+    renames: list[tuple[str, str]] = []
     in_hunk = False
+
+    def flush_rename() -> None:
+        if rename_from is not None and rename_to is not None:
+            renames.append((rename_from, rename_to))
+
     for line in diff.split("\n"):
         if line.startswith("diff --git "):
+            flush_rename()
             old_path = new_path = path = None
+            rename_from = rename_to = None
             in_hunk = False
+        elif not in_hunk and line.startswith("rename from "):
+            rename_from = _parse_rename_path(line, "rename from ")
+        elif not in_hunk and line.startswith("rename to "):
+            rename_to = _parse_rename_path(line, "rename to ")
         elif not in_hunk and line.startswith("--- "):
             old_path = _parse_header_path(line, "--- ")
-            path = _merge_header_paths(old_path, new_path)
+            path = _merge_header_paths(old_path, new_path, rename_from, rename_to)
         elif not in_hunk and line.startswith("+++ "):
             new_path = _parse_header_path(line, "+++ ")
-            path = _merge_header_paths(old_path, new_path)
+            path = _merge_header_paths(old_path, new_path, rename_from, rename_to)
         elif line.startswith("@@"):
             if path is None:
                 raise DiffHeaderError(f"diff hunk has no readable file header: {line!r}")
@@ -309,14 +345,152 @@ def parse_diff(diff: str) -> tuple[FileLines, FileLines]:
             raise DiffHeaderError(f"unreadable diff header: {line!r}")
         elif in_hunk and path is not None and not is_generated(path):
             _count_diff_line(added, removed, path, line)
-    return dict(added), dict(removed)
+    flush_rename()
+    return dict(added), dict(removed), renames
 
 
-DIFF_FLAGS = ("--no-color", "--no-renames", "--no-ext-diff", "-U0")
+def parse_diff(diff: str) -> tuple[FileLines, FileLines]:
+    """Split a ``-U0`` unified diff into per-file added and removed line bags."""
+    added, removed, _renames = parse_diff_details(diff)
+    return added, removed
+
+
+DIFF_FLAGS = ("--no-color", "--find-renames", "--no-ext-diff", "-U0")
+
+
+def diff_details(
+    repo: Repo, before: str, after: str
+) -> tuple[FileLines, FileLines, list[tuple[str, str]]]:
+    return parse_diff_details(repo.out("diff", *DIFF_FLAGS, before, after))
 
 
 def diff_pair(repo: Repo, before: str, after: str) -> tuple[FileLines, FileLines]:
-    return parse_diff(repo.out("diff", *DIFF_FLAGS, before, after))
+    added, removed, _renames = diff_details(repo, before, after)
+    return added, removed
+
+
+def _move_path_bags(added: FileLines, removed: FileLines, old: str, new: str) -> None:
+    """Carry accumulated line intent from a renamed path to its new name."""
+    if old == new:
+        return
+    for bags in (added, removed):
+        lines = bags.pop(old, None)
+        if lines is not None:
+            bags.setdefault(new, Lines()).update(lines)
+
+
+def _tree_blobs(repo: Repo, treeish: str) -> dict[str, str]:
+    """Map every file path in *treeish* to its blob SHA without path quoting."""
+    out = repo.out("ls-tree", "-r", "-z", treeish)
+    blobs: dict[str, str] = {}
+    for entry in out.split("\0"):
+        if not entry:
+            continue
+        meta, tab, path = entry.partition("\t")
+        if not tab:
+            continue
+        fields = meta.split()
+        if len(fields) >= LS_TREE_FIELDS and fields[1] == "blob":
+            blobs[path] = fields[2]
+    return blobs
+
+
+def _blob_content_lines(repo: Repo, blob: str) -> Lines | None:
+    """Count a text blob's lines; return None for binary content."""
+    proc = repo.run("cat-file", "blob", blob, check=False)
+    if proc.returncode != 0:
+        return None
+    if "\x00" in proc.stdout[:8000]:
+        return None
+    if not proc.stdout:
+        return Lines()
+    parts = proc.stdout.split("\n")
+    if parts and parts[-1] == "":
+        parts.pop()
+    return Lines(line.rstrip() for line in parts)
+
+
+def _diff_blobs(repo: Repo, before_blob: str, after_blob: str) -> tuple[Lines, Lines]:
+    """Return line-level added/removed bags for two blobs."""
+    added: Lines = Lines()
+    removed: Lines = Lines()
+    diff = repo.out(
+        "diff",
+        "--no-color",
+        "--no-renames",
+        "--no-ext-diff",
+        "-U0",
+        before_blob,
+        after_blob,
+    )
+    in_hunk = False
+    for line in diff.split("\n"):
+        if line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk:
+            if line.startswith("+"):
+                added[line[1:].rstrip()] += 1
+            elif line.startswith("-"):
+                removed[line[1:].rstrip()] += 1
+    return added, removed
+
+
+def _map_tree_paths(
+    base_blobs: dict[str, str],
+    merged_blobs: dict[str, str],
+    path_renames: dict[str, str],
+) -> tuple[dict[str, str], set[str]]:
+    """Map each base path to its merged path, falling back when absent."""
+    mapping: dict[str, str] = {}
+    claimed: set[str] = set()
+    for path in base_blobs:
+        mapped = path_renames.get(path, path)
+        if mapped not in merged_blobs:
+            mapped = path if path in merged_blobs else ""
+        mapping[path] = mapped
+        if mapped:
+            claimed.add(mapped)
+    return mapping, claimed
+
+
+def diff_mapped_trees(
+    repo: Repo, base: str, merged: str, path_renames: dict[str, str]
+) -> tuple[FileLines, FileLines]:
+    """Diff base..merged while following renames, including filename swaps.
+
+    Git's diffcore does not pair a two-file name swap (each old path still has
+    a same-name new path), so a swapped-and-edited file looks like two edits.
+    The branch's own rename history supplies the missing correspondence.
+    """
+    added: FileLines = collections.defaultdict(Lines)
+    removed: FileLines = collections.defaultdict(Lines)
+    base_blobs = _tree_blobs(repo, base)
+    merged_blobs = _tree_blobs(repo, merged)
+    mapping, claimed = _map_tree_paths(base_blobs, merged_blobs, path_renames)
+    for path in sorted(base_blobs):
+        mapped = mapping[path]
+        if not mapped or is_generated(mapped) or is_generated(path):
+            continue
+        base_blob = base_blobs[path]
+        merged_blob = merged_blobs[mapped]
+        if base_blob == merged_blob:
+            continue
+        pair_added, pair_removed = _diff_blobs(repo, base_blob, merged_blob)
+        added[mapped] += pair_added
+        removed[mapped] += pair_removed
+    for path in sorted(set(merged_blobs) - claimed):
+        if is_generated(path):
+            continue
+        lines = _blob_content_lines(repo, merged_blobs[path])
+        if lines is not None:
+            added[path] += lines
+    for path in sorted(base_blobs):
+        if mapping[path] or is_generated(path):
+            continue
+        lines = _blob_content_lines(repo, base_blobs[path])
+        if lines is not None:
+            removed[path] += lines
+    return dict(added), dict(removed)
 
 
 def merge_result_tree(repo: Repo, base: str, head: str) -> str:
@@ -341,23 +515,45 @@ def merge_result_tree(repo: Repo, base: str, head: str) -> str:
     )
 
 
-def branch_intent(repo: Repo, merge_base: str, head: str) -> tuple[FileLines, FileLines]:
-    """Union the per-commit diffs of the branch's non-merge commits.
+def branch_changes(
+    repo: Repo, merge_base: str, head: str
+) -> tuple[FileLines, FileLines, dict[str, str]]:
+    """Union the non-merge commits' lines plus the branch's rename history.
 
     Merge commits are excluded on purpose: a conflict resolution is not work the
     branch set out to do, and resolutions taken against the target are exactly
-    what the ``dropped`` / ``resurrected`` detectors look for.
+    what the ``dropped`` / ``resurrected`` detectors look for.  Renames are
+    carried forward so lines edited before a rename stay attributed to the
+    file's path at the branch tip.
     """
     added: FileLines = collections.defaultdict(Lines)
     removed: FileLines = collections.defaultdict(Lines)
-    revs = repo.out("rev-list", "--no-merges", f"{merge_base}..{head}").split()
+    path_renames: dict[str, str] = {}
+    revs = repo.out(
+        "rev-list", "--reverse", "--topo-order", "--no-merges", f"{merge_base}..{head}"
+    ).split()
     for rev in revs:
-        commit_added, commit_removed = diff_pair(repo, f"{rev}^", rev)
+        commit_added, commit_removed, renames = diff_details(repo, f"{rev}^", rev)
+        for old, new in renames:
+            _move_path_bags(added, removed, old, new)
+            moved = False
+            for key, current in list(path_renames.items()):
+                if current == old:
+                    path_renames[key] = new
+                    moved = True
+            if not moved:
+                path_renames[old] = new
         for path, lines in commit_added.items():
             added[path] += lines
         for path, lines in commit_removed.items():
             removed[path] += lines
-    return dict(added), dict(removed)
+    return dict(added), dict(removed), path_renames
+
+
+def branch_intent(repo: Repo, merge_base: str, head: str) -> tuple[FileLines, FileLines]:
+    """Return the branch intent bags for direct callers."""
+    added, removed, _renames = branch_changes(repo, merge_base, head)
+    return added, removed
 
 
 def history_blobs(repo: Repo, ref: str, path: str, window: int) -> dict[str, str]:
@@ -706,8 +902,15 @@ def analyse(repo: Repo, base: str, head: str, window: int) -> list[Finding]:
             "so what the merge would remove cannot be established"
         )
     merged = merge_result_tree(repo, base, head)
-    eff_added, eff_removed = diff_pair(repo, base, merged)
-    int_added, int_removed = branch_intent(repo, merge_base.stdout.strip(), head)
+    int_added, int_removed, branch_renames = branch_changes(repo, merge_base.stdout.strip(), head)
+    _, _, target_renames = diff_details(repo, head, merged)
+    for old, new in target_renames:
+        _move_path_bags(int_added, int_removed, old, new)
+        branch_renames.setdefault(old, new)
+    _, _, base_renames = diff_details(repo, base, merged)
+    for old, new in base_renames:
+        branch_renames.setdefault(old, new)
+    eff_added, eff_removed = diff_mapped_trees(repo, base, merged, branch_renames)
     paths = sorted(set(eff_added) | set(eff_removed))
     return [
         *detect_rewind(repo, base, merged, eff_removed, paths, window),

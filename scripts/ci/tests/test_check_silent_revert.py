@@ -121,6 +121,35 @@ STALE = """int scale_of(int value)
 }
 """
 
+RENAME_BASE = """int scale_of(int value)
+{
+    int accumulator = 0;
+    const int multiplier = 4;
+    int doubled = value * 2;
+    int offset = 16;
+    accumulator += value * multiplier;
+    accumulator += offset;
+    int result = accumulator >> 2;
+    return result;
+}
+"""
+
+RENAME_BRANCH_EDIT = RENAME_BASE.replace("    int accumulator = 0;", "    int64_t accumulator = 0;")
+RENAME_TARGET_EDIT = RENAME_BASE.replace("    int offset = 16;", "    int offset = 32;")
+RENAME_TARGET_LINE = RENAME_BASE.replace(
+    "    int offset = 16;", "    int offset = 16;\n    const int target_owned_offset = 99;"
+)
+
+SWAP_OTHER = """int other_of(int value)
+{
+    int other = 1;
+    int offset = 3;
+    int result = other * value;
+    result += offset;
+    return result;
+}
+"""
+
 
 class SilentRevertGateTest(unittest.TestCase):
     """Each test owns one disposable repository."""
@@ -250,6 +279,151 @@ class SilentRevertGateTest(unittest.TestCase):
         result = run_gate(self.repo, base, head)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("clean", result.stdout)
+
+    def seed_rename_fixture(self) -> str:
+        self.write("core/src/scale.c", RENAME_BASE)
+        self.write("README.md", "# fixture\n")
+        return self.commit("feat(core): add the scaler")
+
+    def test_branch_edit_then_rename_is_clean(self) -> None:
+        start = self.seed_rename_fixture()
+        git(self.repo, "checkout", "-q", "-b", "feature", start)
+        self.write("core/src/scale.c", RENAME_BRANCH_EDIT)
+        self.commit("fix(core): widen the accumulator")
+        git(self.repo, "mv", "core/src/scale.c", "core/src/scale_renamed.c")
+        head = self.commit("refactor(core): rename the scaler")
+
+        result = run_gate(self.repo, start, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("clean", result.stdout)
+
+    def test_branch_edit_and_rename_with_later_target_edit_is_clean(self) -> None:
+        start = self.seed_rename_fixture()
+        git(self.repo, "checkout", "-q", "-b", "feature", start)
+        self.write("core/src/scale.c", RENAME_BRANCH_EDIT)
+        self.commit("fix(core): widen the accumulator")
+        git(self.repo, "mv", "core/src/scale.c", "core/src/scale_renamed.c")
+        head = self.commit("refactor(core): rename the scaler")
+
+        git(self.repo, "checkout", "-q", "master")
+        self.write("core/src/scale.c", RENAME_TARGET_EDIT)
+        base = self.commit("fix(core): raise the scaler offset")
+
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("clean", result.stdout)
+
+    def test_branch_merge_after_edit_and_rename_is_clean(self) -> None:
+        start = self.seed_rename_fixture()
+        git(self.repo, "checkout", "-q", "-b", "feature", start)
+        self.write("core/src/scale.c", RENAME_BRANCH_EDIT)
+        self.commit("fix(core): widen the accumulator")
+        git(self.repo, "mv", "core/src/scale.c", "core/src/scale_renamed.c")
+        self.commit("refactor(core): rename the scaler")
+
+        git(self.repo, "checkout", "-q", "master")
+        self.write("core/src/scale.c", RENAME_TARGET_EDIT)
+        base = self.commit("fix(core): raise the scaler offset")
+
+        git(self.repo, "checkout", "-q", "feature")
+        merge = git(self.repo, "merge", "--no-edit", base, check=False)
+        self.assertEqual(merge.returncode, 0, merge.stdout + merge.stderr)
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("clean", result.stdout)
+
+    def test_target_rename_of_branch_edited_file_is_clean(self) -> None:
+        start = self.seed_rename_fixture()
+        git(self.repo, "checkout", "-q", "-b", "feature", start)
+        self.write("core/src/scale.c", RENAME_BRANCH_EDIT)
+        head = self.commit("fix(core): widen the accumulator")
+
+        git(self.repo, "checkout", "-q", "master")
+        git(self.repo, "mv", "core/src/scale.c", "core/src/scale_renamed.c")
+        base = self.commit("refactor(core): rename the scaler")
+
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("clean", result.stdout)
+
+    def test_branch_swap_with_target_edit_carried_over_is_clean(self) -> None:
+        self.write("core/src/scale.c", RENAME_BASE)
+        self.write("core/src/other.c", SWAP_OTHER)
+        start = self.commit("feat(core): add two scalers")
+        git(self.repo, "checkout", "-q", "-b", "feature", start)
+        git(self.repo, "mv", "core/src/scale.c", "core/src/tmp.c")
+        self.commit("refactor(core): move the scaler aside")
+        git(self.repo, "mv", "core/src/other.c", "core/src/scale.c")
+        self.commit("refactor(core): move the other scaler")
+        git(self.repo, "mv", "core/src/tmp.c", "core/src/other.c")
+        self.commit("refactor(core): finish the swap")
+
+        git(self.repo, "checkout", "-q", "master")
+        self.write("core/src/scale.c", RENAME_TARGET_EDIT)
+        base = self.commit("fix(core): raise the scaler offset")
+
+        git(self.repo, "checkout", "-q", "feature")
+        git(self.repo, "merge", "--no-edit", base, check=False)
+        self.write("core/src/scale.c", SWAP_OTHER)
+        self.write("core/src/other.c", RENAME_TARGET_EDIT)
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "merge master into feature")
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("clean", result.stdout)
+
+    def test_lost_target_line_after_rename_is_reported(self) -> None:
+        self.write("core/src/scale.c", RENAME_BASE)
+        start = self.commit("feat(core): add the scaler")
+        git(self.repo, "checkout", "-q", "-b", "feature", start)
+        git(self.repo, "mv", "core/src/scale.c", "core/src/scale_renamed.c")
+        self.commit("refactor(core): rename the scaler")
+
+        git(self.repo, "checkout", "-q", "master")
+        self.write("core/src/scale.c", RENAME_TARGET_LINE)
+        base = self.commit("fix(core): add the target-owned offset")
+
+        git(self.repo, "checkout", "-q", "feature")
+        merge = git(self.repo, "merge", "--no-edit", "--no-ff", base, check=False)
+        self.assertEqual(merge.returncode, 0, merge.stdout + merge.stderr)
+        self.write("core/src/scale_renamed.c", RENAME_BASE)
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "--amend", "--no-edit")
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("dropped", result.stdout)
+        self.assertIn("core/src/scale_renamed.c", result.stdout)
+        self.assertIn("target_owned_offset", result.stdout)
+
+    def test_lost_target_line_before_rename_is_reported(self) -> None:
+        self.write("core/src/scale.c", RENAME_BASE)
+        start = self.commit("feat(core): add the scaler")
+        git(self.repo, "checkout", "-q", "-b", "feature", start)
+
+        git(self.repo, "checkout", "-q", "master")
+        self.write("core/src/scale.c", RENAME_TARGET_LINE)
+        base = self.commit("fix(core): add the target-owned offset")
+
+        git(self.repo, "checkout", "-q", "feature")
+        merge = git(self.repo, "merge", "--no-edit", "--no-ff", base, check=False)
+        self.assertEqual(merge.returncode, 0, merge.stdout + merge.stderr)
+        self.write("core/src/scale.c", RENAME_BASE)
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "--amend", "--no-edit")
+        git(self.repo, "mv", "core/src/scale.c", "core/src/scale_renamed.c")
+        head = self.commit("refactor(core): rename the scaler")
+
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("dropped", result.stdout)
+        self.assertIn("core/src/scale_renamed.c", result.stdout)
+        self.assertIn("target_owned_offset", result.stdout)
 
     def test_non_utf8_text_file_change_does_not_crash(self) -> None:
         """A text-classified file holding non-UTF-8 bytes (a flat raw frame) is diffed."""
@@ -739,6 +913,26 @@ class DiffHeaderParsingTest(unittest.TestCase):
         self.assertEqual(added["a file.txt"]["new line long enough"], 1)
         self.assertEqual(removed["del\u00e9.txt"]["gone line long enough"], 1)
         self.assertEqual(added["bad\udcff.txt"]["new line long enough"], 1)
+
+    def test_parse_diff_accepts_rename_headers(self) -> None:
+        diff = (
+            "diff --git a/core/src/old.c b/core/src/new.c\n"
+            "similarity index 80%\n"
+            "rename from core/src/old.c\n"
+            "rename to core/src/new.c\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/core/src/old.c\n"
+            "+++ b/core/src/new.c\n"
+            "@@ -1 +1 @@\n"
+            "-old line long enough\n"
+            "+new line long enough\n"
+        )
+        added, removed, renames = self.gate.parse_diff_details(diff)
+        self.assertEqual(renames, [("core/src/old.c", "core/src/new.c")])
+        self.assertEqual(set(added), {"core/src/new.c"})
+        self.assertEqual(set(removed), {"core/src/new.c"})
+        self.assertEqual(added["core/src/new.c"]["new line long enough"], 1)
+        self.assertEqual(removed["core/src/new.c"]["old line long enough"], 1)
 
     def test_parse_diff_rejects_unreadable_headers(self) -> None:
         cases = (
