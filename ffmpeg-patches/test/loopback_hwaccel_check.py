@@ -26,7 +26,12 @@ pointed at:
   hard evidence the patch actually reads the option in the loopback path.
 * ``unrecognised -hwaccel_output_format``: same idea, string
   ``Unrecognised hwaccel output format``.
-* GPU branch (only when a device of ``--hwaccel`` type exists):
+* ``nonexistent -hwaccel_device``: ``-hwaccel vaapi -hwaccel_device <path>`` with a
+  path that does not exist must fail with VAAPI's own message naming that path.
+  This needs no GPU, only an FFmpeg built with VAAPI (``libva-dev``); a build
+  without it is a FAIL. CUDA cannot stand in here: without a GPU it prints the
+  same error for a valid, a bogus and an omitted device.
+* GPU branch (only when FFmpeg can open a device of ``--hwaccel`` type):
   ``-hwaccel <type> -hwaccel_output_format <type> -dec 0:0`` decodes into
   ``[dec:0]hwdownload,format=nv12[f]`` and matches the software frame count,
   and ``-hwaccel_device 99`` is refused with the device-setup diagnostics.
@@ -53,6 +58,33 @@ ROOT = Path(__file__).resolve().parents[2]
 WIDTH, HEIGHT, FRAMES = 576, 324, 6
 NEEDLE_HWACCEL = "Unrecognized hwaccel for a loopback decoder"
 NEEDLE_HWFMT = "Unrecognised hwaccel output format"
+BOGUS_DEVICE = "/nonexistent-loopback-device-3351"
+# Every option here must be refused with a diagnostic only the loopback decoder's own
+# reading of that option can produce: (options before -dec, row label, stderr text).
+REFUSED_OPTIONS = (
+    (
+        ["-hwaccel", "no-such-loopback-hwaccel-3351"],
+        "loopback refuses an unrecognised -hwaccel name",
+        NEEDLE_HWACCEL,
+    ),
+    (
+        ["-hwaccel_output_format", "no-such-pixfmt-3351"],
+        "loopback refuses an unrecognised -hwaccel_output_format",
+        NEEDLE_HWFMT,
+    ),
+    (
+        [
+            "-hwaccel",
+            "vaapi",
+            "-hwaccel_output_format",
+            "vaapi",
+            "-hwaccel_device",
+            BOGUS_DEVICE,
+        ],
+        "loopback refuses a nonexistent -hwaccel_device (vaapi, no GPU needed)",
+        f"No VA display found for device {BOGUS_DEVICE}",
+    ),
+)
 # FFmpeg's graph parser refuses to negotiate software frames into hwdownload's
 # hardware input on n9.1; the older "hardware frames reference" diagnostic is
 # not reached in this direction.
@@ -411,22 +443,8 @@ def main() -> int:
         enc = prepare_clip(args, clip, tmp, rows)
         if enc is None:
             return finish(args, rows, "unknown")
-        check_refused_option(
-            args,
-            enc,
-            rows,
-            ["-hwaccel", "no-such-loopback-hwaccel-3351"],
-            "loopback refuses an unrecognised -hwaccel name",
-            NEEDLE_HWACCEL,
-        )
-        check_refused_option(
-            args,
-            enc,
-            rows,
-            ["-hwaccel_output_format", "no-such-pixfmt-3351"],
-            "loopback refuses an unrecognised -hwaccel_output_format",
-            NEEDLE_HWFMT,
-        )
+        for hw, label, needle in REFUSED_OPTIONS:
+            check_refused_option(args, enc, rows, hw, label, needle)
         check_hwdownload(args, enc, rows)
         sw_frames = check_software_round_trip(args, enc, rows)
         gpu_state = check_gpu_branch(args, enc, rows, sw_frames)

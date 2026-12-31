@@ -108,7 +108,9 @@ jobs:
         if: matrix.os == 'ubuntu-26.04'
         run: |
           bash scripts/ci/apt-install-cached.sh refresh
-          sudo -E apt-get -yq install ninja-build gcc nasm libzimg-dev
+          # libva-dev: the loopback checker proves -hwaccel_device through VAAPI's
+          # own diagnostic, which needs the hwaccel compiled in but no GPU.
+          sudo -E apt-get -yq install ninja-build gcc nasm libzimg-dev libva-dev
       - name: Install dependencies (mac)
         if: matrix.os == 'macos-latest'
         run: brew install -q ninja nasm zimg

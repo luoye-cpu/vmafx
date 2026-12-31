@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
@@ -18,11 +19,15 @@ from scripts.lib.safe_subprocess import run as run_command  # noqa: E402
 CHECKER = REPO / "ffmpeg-patches/test/loopback_hwaccel_check.py"
 
 STUB = """#!/usr/bin/env python3
+import json
 import os
 import pathlib
 import sys
 
 args = sys.argv[1:]
+if os.environ.get("STUB_ARGV_LOG"):
+    with open(os.environ["STUB_ARGV_LOG"], "a", encoding="utf-8") as log:
+        log.write(json.dumps(args) + "\\n")
 
 
 def fail(text):
@@ -81,6 +86,15 @@ if value("-hwaccel_output_format").startswith("no-such"):
         os.environ.get(
             "STUB_HWFMT_TEXT",
             "Unrecognised hwaccel output format: " + value("-hwaccel_output_format"),
+        )
+    )
+
+if value("-hwaccel") == "vaapi" and value("-hwaccel_device"):
+    # hwcontext_vaapi names the device it was asked to open.
+    reject(
+        os.environ.get(
+            "STUB_VAAPI_TEXT",
+            "No VA display found for device " + value("-hwaccel_device") + ".",
         )
     )
 
@@ -202,10 +216,37 @@ class LoopbackHwaccelCheckTest(unittest.TestCase):
         self.assertIn("SKIP gpu branch", summary)
 
     def test_gpu_round_trip_requires_hwdownload_nv12_filtergraph(self) -> None:
-        result = self.run_checker(None, "--require-gpu", env={"STUB_GPU": "1"})
+        log = self.root / "argv.jsonl"
+        env = {"STUB_GPU": "1", "STUB_ARGV_LOG": str(log)}
+        result = self.run_checker(None, "--require-gpu", env=env)
         self.assertEqual(result.returncode, 0, result.stdout)
-        summary = self.summary.read_text(encoding="utf-8")
-        self.assertNotIn("FAIL", summary)
+        self.assertNotIn("FAIL", self.summary.read_text(encoding="utf-8"))
+        calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        # The round trip is the last FFmpeg call; the bogus-device row runs before it.
+        gpu = calls[-1]
+        dec = gpu.index("-dec")
+        self.assertEqual(
+            gpu[dec - 4 : dec], ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"], gpu
+        )
+        graph = gpu[gpu.index("-filter_complex") + 1]
+        self.assertEqual(graph, "[dec:0]hwdownload,format=nv12[f]")
+
+    def test_nonexistent_device_is_checked_without_a_gpu(self) -> None:
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("SKIP gpu branch", result.stdout)
+        self.assertIn("ok   loopback refuses a nonexistent -hwaccel_device", result.stdout)
+
+    def test_nonexistent_device_must_be_named_in_the_diagnostic(self) -> None:
+        for text in (
+            "Device creation failed: -22.",
+            "No VA display found for device (null).",
+            "Unrecognised hwaccel output format: vaapi",
+        ):
+            with self.subTest(text=text):
+                result = self.run_checker(env={"STUB_VAAPI_TEXT": text})
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("FAIL loopback refuses a nonexistent -hwaccel_device", result.stdout)
 
     def test_gpu_skip_can_be_required(self) -> None:
         result = self.run_checker(None, "--require-gpu")
