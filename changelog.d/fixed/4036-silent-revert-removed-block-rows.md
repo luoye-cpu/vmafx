@@ -1,0 +1,1 @@
+- **CI:** The Silent-Revert Guard now treats rows whose generated-block markers were removed from the target page as hand-kept prose again, so a branch or merge that restores older rows after a block is removed is reported by `reverse-hunk` or `resurrected` ([gate](scripts/ci/check-silent-revert.py), [regression](scripts/ci/tests/test_check_silent_revert.py)).

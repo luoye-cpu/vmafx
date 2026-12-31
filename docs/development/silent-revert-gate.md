@@ -95,10 +95,17 @@ of the page, and for each of them the parent too. The exit-2 failure therefore
 ends only when both the commit that broke the block and the commit that
 repaired it have left that window. No target commit has a malformed block today.
 
-Skipping generated rows also costs some `reverse-hunk` reports on these two
-pages, because only prose lines count toward `MIN_EVIDENCE_LINES` (2), and the
-lines a commit added and the lines it removed must each reach it. Two shapes
-were measured where an undone target commit is no longer reported:
+A block removed from the current target page on purpose no longer hides its
+rows: historical commit diffs skip rows only while the block's opening marker
+still exists on the current target page. Once the markers are gone, those rows
+count as hand-kept prose, so a branch that puts older rows back is reported by
+`reverse-hunk` or `resurrected` instead of passing.
+
+While a generated block remains on the current target page, skipping its rows
+also costs some `reverse-hunk` reports on these two pages, because only prose
+lines count toward `MIN_EVIDENCE_LINES` (2), and the lines a commit added and
+the lines it removed must each reach it. Two shapes were measured where an
+undone target commit is no longer reported:
 
 - it added one prose line and one generated row;
 - it added two prose lines and removed one prose line and one generated row.

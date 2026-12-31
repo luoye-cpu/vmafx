@@ -201,17 +201,20 @@ def is_evidence(line: str) -> bool:
     return len(stripped) >= MIN_EVIDENCE_LEN and any(ch.isalnum() for ch in stripped)
 
 
-def generated_block_ranges(text: str, path: str) -> list[tuple[int, int]]:
-    """Return the 1-based, inclusive line ranges *inside* generator markers.
+def generated_block_entries(text: str, path: str) -> list[tuple[int, int, str]]:
+    """Return (start, end, opener) for ranges *inside* generator markers.
 
-    Marker lines are deliberately outside the ranges: deleting the generator
-    contract itself is still a finding.  A start marker without an end marker,
-    an end without a start, or a nested start is malformed rather than something
-    the gate may silently treat as generated.
+    The opener is the stripped start-marker line, used as the block's identity:
+    a row is still generated only while that block still exists on the current
+    target page.  Marker lines are deliberately outside the ranges: deleting the
+    generator contract itself is still a finding.  A start marker without an end
+    marker, an end without a start, or a nested start is malformed rather than
+    something the gate may silently treat as generated.
     """
-    ranges: list[tuple[int, int]] = []
+    entries: list[tuple[int, int, str]] = []
     allowed = GENERATED_BLOCK_FAMILIES.get(path, frozenset())
     open_name = ""
+    open_marker = ""
     start_line = 0
     for number, raw_line in enumerate(text.split("\n"), start=1):
         line = raw_line.strip()
@@ -222,6 +225,7 @@ def generated_block_ranges(text: str, path: str) -> list[tuple[int, int]]:
         if not open_name:
             if start_name:
                 open_name = start_name
+                open_marker = line
                 start_line = number
             elif end_name in allowed:
                 raise GitError(f"{path}:{number}: generated-block end marker has no start marker")
@@ -236,21 +240,32 @@ def generated_block_ranges(text: str, path: str) -> list[tuple[int, int]]:
                     f"{path}:{number}: generated-block end marker {end_name!r} "
                     f"does not match {open_name!r}"
                 )
-            ranges.append((start_line + 1, number - 1))
+            entries.append((start_line + 1, number - 1, open_marker))
             open_name = ""
+            open_marker = ""
     if open_name:
         raise GitError(f"{path}:{start_line}: unterminated generated block {open_name!r}")
-    return ranges
+    return entries
 
 
-def generated_block_ranges_at(repo: Repo, ref: str, path: str) -> list[tuple[int, int]]:
-    """Read the generated-block ranges for *path* at *ref*, or [] when absent."""
+def generated_block_ranges(text: str, path: str) -> list[tuple[int, int]]:
+    """Return the 1-based, inclusive line ranges *inside* generator markers."""
+    return [(start, end) for start, end, _opener in generated_block_entries(text, path)]
+
+
+def generated_block_entries_at(repo: Repo, ref: str, path: str) -> list[tuple[int, int, str]]:
+    """Read generated-block entries for *path* at *ref*, or [] when absent."""
     if path not in GENERATED_BLOCK_PATHS:
         return []
     proc = repo.run("show", f"{ref}:{path}", check=False)
     if proc.returncode != 0:
         return []
-    return generated_block_ranges(proc.stdout, path)
+    return generated_block_entries(proc.stdout, path)
+
+
+def generated_block_ranges_at(repo: Repo, ref: str, path: str) -> list[tuple[int, int]]:
+    """Read the generated-block ranges for *path* at *ref*, or [] when absent."""
+    return [(start, end) for start, end, _opener in generated_block_entries_at(repo, ref, path)]
 
 
 def prose_lines_at(repo: Repo, ref: str, path: str) -> set[str]:
@@ -445,13 +460,18 @@ def history_blobs(repo: Repo, ref: str, path: str, window: int) -> dict[str, str
 
 
 def generated_row_skipper(
-    new_ranges: list[tuple[int, int]], old_ranges: list[tuple[int, int]]
+    new_entries: list[tuple[int, int, str]],
+    old_entries: list[tuple[int, int, str]],
+    active_openers: set[str],
 ) -> Callable[[str, str, int], bool]:
-    """Skip predicate for one commit: new-side rows by its tree, old-side rows by its parent."""
+    """Skip historical rows only for blocks that still exist on the current target."""
 
     def skip(_path: str, side: str, line_number: int) -> bool:
-        ranges = new_ranges if side == "new" else old_ranges
-        return any(start <= line_number <= end for start, end in ranges)
+        entries = new_entries if side == "new" else old_entries
+        return any(
+            opener in active_openers and start <= line_number <= end
+            for start, end, opener in entries
+        )
 
     return skip
 
@@ -459,18 +479,26 @@ def generated_row_skipper(
 def commit_diffs(repo: Repo, ref: str, path: str, window: int) -> list[tuple[str, Lines, Lines]]:
     """Per-commit (sha, added, removed) bags for *path* over the last *window* commits.
 
-    Generated marker-block rows are filtered at the commit's own tree for added
-    rows and at its parent's tree for removed rows.  Leaving them in would make
-    a commit that touches both prose and generated rows keep its generated rows
-    in ``live`` while ``analyse``'s effect set excludes them, so ``_undone``
-    could never match the prose reversal.
+    Generated marker-block rows are filtered only while their block still exists
+    on the current target page at *ref*.  Once a block's markers are removed on
+    purpose, its rows are hand-kept prose and count as target work again.  When
+    the block still exists, filtering at each commit's own tree (added rows) and
+    its parent's tree (removed rows) keeps a commit that touches both prose and
+    generated rows from leaving generated rows in ``live`` while ``analyse``'s
+    effect set excludes them, so ``_undone`` can still match a prose reversal.
     """
     revs = repo.out("rev-list", f"--max-count={window}", ref, "--", path).split()
+    active_openers = (
+        {opener for _start, _end, opener in generated_block_entries_at(repo, ref, path)}
+        if path in GENERATED_BLOCK_PATHS
+        else set()
+    )
     out: list[tuple[str, Lines, Lines]] = []
     for rev in revs:
         skip = generated_row_skipper(
-            generated_block_ranges_at(repo, rev, path),
-            generated_block_ranges_at(repo, f"{rev}^", path),
+            generated_block_entries_at(repo, rev, path),
+            generated_block_entries_at(repo, f"{rev}^", path),
+            active_openers,
         )
 
         diff = repo.out(

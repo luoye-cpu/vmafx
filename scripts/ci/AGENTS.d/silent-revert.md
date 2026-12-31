@@ -48,6 +48,9 @@ covers rendered files only; never widen it to source trees.
 pre-marker blob.
 `docs/credits.md` and `docs/usage/hardware-we-need.md` exclude lines inside
 their generator marker blocks (`credits`, `hardware-needs`); marker lines,
-prose outside them, and malformed blocks stay checked or fail closed.
+prose outside them, and malformed blocks stay checked or fail closed. Historical
+commits skip a block's rows only while its opening marker still exists on the
+current target page; once markers are removed on purpose, those rows count as
+hand-kept prose for `reverse-hunk` and `resurrected`.
 
-Regression: `python3 scripts/ci/tests/test_check_silent_revert.py` (42 tests).
+Regression: `python3 scripts/ci/tests/test_check_silent_revert.py` (44 tests).

@@ -138,6 +138,13 @@ def credits_page(
 {prose}"""
 
 
+def strip_summary_block_markers(page: str) -> str:
+    """Keep the first block's rows as hand-written prose and keep the second block intact."""
+    return page.replace("<!-- credits:table summary -->\n", "", 1).replace(
+        "<!-- credits:end -->\n", "", 1
+    )
+
+
 class SilentRevertGateTest(unittest.TestCase):
     """Each test owns one disposable repository."""
 
@@ -649,6 +656,74 @@ Hand-written prose.
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("does not match", result.stdout)
         self.assertNotIn("clean", result.stdout)
+
+    def test_block_markers_removed_then_rows_reverted_is_reverse_hunk(self) -> None:
+        """Rows that became hand-kept prose still count as target work."""
+        seed = credits_page("| row-old-one |\n| row-old-two |", "| row-zero |")
+        self.write("docs/credits.md", seed)
+        self.write("README.md", "# fixture\n")
+        self.commit("docs: seed the credits page")
+
+        regenerated = credits_page("| row-new-one |\n| row-new-two |", "| row-zero |")
+        self.write("docs/credits.md", regenerated)
+        target = self.commit("docs: regenerate the summary rows")
+        self.write("docs/credits.md", strip_summary_block_markers(regenerated))
+        base = self.commit("docs: keep summary rows by hand")
+
+        git(self.repo, "checkout", "-q", "-b", "feature", base)
+        self.write(
+            "docs/credits.md",
+            strip_summary_block_markers(
+                credits_page("| row-old-one |\n| row-old-two |", "| row-zero |")
+            ),
+        )
+        head = self.commit("docs: restore older summary rows")
+
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("reverse-hunk", result.stdout)
+        self.assertIn(target[:9], result.stdout)
+        self.assertIn("row-new-one", result.stdout)
+
+    def test_block_markers_removed_then_merge_restores_rows_is_resurrected(self) -> None:
+        """A merge restoring rows from a block whose markers were removed is caught."""
+        seed = credits_page("| row-old-one |\n| row-old-two |", "| row-zero |")
+        self.write("docs/credits.md", seed)
+        self.write("README.md", "# fixture\n")
+        start = self.commit("docs: seed the credits page")
+
+        regenerated = credits_page("| row-new-one |\n| row-new-two |", "| row-zero |")
+        self.write("docs/credits.md", regenerated)
+        self.commit("docs: regenerate the summary rows")
+        self.write("docs/credits.md", strip_summary_block_markers(regenerated))
+        base = self.commit("docs: keep summary rows by hand")
+
+        git(self.repo, "checkout", "-q", "-b", "feature", base)
+        self.write("feature.txt", "feature marker\n")
+        self.commit("chore: feature marker")
+
+        git(self.repo, "checkout", "-q", "-b", "side", start)
+        self.write(
+            "docs/credits.md",
+            credits_page("| row-side-one |\n| row-side-two |", "| row-zero |"),
+        )
+        self.commit("docs: side summary edit")
+
+        git(self.repo, "checkout", "-q", "feature")
+        git(self.repo, "merge", "--no-commit", "--no-ff", "side", check=False)
+        self.write(
+            "docs/credits.md",
+            strip_summary_block_markers(
+                credits_page("| row-old-one |\n| row-old-two |", "| row-zero |")
+            ),
+        )
+        git(self.repo, "add", "-A")
+        head = self.commit("merge side into feature")
+
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("resurrected", result.stdout)
+        self.assertIn("row-old-one", result.stdout)
 
     def test_generated_marker_edit_is_not_exempt(self) -> None:
         """Editing a marker line keeps it a marker but is still a removal."""
