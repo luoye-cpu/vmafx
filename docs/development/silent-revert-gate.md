@@ -86,24 +86,34 @@ islands: `docs/credits.md` (`<!-- credits:table ... -->` ...
 (`hardware-needs` blocks). Lines strictly between the markers are skipped,
 while the marker lines themselves and prose outside them stay checked. The
 branch's own commits are read the same way, so removing a generated row never
-excuses the loss of the same line in prose. An unterminated or nested block is
-malformed input, in the merge or in a commit of the branch, so the gate fails
-closed instead of silently passing it. A malformed block in a commit on the
-target has the same effect on a merge that removes a prose line from that page;
-a merge that only adds lines passes. The gate reads the last 40 target commits
-of the page, and for each of them the parent too. The exit-2 failure therefore
-ends only when both the commit that broke the block and the commit that
-repaired it have left that window. No target commit has a malformed block today.
+excuses the loss of the same line in prose. Markers are
+found the way the page's renderer finds them; a look-alike encloses prose.
 
-Skipping generated rows also costs some `reverse-hunk` reports on these two
-pages, because only prose lines count toward `MIN_EVIDENCE_LINES` (2), and the
-lines a commit added and the lines it removed must each reach it. Two shapes
-were measured where an undone target commit is no longer reported:
+An unterminated or nested block, or an end marker without a start, is malformed.
+In the merged page the gate fails closed (exit 2). In any older version (the
+target tip, a target commit in the 40-commit window, a branch commit) the gate
+reads on, so a pull request that repairs the page is judged by its merged
+result. There, the lines next to the lone marker that look rendered (one table,
+or the summary sentences of `docs/credits.md`) count as the block, and all other
+lines stay checked. Repair the page in an ordinary commit: a merge commit that
+brings back a marker line the target deleted is reported as `resurrected`.
 
-- it added one prose line and one generated row;
-- it added two prose lines and removed one prose line and one generated row.
+`reverse-hunk` reads these two pages both without and with their generated rows.
+Without them, regenerated rows cannot hide the undoing of a target commit's
+prose. With them, a commit whose prose alone is too little evidence
+(`MIN_EVIDENCE_LINES`, 2) is still found. A commit found only with its rows is
+reported when at least one prose line of it is undone; undoing nothing but rows
+is a regeneration. `rewind` does the same: an old page put back is reported when
+prose is lost or deleted prose returns, not when only rows go back.
 
-`rewind` still reports when the whole page reverts to an older blob.
+Three limits remain, all on a page whose markers are or were damaged:
+
+- when an end marker and the next start marker are both missing, two blocks read
+  as one, and `dropped` does not see prose lost between them;
+- a hand-written table or summary sentence directly below a lone start marker, or
+  directly above a lone end marker, counts as generated;
+- a branch that first puts markers around existing rows and then regenerates them
+  is reported as `dropped`. Do both in one commit.
 
 Conflict
 markers are never evidence — `0c494cca0` once left three in
