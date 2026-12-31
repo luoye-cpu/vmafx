@@ -18,6 +18,9 @@ a silent pass is not.
 
 from __future__ import annotations
 
+import contextlib
+import importlib.util
+import io
 import json
 import os
 import re
@@ -540,6 +543,196 @@ class SilentRevertGateTest(unittest.TestCase):
         result = run_gate(self.repo, base, head)
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("does not resolve cleanly", result.stdout)
+
+    # ---------- special file names in diff headers (#4030) ----------
+
+    def reset_repo(self) -> None:
+        self.repo = Path(tempfile.mkdtemp(prefix="repo-", dir=self.tmp.name))
+        git(self.repo, "init", "-q", "-b", "master")
+
+    def dropped_fixture(self, filename: str) -> TextCommandResult:
+        self.reset_repo()
+        self.write(filename, STALE)
+        self.write("README.md", "# fixture\n")
+        self.commit("feat(core): add the scaler")
+        git(self.repo, "checkout", "-q", "-b", "feature")
+        self.write(filename, STALE + "void branch_only(void) { }\n")
+        self.commit("feat(core): branch-only helper")
+        git(self.repo, "checkout", "-q", "master")
+        self.write(filename, FIXED)
+        base = self.commit("fix(core): accumulate the scaler in int64 (ADR-9999)")
+        git(self.repo, "checkout", "-q", "feature")
+        git(self.repo, "merge", "--no-commit", "--no-ff", base, check=False)
+        self.write(filename, STALE + "void branch_only(void) { }\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "merge master into feature")
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        return run_gate(self.repo, base, head)
+
+    def resurrected_fixture(self, filename: str) -> TextCommandResult:
+        self.reset_repo()
+        self.write(filename, FIXED)
+        self.write("README.md", "# fixture\n")
+        self.commit("feat(core): add the scaler")
+        git(self.repo, "checkout", "-q", "-b", "feature")
+        self.write("README.md", "# fixture\n\nbranch note about the fixture\n")
+        self.commit("docs: note the fixture")
+        git(self.repo, "checkout", "-q", "master")
+        self.write(filename, STALE)
+        base = self.commit("revert(core): drop the int64 accumulator for now")
+        git(self.repo, "checkout", "-q", "feature")
+        git(self.repo, "merge", "--no-commit", "--no-ff", base, check=False)
+        self.write(filename, FIXED)
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "merge master into feature")
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        return run_gate(self.repo, base, head)
+
+    def reverse_hunk_fixture(self, filename: str) -> TextCommandResult:
+        self.reset_repo()
+        self.write(filename, STALE)
+        self.write("README.md", "# fixture\n")
+        self.commit("feat(core): add the scaler")
+        self.write(filename, FIXED)
+        base = self.commit("fix(core): accumulate the scaler in int64 (ADR-9999)")
+        git(self.repo, "checkout", "-q", "-b", "feature", base)
+        self.write(filename, STALE)
+        self.write("unrelated.txt", "void unrelated(void) { }\n")
+        head = self.commit("perf(core): unrelated tweak")
+        return run_gate(self.repo, base, head)
+
+    def deleted_file_fixture(self, filename: str) -> TextCommandResult:
+        self.reset_repo()
+        self.write(filename, STALE)
+        self.write("README.md", "# fixture\n")
+        self.commit("feat(core): add the scaler")
+        git(self.repo, "checkout", "-q", "-b", "feature")
+        self.write("unrelated.txt", "void unrelated(void) { }\n")
+        self.commit("feat(core): add an unrelated helper")
+        git(self.repo, "checkout", "-q", "master")
+        self.write(filename, FIXED)
+        base = self.commit("fix(core): accumulate the scaler in int64 (ADR-9999)")
+        git(self.repo, "checkout", "-q", "feature")
+        git(self.repo, "merge", "--no-commit", "--no-ff", base, check=False)
+        (self.repo / filename).unlink()
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "merge master into feature")
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        return run_gate(self.repo, base, head)
+
+    def assert_all_shapes_report(self, filename: str) -> None:
+        cases = (
+            ("dropped", "dropped", self.dropped_fixture),
+            ("resurrected", "resurrected", self.resurrected_fixture),
+            ("reverse-hunk", "reverse-hunk", self.reverse_hunk_fixture),
+            ("deleted file", "dropped", self.deleted_file_fixture),
+        )
+        for label, kind, fixture in cases:
+            with self.subTest(shape=label):
+                result = fixture(filename)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"Silent revert ({kind})::{filename}:", result.stdout)
+
+    def test_plain_filename_is_reported_by_all_shapes(self) -> None:
+        self.assert_all_shapes_report("plain.c")
+
+    def test_space_in_filename_is_reported_by_all_shapes(self) -> None:
+        self.assert_all_shapes_report("a file.c")
+
+    def test_non_ascii_filename_is_reported_by_all_shapes(self) -> None:
+        self.assert_all_shapes_report("caf\u00e9.c")
+
+    @unittest.skipIf(os.name == "nt", "Windows forbids double quotes in file names")
+    def test_quote_in_filename_is_reported_by_all_shapes(self) -> None:
+        self.assert_all_shapes_report('qu"ote.c')
+
+
+class DiffHeaderParsingTest(unittest.TestCase):
+    """Direct parsing and fail-closed checks for diff headers (#4030)."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        spec = importlib.util.spec_from_file_location("check_silent_revert_gate", GATE)
+        assert spec is not None and spec.loader is not None
+        cls.gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.gate)
+
+    def test_parse_diff_decodes_quoted_and_spaced_paths(self) -> None:
+        diff = (
+            "diff --git a/a file.txt b/a file.txt\n"
+            "--- a/a file.txt\t\n"
+            "+++ b/a file.txt\t\n"
+            "@@ -1 +1 @@\n"
+            "-old line long enough\n"
+            "+new line long enough\n"
+            'diff --git "a/caf\\303\\251.txt" "b/caf\\303\\251.txt"\n'
+            '--- "a/caf\\303\\251.txt"\n'
+            '+++ "b/caf\\303\\251.txt"\n'
+            "@@ -1 +1 @@\n"
+            "-old line long enough\n"
+            "+new line long enough\n"
+            'diff --git "a/qu\\"ote.txt" "b/qu\\"ote.txt"\n'
+            '--- "a/qu\\"ote.txt"\n'
+            '+++ "b/qu\\"ote.txt"\n'
+            "@@ -1 +1 @@\n"
+            "-old line long enough\n"
+            "+new line long enough\n"
+            'diff --git "a/del\\303\\251.txt" "b/del\\303\\251.txt"\n'
+            "deleted file mode 100644\n"
+            '--- "a/del\\303\\251.txt"\n'
+            "+++ /dev/null\n"
+            "@@ -1 +0,0 @@\n"
+            "-gone line long enough\n"
+        )
+        added, removed = self.gate.parse_diff(diff)
+        self.assertEqual(set(added), {"a file.txt", "caf\u00e9.txt", 'qu"ote.txt'})
+        self.assertEqual(
+            set(removed), {"a file.txt", "caf\u00e9.txt", 'qu"ote.txt', "del\u00e9.txt"}
+        )
+        self.assertEqual(added["a file.txt"]["new line long enough"], 1)
+        self.assertEqual(removed["del\u00e9.txt"]["gone line long enough"], 1)
+
+    def test_parse_diff_rejects_unreadable_headers(self) -> None:
+        cases = (
+            (
+                "diff --git a/foo b/foo\n--- a/foo\n+++ b/other\n@@ -1 +1 @@\n-x\n+y\n",
+                "mismatched diff header paths",
+            ),
+            (
+                'diff --git "a/foo" "b/foo"\n--- "a/foo\n+++ "b/foo"\n@@ -1 +1 @@\n',
+                "unterminated quoted diff path",
+            ),
+            (
+                'diff --git a/foo b/foo\n--- a/foo\n+++ "b/foo" trailing\n@@ -1 +1 @@\n',
+                "unexpected text after quoted diff path",
+            ),
+            ("@@ -1 +1 @@\n-x\n+y\n", "no readable file header"),
+            ("diff --git a/foo b/foo\n--- a/foo\n+++ b/\n@@ -1 +1 @@\n", "unreadable diff header"),
+        )
+        for diff, message in cases:
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(self.gate.DiffHeaderError, message):
+                    self.gate.parse_diff(diff)
+
+    def test_unreadable_diff_header_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch.object(self.gate, "load_allowlist", return_value=[]),
+                mock.patch.object(
+                    self.gate, "resolve_endpoints", return_value=("a" * 40, "b" * 40)
+                ),
+                mock.patch.object(
+                    self.gate,
+                    "analyse",
+                    side_effect=self.gate.DiffHeaderError("unreadable diff header: '+++ b/'"),
+                ),
+            ):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    code = self.gate.main(["--repo", tmp])
+        self.assertEqual(code, 2)
+        self.assertIn("::error", output.getvalue())
+        self.assertNotIn("clean", output.getvalue())
 
 
 class RealHistoryReplayTest(unittest.TestCase):

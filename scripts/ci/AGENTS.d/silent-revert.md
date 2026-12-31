@@ -30,8 +30,10 @@ Four load-bearing properties. Drop one, gate becomes decoration.
    `base.sha` records base branch at PR open, and defect class is target
    moving afterwards.
 4. **Fail closed.** Unresolvable ref, no merge base, merge that does not
-   resolve cleanly, git without `merge-tree --write-tree`: all exit non-zero.
-   Never print `clean` for case gate could not analyse.
+   resolve cleanly, git without `merge-tree --write-tree`, or an unreadable
+   `---`/`+++` diff header: all exit non-zero. Never print `clean` for case
+   gate could not analyse. Decode Git's quoted and tab-suffixed paths so files
+   with spaces, quotes or non-ASCII letters are never silently skipped.
 
 There are two declaration mechanisms. one-off deliberate revert declares
 whole PR with `revert:` title, `reverts: #N`, or
@@ -47,4 +49,4 @@ covers rendered files only; never widen it to source trees.
 `core/src/feature/cuda/integer_vif_cuda.c`, and PR deleting them reset file to
 pre-marker blob.
 
-Regression: `python3 scripts/ci/tests/test_check_silent_revert.py` (22 tests).
+Regression: `python3 scripts/ci/tests/test_check_silent_revert.py` (31 tests).

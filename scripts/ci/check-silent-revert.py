@@ -122,6 +122,10 @@ class GitError(RuntimeError):
     """A git invocation the analysis cannot proceed without has failed."""
 
 
+class DiffHeaderError(RuntimeError):
+    """A file header in ``git diff`` output cannot be read unambiguously."""
+
+
 class Repo:
     """Read-only git accessor rooted at one working tree."""
 
@@ -185,24 +189,126 @@ def is_evidence(line: str) -> bool:
     return len(stripped) >= MIN_EVIDENCE_LEN and any(ch.isalnum() for ch in stripped)
 
 
+_GIT_OCTAL_DIGITS = 3
+_GIT_MAX_BYTE = 0xFF
+_GIT_QUOTED_PATH_MIN_LEN = 2
+
+_GIT_ESCAPE_BYTES = {
+    "a": b"\a",
+    "b": b"\b",
+    "t": b"\t",
+    "n": b"\n",
+    "v": b"\v",
+    "f": b"\f",
+    "r": b"\r",
+    '"': b'"',
+    "\\": b"\\",
+}
+
+
+def _decode_git_escape(token: str, index: int) -> tuple[bytes, int]:
+    """Decode one backslash escape from a Git C-style quoted path."""
+    escape = token[index]
+    mapped = _GIT_ESCAPE_BYTES.get(escape)
+    if mapped is not None:
+        return mapped, index + 1
+    digits = token[index : index + 3]
+    if (
+        escape not in "01234567"
+        or len(digits) != _GIT_OCTAL_DIGITS
+        or any(ch not in "01234567" for ch in digits)
+    ):
+        raise DiffHeaderError(f"unreadable escape in quoted diff path: {token!r}")
+    value = int(digits, 8)
+    if value > _GIT_MAX_BYTE:
+        raise DiffHeaderError(f"octal escape out of range in quoted diff path: {token!r}")
+    return bytes([value]), index + 3
+
+
+def _unquote_git_path(token: str) -> str:
+    """Decode a Git C-style quoted path (including octal UTF-8 bytes)."""
+    if not token.startswith('"') or len(token) < _GIT_QUOTED_PATH_MIN_LEN:
+        raise DiffHeaderError(f"unreadable quoted diff path: {token!r}")
+    data = bytearray()
+    index = 1
+    while index < len(token):
+        char = token[index]
+        if char == '"':
+            if token[index + 1 :] not in ("", "\t"):
+                raise DiffHeaderError(f"unexpected text after quoted diff path: {token!r}")
+            return data.decode("utf-8", "surrogateescape")
+        if char != "\\":
+            data.extend(char.encode("utf-8", "surrogateescape"))
+            index += 1
+            continue
+        index += 1
+        if index >= len(token):
+            break
+        chunk, index = _decode_git_escape(token, index)
+        data.extend(chunk)
+    raise DiffHeaderError(f"unterminated quoted diff path: {token!r}")
+
+
+def _merge_header_paths(old_path: str | None, new_path: str | None) -> str | None:
+    """Return the path named by both sides of a ``---``/``+++`` header pair."""
+    if old_path is not None and new_path is not None and old_path != new_path:
+        raise DiffHeaderError(f"mismatched diff header paths: {old_path!r} != {new_path!r}")
+    return new_path if new_path is not None else old_path
+
+
+def _parse_header_path(line: str, marker: str) -> str | None:
+    """Extract the repo path from a ``---`` or ``+++`` diff header."""
+    rest = line[len(marker) :]
+    if rest == "/dev/null":
+        return None
+    if not rest:
+        raise DiffHeaderError(f"unreadable diff header: {line!r}")
+    raw = _unquote_git_path(rest) if rest.startswith('"') else rest.removesuffix("\t")
+    prefix = "a/" if marker == "--- " else "b/"
+    if not raw.startswith(prefix) or raw == prefix:
+        raise DiffHeaderError(f"unreadable diff header: {line!r}")
+    return raw[len(prefix) :]
+
+
+def _count_diff_line(added: FileLines, removed: FileLines, path: str, line: str) -> None:
+    if line.startswith("+"):
+        added[path][line[1:].rstrip()] += 1
+    elif line.startswith("-"):
+        removed[path][line[1:].rstrip()] += 1
+
+
 def parse_diff(diff: str) -> tuple[FileLines, FileLines]:
-    """Split a ``-U0`` unified diff into per-file added and removed line bags."""
+    """Split a ``-U0`` unified diff into per-file added and removed line bags.
+
+    Git may quote paths containing non-ASCII bytes, quotes or backslashes and
+    appends a tab to unquoted paths containing spaces.  Every ``---``/``+++``
+    header must decode cleanly; a header that cannot be read aborts the run so
+    the affected file is never silently skipped.
+    """
     added: FileLines = collections.defaultdict(Lines)
     removed: FileLines = collections.defaultdict(Lines)
-    path = None
+    old_path: str | None = None
+    new_path: str | None = None
+    path: str | None = None
+    in_hunk = False
     for line in diff.split("\n"):
-        # `+++ b/<path>` names every file except a deletion, where it reads
-        # `+++ /dev/null` and only the `--- a/<path>` header carries the name.
-        if line.startswith("+++ b/") or (line.startswith("--- a/") and path is None):
-            path = line[6:]
-        elif line.startswith("diff --git "):
-            path = None
-        elif path is None or is_generated(path):
-            continue
-        elif line.startswith("+") and not line.startswith("+++"):
-            added[path][line[1:].rstrip()] += 1
-        elif line.startswith("-") and not line.startswith("---"):
-            removed[path][line[1:].rstrip()] += 1
+        if line.startswith("diff --git "):
+            old_path = new_path = path = None
+            in_hunk = False
+        elif not in_hunk and line.startswith("--- "):
+            old_path = _parse_header_path(line, "--- ")
+            path = _merge_header_paths(old_path, new_path)
+        elif not in_hunk and line.startswith("+++ "):
+            new_path = _parse_header_path(line, "+++ ")
+            path = _merge_header_paths(old_path, new_path)
+        elif line.startswith("@@"):
+            if path is None:
+                raise DiffHeaderError(f"diff hunk has no readable file header: {line!r}")
+            in_hunk = True
+        elif not in_hunk and line.startswith(("---", "+++")):
+            raise DiffHeaderError(f"unreadable diff header: {line!r}")
+        elif in_hunk and path is not None and not is_generated(path):
+            _count_diff_line(added, removed, path, line)
     return dict(added), dict(removed)
 
 
@@ -713,7 +819,7 @@ def main(argv: list[str] | None = None) -> int:
         allowlist = load_allowlist(repo.root)
         base, head = resolve_endpoints(repo, args)
         findings = analyse(repo, base, head, max(1, args.history_window))
-    except (GitError, AllowlistError) as err:
+    except (GitError, AllowlistError, DiffHeaderError) as err:
         print(f"::error title=Silent-revert gate could not run::{err}")
         return 2
 
