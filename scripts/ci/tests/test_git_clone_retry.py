@@ -5,10 +5,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import os
+import signal
 import stat
 import subprocess  # nosec B404 - CompletedProcess is the mock return type only.
 import tempfile
+import time
 import unittest
 from collections.abc import Callable
 from pathlib import Path
@@ -109,6 +113,54 @@ class GitCloneRetryTests(unittest.TestCase):
             MODULE._kill_process_group(process)
         killpg.assert_called_once_with(process.pid, MODULE.KILL_SIGNAL)
 
+    @unittest.skipIf(os.name == "nt", "named pipes and process groups are POSIX only")
+    def test_timeout_stops_a_running_descendant(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            pipe = Path(temporary) / "alive"
+            os.mkfifo(pipe)
+            reader = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)
+            self.addCleanup(os.close, reader)
+            started: list[subprocess.Popen[bytes]] = []
+            start_clone = MODULE._start_clone
+
+            def start(command: list[str]) -> subprocess.Popen[bytes]:
+                started.append(start_clone(command))
+                return started[-1]
+
+            # The descendant holds the pipe open for as long as it lives.
+            script = '(printf x; exec sleep 60) > "$1" & wait'
+            closed = False
+            try:
+                with mock.patch.object(MODULE, "_start_clone", side_effect=start):
+                    status = MODULE._run_clone(["sh", "-c", script, "sh", str(pipe)], 3, 1, 1)
+                self.assertEqual(os.read(reader, 1), b"x")
+                closed = self._pipe_closed(reader)
+            finally:
+                if started and not closed:
+                    self._stop_group(started[0])
+            self.assertEqual(status, 124)
+            self.assertTrue(closed, "the descendant survived the timeout")
+
+    @staticmethod
+    def _stop_group(process: subprocess.Popen[bytes]) -> None:
+        """End a clone group that the code under test left running."""
+        pid = process.pid
+        if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1 or pid == os.getpgrp():
+            return
+        with contextlib.suppress(OSError):
+            os.killpg(pid, signal.SIGKILL)
+        process.wait(timeout=5)
+
+    @staticmethod
+    def _pipe_closed(reader: int) -> bool:
+        """Whether every writer of the pipe is gone within five seconds."""
+        for _ in range(100):
+            try:
+                return os.read(reader, 1) == b""
+            except BlockingIOError:
+                time.sleep(0.05)
+        return False
+
     def test_invalid_process_groups_are_not_signaled(self) -> None:
         for pid in (0, 1, True, "4242"):
             with self.subTest(pid=pid):
@@ -206,6 +258,32 @@ class GitCloneRetryTests(unittest.TestCase):
             self.assertEqual(len(attempts), 2)
             self.assertFalse(destination.exists())
             self.assertFalse(separate.exists())
+
+    def test_dangling_link_as_separate_git_dir_survives_the_retry(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = root / "target.git"
+            link = root / "meta"
+            try:
+                link.symlink_to(target)
+            except OSError as error:
+                self.skipTest(f"no symbolic links here: {error}")
+            attempts: list[list[str]] = []
+
+            def start(command: list[str], **kwargs: object) -> FakeProcess:
+                attempts.append(command)
+                self.assertTrue(link.is_symlink())
+                self.assertFalse(target.exists())
+                target.mkdir()
+                (target / "partial").write_text("leftover", encoding="utf-8")
+                return FakeProcess(1 if len(attempts) == 1 else 0)
+
+            arguments = ["--attempts=2", "--delay=0", "--", "--separate-git-dir", str(link)]
+            with mock.patch.object(MODULE.subprocess, "Popen", side_effect=start):
+                self.assertEqual(MODULE.main([*arguments, "url", str(root / "clone")]), 0)
+            self.assertEqual(len(attempts), 2)
+            self.assertTrue(link.is_symlink())
+            self.assertTrue(target.is_dir())
 
     def test_existing_separate_git_dir_survives_a_failed_clone(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -486,6 +564,22 @@ class GitCloneRetryTests(unittest.TestCase):
             MODULE._clone_destination(["--branch", "v1", "url", "dest"], None),
             Path("dest"),
         )
+
+    def test_option_value_does_not_stand_in_for_a_missing_destination(self) -> None:
+        for option in (
+            "--bundle-uri",
+            "--object-storage-format",
+            "--ref-format",
+            "--ref-storage-format",
+            "--revision",
+            "--server-option",
+        ):
+            with self.subTest(option=option):
+                arguments = [option, "value", "https://example.invalid/source.git"]
+                self.assertIsNone(MODULE._clone_destination(arguments, None))
+                self.assertEqual(
+                    MODULE._clone_destination([*arguments, "dest"], None), Path("dest")
+                )
 
     def test_missing_executable_is_a_clean_error(self) -> None:
         with mock.patch.object(MODULE.subprocess, "Popen", side_effect=FileNotFoundError("git")):

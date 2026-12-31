@@ -33,7 +33,7 @@ import subprocess  # nosec B404 - argv list, no shell; see the call below.
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 DEFAULT_ATTEMPTS = 3
 DEFAULT_DELAY = 1
@@ -51,17 +51,23 @@ CLONE_OPTIONS_WITH_VALUE = frozenset(
     {
         "--branch",
         "-b",
+        "--bundle-uri",
         "--config",
         "-c",
         "--depth",
         "--filter",
         "--jobs",
         "-j",
+        "--object-storage-format",
         "--origin",
         "-o",
+        "--ref-format",
+        "--ref-storage-format",
         "--reference",
         "--reference-if-able",
+        "--revision",
         "--separate-git-dir",
+        "--server-option",
         "--shallow-exclude",
         "--shallow-since",
         "--template",
@@ -163,72 +169,46 @@ def _worktree(config: list[str]) -> Path | None:
     return worktree
 
 
+def _split_clone_arguments(arguments: list[str]) -> tuple[dict[str, str], list[str]]:
+    """Return the long and short options that carry a value, and the positionals."""
+    values: dict[str, str] = {}
+    positional: list[str] = []
+    index = 0
+    while index < len(arguments):
+        argument = arguments[index]
+        index += 1
+        if argument == "--":
+            positional.extend(arguments[index:])
+            break
+        if not argument.startswith("-"):
+            positional.append(argument)
+        elif "=" in argument:
+            name, value = argument.split("=", 1)
+            values[name] = value
+        elif argument in CLONE_OPTIONS_WITH_VALUE and index < len(arguments):
+            values[argument] = arguments[index]
+            index += 1
+    return values, positional
+
+
+def _under_worktree(path: str, worktree: Path | None) -> Path:
+    """Resolve a clone path the way Git does after its `-C` options."""
+    return Path(path) if worktree is None else worktree / path
+
+
 def _clone_destination(arguments: list[str], worktree: Path | None) -> Path | None:
     """The explicit destination of a clone, if the caller supplied one."""
-    positional: list[str] = []
-    skip_value = False
-    after_separator = False
-    for argument in arguments:
-        if skip_value:
-            skip_value = False
-            continue
-        if after_separator:
-            positional.append(argument)
-            continue
-        if argument == "--":
-            after_separator = True
-            continue
-        if argument.startswith("-"):
-            if "=" not in argument and argument in CLONE_OPTIONS_WITH_VALUE:
-                skip_value = True
-            continue
-        positional.append(argument)
+    _values, positional = _split_clone_arguments(arguments)
     if len(positional) < CLONE_POSITIONAL_MIN:
         return None
-    destination = Path(positional[-1])
-    if worktree is not None and not destination.is_absolute():
-        destination = worktree / destination
-    return destination
+    return _under_worktree(positional[-1], worktree)
 
 
 def _separate_git_dir(arguments: list[str], worktree: Path | None) -> Path | None:
     """Return the --separate-git-dir path of a clone, if one was supplied."""
-    value: str | None = None
-    skip_value = False
-    after_separator = False
-    index = 0
-    while index < len(arguments):
-        argument = arguments[index]
-        if skip_value:
-            skip_value = False
-            index += 1
-            continue
-        if after_separator:
-            index += 1
-            continue
-        if argument == "--":
-            after_separator = True
-        elif argument.startswith("--separate-git-dir="):
-            value = argument.split("=", 1)[1]
-        elif argument == "--separate-git-dir":
-            if index + 1 < len(arguments):
-                value = arguments[index + 1]
-                index += 2
-                continue
-            value = None
-        elif (
-            argument.startswith("-")
-            and "=" not in argument
-            and argument in CLONE_OPTIONS_WITH_VALUE
-        ):
-            skip_value = True
-        index += 1
-    if not value:
-        return None
-    path = Path(value)
-    if worktree is not None and not path.is_absolute():
-        path = worktree / path
-    return path
+    values, _positional = _split_clone_arguments(arguments)
+    value = values.get("--separate-git-dir")
+    return _under_worktree(value, worktree) if value else None
 
 
 def _clone_command(git: str, config: list[str], clone_args: list[str]) -> list[str]:
@@ -264,12 +244,44 @@ def _empty_destination(destination: Path) -> None:
         _remove_destination(child)
 
 
-def _clean_partial_path(path: Path, existed: bool, was_empty: bool) -> None:
+class _ClonePath(NamedTuple):
+    """A path the clone writes, with its state before the first attempt."""
+
+    label: str
+    path: Path
+    existed: bool
+    was_empty: bool
+
+
+def _record_path(label: str, path: Path) -> _ClonePath:
+    was_empty = path.is_dir() and not any(path.iterdir())
+    return _ClonePath(label, path, path.exists(), was_empty)
+
+
+def _clone_paths(
+    clone_args: list[str], destination: Path, worktree: Path | None
+) -> list[_ClonePath]:
+    """Record every path a failed attempt may leave behind."""
+    paths = [_record_path("destination", destination)]
+    separate = _separate_git_dir(clone_args, worktree)
+    if separate is not None and separate.resolve() != destination.resolve():
+        # Git writes through a link, so own the target and never the link itself.
+        paths.append(_record_path("separate git dir", separate.resolve()))
+    return paths
+
+
+def _clean_partial_path(partial: _ClonePath) -> None:
     """Clean only what a failed attempt created, preserving pre-existing data."""
-    if was_empty:
-        _empty_destination(path)
-    elif not existed and path.exists():
-        _remove_destination(path)
+    try:
+        if partial.was_empty:
+            _empty_destination(partial.path)
+        elif not partial.existed and partial.path.exists():
+            _remove_destination(partial.path)
+    except OSError as error:
+        print(
+            f"git_clone_retry: cannot remove partial {partial.label} {partial.path}: {error}",
+            file=sys.stderr,
+        )
 
 
 def _start_clone(command: list[str]) -> subprocess.Popen[bytes]:
@@ -364,36 +376,14 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     command = _clone_command(git, config, clone_args)
-    separate_git_dir = _separate_git_dir(clone_args, worktree)
-    destination_existed = destination.exists()
-    destination_was_empty = destination.is_dir() and not any(destination.iterdir())
-    separate_existed = separate_git_dir is not None and separate_git_dir.exists()
-    separate_was_empty = (
-        separate_git_dir is not None
-        and separate_git_dir.is_dir()
-        and not any(separate_git_dir.iterdir())
-    )
+    paths = _clone_paths(clone_args, destination, worktree)
     status = 1
     for attempt in range(1, attempts + 1):
         status = _run_clone(command, timeout, attempt, attempts)
         if status == 0:
             return 0
-        try:
-            _clean_partial_path(destination, destination_existed, destination_was_empty)
-        except OSError as error:
-            print(
-                f"git_clone_retry: cannot remove partial destination " f"{destination}: {error}",
-                file=sys.stderr,
-            )
-        if separate_git_dir is not None and separate_git_dir != destination:
-            try:
-                _clean_partial_path(separate_git_dir, separate_existed, separate_was_empty)
-            except OSError as error:
-                print(
-                    "git_clone_retry: cannot remove partial separate git dir "
-                    f"{separate_git_dir}: {error}",
-                    file=sys.stderr,
-                )
+        for partial in paths:
+            _clean_partial_path(partial)
         if attempt < attempts:
             pause = attempt * delay
             print(
