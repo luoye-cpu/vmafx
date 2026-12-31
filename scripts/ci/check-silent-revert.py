@@ -51,7 +51,8 @@ turns findings into notices.
 
 Fails closed.  Anything that makes the analysis unsound — an unresolvable ref,
 no merge base, a conflicting merge, a git too old for ``merge-tree
---write-tree`` — exits non-zero rather than reporting "clean".
+--write-tree`` or NUL-delimited ``cat-file -Z`` — exits non-zero rather than
+reporting "clean".
 
 Exit codes: 0 clean (or declared), 1 findings, 2 usage / unanalysable.
 """
@@ -788,46 +789,42 @@ def branch_intent(repo: Repo, merge_base: str, head: str) -> tuple[FileLines, Fi
     return added, removed
 
 
-def _history_rows(requests: list[str], revs: list[str], stdout: str) -> dict[str, str]:
-    """Parse a line-delimited cat-file batch, rejecting unexpected responses."""
+def _history_rows(requests: list[bytes], revs: list[str], stdout: bytes) -> dict[str, str]:
+    """Parse a NUL-delimited cat-file batch, rejecting unexpected responses."""
     if not stdout:
-        rows: list[str] = []
-    elif not stdout.endswith("\n"):
+        rows: list[bytes] = []
+    elif not stdout.endswith(b"\0"):
         raise GitError("git cat-file returned an unterminated history response")
     else:
-        rows = stdout[:-1].split("\n")
+        rows = stdout[:-1].split(b"\0")
     if len(rows) != len(requests):
         raise GitError(
             f"git cat-file returned {len(rows)} rows for {len(requests)} history queries"
         )
     seen: dict[str, str] = {}
     for request, rev, row in zip(requests, revs, rows, strict=True):
-        if row == f"{request} missing":
+        if row == request + b" missing":
             continue
-        blob = row.removesuffix(" submodule")
-        if not re.fullmatch(r"[0-9a-f]{40,64}", blob):
+        blob = row.removesuffix(b" submodule")
+        if not re.fullmatch(rb"[0-9a-f]{40,64}", blob):
             raise GitError(f"git cat-file returned an unexpected response: {row!r}")
-        seen.setdefault(blob, rev)
+        seen.setdefault(blob.decode("ascii"), rev)
     return seen
 
 
 def history_blobs(repo: Repo, ref: str, path: str, window: int) -> dict[str, str]:
     """Map every blob *path* held over the last *window* commits to its commit."""
-    if "\n" in path or "\r" in path:
-        raise GitError(f"cannot query history for a path containing a line break: {path!r}")
     revs = repo.out("log", f"--max-count={window}", "--format=%H", ref, "--", path).split()
     if not revs:
         return {}
-    requests = [f"{rev}:{path}" for rev in revs]
-    query = "\n".join(requests) + "\n"
+    encoded_path = path.encode("utf-8", "surrogateescape")
+    requests = [rev.encode("ascii") + b":" + encoded_path for rev in revs]
+    query = b"".join(request + b"\0" for request in requests)
     try:
         proc = subprocess.run(  # noqa: S603 -- fixed argv list, no shell; refs come from git itself
-            [GIT, "-C", str(repo.root), "cat-file", "--batch-check=%(objectname)"],
+            [GIT, "-C", str(repo.root), "cat-file", "--batch-check=%(objectname)", "-Z"],
             input=query,
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="surrogateescape",
             check=False,
             timeout=GIT_TIMEOUT_S,
         )
@@ -835,7 +832,8 @@ def history_blobs(repo: Repo, ref: str, path: str, window: int) -> dict[str, str
         raise GitError(f"git cat-file timed out after {GIT_TIMEOUT_S}s") from exc
     if proc.returncode != 0:
         raise GitError(
-            f"git cat-file --batch-check failed ({proc.returncode}): {proc.stderr.strip()}"
+            f"git cat-file --batch-check -Z failed ({proc.returncode}): "
+            + proc.stderr.decode("utf-8", "replace").strip()
         )
     return _history_rows(requests, revs, proc.stdout)
 

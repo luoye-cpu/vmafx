@@ -47,7 +47,8 @@ Four load-bearing properties. Drop one, gate becomes decoration.
    `base.sha` records base branch at PR open, and defect class is target
    moving afterwards.
 4. **Fail closed.** Unresolvable ref, no merge base, merge that does not
-   resolve cleanly, git without `merge-tree --write-tree`, or an unreadable
+   resolve cleanly, git without `merge-tree --write-tree` or NUL-delimited
+   `cat-file -Z`, or an unreadable
    `---`/`+++` diff header: all exit non-zero. Never print `clean` for case
    gate could not analyse. Decode Git's quoted and tab-suffixed paths so files
    with spaces, quotes or non-ASCII letters are never silently skipped. Diff
@@ -57,10 +58,10 @@ Four load-bearing properties. Drop one, gate becomes decoration.
    read as raw bytes split only on `\n` so lone carriage returns count the same
    on both sides. Failed `cat-file`/`check-attr` reads and unparseable
    `ls-tree` records raise `GitError` instead of degrading to empty/binary;
-   `history_blobs()` rejects paths containing line breaks, validates that the
-   `cat-file` batch has exactly one row per query, skips only a
-   `<rev>:<path> missing` row matching that exact query, and accepts Git's
-   `submodule` object-name suffix.
+   `history_blobs()` uses NUL-delimited `cat-file -Z` queries, validates that
+   the response has exactly one NUL-delimited row per query in order, skips
+   only a `<rev>:<path> missing` row matching that exact query, and accepts
+   Git's `submodule` object-name suffix.
 
 There are two declaration mechanisms. one-off deliberate revert declares
 whole PR with `revert:` title, `reverts: #N`, or

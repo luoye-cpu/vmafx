@@ -1396,13 +1396,22 @@ class DiffHeaderParsingTest(unittest.TestCase):
         with self.assertRaisesRegex(self.gate.GitError, "cat-file"):
             self.gate._blob_content_lines(self.gate.Repo(ROOT), "0" * 40)
 
-    def test_history_blobs_rejects_line_break_paths(self) -> None:
-        """A line-delimited batch cannot represent or align paths with line breaks."""
-        repo = self.gate.Repo(ROOT)
-        for path in ("bad\npath", "bad\rpath"):
-            with self.subTest(path=path):
-                with self.assertRaisesRegex(self.gate.GitError, "line break"):
-                    self.gate.history_blobs(repo, "HEAD", path, 5)
+    def test_history_blobs_queries_line_break_paths_nul_delimited(self) -> None:
+        """CR/LF paths, including a trailing CR, use NUL-delimited cat-file -Z."""
+        rev = "a" * 40
+        blob = "b" * 40
+        for path in ("core/src/car\rridge.c", "core/src/trailing\r", "core/src/new\nline.c"):
+            repo = mock.Mock()
+            repo.out.return_value = rev + "\n"
+            proc = subprocess.CompletedProcess([], 0, stdout=blob.encode() + b"\0", stderr=b"")
+            with (
+                self.subTest(path=path),
+                mock.patch.object(self.gate.subprocess, "run", return_value=proc) as run,
+            ):
+                got = self.gate.history_blobs(repo, "HEAD", path, 5)
+                self.assertEqual(got, {blob: rev})
+                self.assertIn("-Z", run.call_args.args[0])
+                self.assertEqual(run.call_args.kwargs["input"], f"{rev}:{path}".encode() + b"\0")
 
     def test_history_blobs_rejects_unexpected_cat_file_responses(self) -> None:
         """Extra, misaligned, or truncated cat-file rows fail closed."""
@@ -1411,12 +1420,12 @@ class DiffHeaderParsingTest(unittest.TestCase):
         repo = mock.Mock()
         repo.out.return_value = rev + "\n"
         for stdout in (
-            f"{blob}\nnot-a-real-path missing\n",
-            f"{'c' * 40}:missing missing\n",
-            blob,
-            "",
+            f"{blob}\0not-a-real-path missing\0".encode(),
+            f"{'c' * 40}:missing missing\0".encode(),
+            blob.encode(),
+            b"",
         ):
-            proc = subprocess.CompletedProcess([], 0, stdout=stdout, stderr="")
+            proc = subprocess.CompletedProcess([], 0, stdout=stdout, stderr=b"")
             with self.subTest(stdout=stdout):
                 with mock.patch.object(self.gate.subprocess, "run", return_value=proc):
                     with self.assertRaises(self.gate.GitError):
