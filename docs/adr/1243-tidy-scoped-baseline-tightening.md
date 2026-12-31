@@ -44,8 +44,8 @@ serialize arbitrary editors or Git operations that ignore the lock.
 
 - A focused fix can remove its measured allowance without changing other files.
 - A scoped report cannot relax debt, clear unselected headers, or represent a
-  full new tree measurement. Its original `tus` and tool metadata remain the
-  last full report; scoped provenance identifies subsequent measurements.
+  full new tree measurement. Its generator and tool metadata remain the last
+  full report; scoped provenance identifies subsequent measurements.
 - Empty/missing selections, failed tools, malformed diagnostics and regressions
   leave the original file unchanged. Full CI still measures all configured TUs.
 - NOLINT source/header read failures are measurement failures, never zero debt.
@@ -53,6 +53,17 @@ serialize arbitrary editors or Git operations that ignore the lock.
   Linux/macOS developer lanes); measurements without writes remain portable.
   Contending writers fail with exit 5 and can retry after the owner exits.
 - No third-party dependency, native runtime change or CI skip is introduced.
+
+## Status update 2027-01-01: `tus` counts the measured source list
+
+The 2026-09-08 consequence that scoped writes retain the original `tus` no
+longer holds. `tus` has one meaning: the number of translation units listed in
+`measured_sources`. Full and scoped baseline writers derive it from that list,
+so adding a source or dropping a deleted source updates the list and `tus`
+together. The checked-in baselines and a regression test enforce
+`tus == len(measured_sources)`, and loading a baseline with a mismatched count
+fails closed. Generator and tool metadata still describe the last full
+measurement.
 
 ## References
 
