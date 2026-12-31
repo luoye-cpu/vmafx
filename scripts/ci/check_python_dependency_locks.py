@@ -1967,11 +1967,16 @@ def scan_uv_version_echo(relative: Path, content: Iterable[str] | str) -> list[s
     return problems
 
 
-def _read_consumer(root: Path, relative: Path) -> str:
-    """Return one consumer as LF text, read under the install-surface cap."""
+def _read_consumer_bytes(root: Path, relative: Path) -> bytes:
+    """Return one consumer as stored, read under the install-surface cap."""
     name = _format_repo_path(relative)
     over = f"{name}: install surface exceeds {MAX_INSTALL_SURFACE_BYTES} bytes"
-    raw = _read_capped(root / relative, name, MAX_INSTALL_SURFACE_BYTES, over)
+    return _read_capped(root / relative, name, MAX_INSTALL_SURFACE_BYTES, over)
+
+
+def _consumer_text(relative: Path, raw: bytes) -> str:
+    """Return a consumer's bytes as text with LF line ends only."""
+    name = _format_repo_path(relative)
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as error:
@@ -1982,9 +1987,9 @@ def _read_consumer(root: Path, relative: Path) -> str:
 def _scan_consumers(root: Path, manifest: dict[str, Any], all_tracked: list[Path]) -> list[str]:
     """Scan every tracked consumer under the per-file and aggregate caps.
 
-    Each consumer is read first (so the aggregate counts what was read under
-    the per-file cap; a refused file does not count) and only then scanned;
-    when the aggregate cap is crossed, the finding names the file that crossed
+    Each consumer is read first, and the aggregate counts the bytes as they
+    were read: before line ends are normalised, and also when they do not
+    decode. A file the per-file cap refuses does not count. When the aggregate cap is crossed, the finding names the file that crossed
     it and how many consumers were left unscanned (issue 3681).
     """
     problems: list[str] = []
@@ -1992,14 +1997,14 @@ def _scan_consumers(root: Path, manifest: dict[str, Any], all_tracked: list[Path
     consumers = list(tracked_consumer_paths(root, all_paths=all_tracked))
     for index, relative in enumerate(consumers):
         try:
-            text = _read_consumer(root, relative)
+            raw = _read_consumer_bytes(root, relative)
         except ContractError as error:
             problems.append(str(error))
             continue
         except OSError as error:
             problems.append(f"{_format_repo_path(relative)}: {error}")
             continue
-        consumer_bytes += len(text.encode("utf-8"))
+        consumer_bytes += len(raw)
         if consumer_bytes > MAX_AGGREGATE_CONSUMER_BYTES:
             problems.append(
                 f"aggregate consumer size {consumer_bytes} exceeds limit of "
@@ -2008,6 +2013,11 @@ def _scan_consumers(root: Path, manifest: dict[str, Any], all_tracked: list[Path
                 f"including this one, left unscanned"
             )
             break
+        try:
+            text = _consumer_text(relative, raw)
+        except ContractError as error:
+            problems.append(str(error))
+            continue
         problems.extend(_scan_consumer(relative, text, manifest, root))
     return problems
 

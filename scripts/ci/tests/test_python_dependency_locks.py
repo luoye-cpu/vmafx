@@ -2759,15 +2759,53 @@ class BoundedReadTests(unittest.TestCase):
 
     def test_consumer_text_has_lf_line_ends_only(self) -> None:
         self.write("scripts/setup.sh", 1).write_bytes(b"a\r\nb\rc\nd")
-        text = self.checker._read_consumer(self.root, Path("scripts/setup.sh"))
+        relative = Path("scripts/setup.sh")
+        raw = self.checker._read_consumer_bytes(self.root, relative)
+        self.assertEqual(raw, b"a\r\nb\rc\nd")
+        text = self.checker._consumer_text(relative, raw)
         self.assertEqual(text, "a\nb\nc\nd")
 
     def test_undecodable_consumer_is_one_finding(self) -> None:
-        self.write("scripts/setup.sh", 1).write_bytes(b"\xff\n")
         with self.assertRaisesRegex(
             self.checker.ContractError, r"^scripts/setup\.sh: 'utf-8' codec can't decode"
         ):
-            self.checker._read_consumer(self.root, Path("scripts/setup.sh"))
+            self.checker._consumer_text(Path("scripts/setup.sh"), b"\xff\n")
+
+    def scan_two_consumers(self, first: bytes, second: bytes, aggregate: int) -> list[str]:
+        self.write("scripts/a.sh", 1).write_bytes(first)
+        self.write("scripts/b.sh", 1).write_bytes(second)
+        consumers = [Path("scripts/a.sh"), Path("scripts/b.sh")]
+        with mock.patch.object(self.checker, "MAX_AGGREGATE_CONSUMER_BYTES", aggregate):
+            found: list[str] = self.checker._scan_consumers(
+                self.root, {"uv_version": "0.12.18", "locks": []}, consumers
+            )
+        return found
+
+    def test_aggregate_counts_crlf_bytes_as_stored(self) -> None:
+        lf, crlf = b"true\n" * 4, b"true\r\n" * 4
+        self.assertEqual(self.scan_two_consumers(lf, lf, 47), [])
+        self.assertEqual(self.scan_two_consumers(crlf, crlf, 48), [])
+        problems = self.scan_two_consumers(crlf, crlf, 47)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("aggregate consumer size 48 exceeds limit of 47 bytes", problems[0])
+
+    def test_aggregate_counts_a_consumer_that_does_not_decode(self) -> None:
+        problems = self.scan_two_consumers(b"\xff" * 30, b"#" * 30, 59)
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn("codec can't decode", problems[0])
+        self.assertIn("aggregate consumer size 60 exceeds limit of 59 bytes", problems[1])
+
+    def test_consumer_that_grows_after_the_size_check_is_refused(self) -> None:
+        self.write("scripts/setup.sh", 11)
+        small = os.stat_result((stat.S_IFREG, 0, 0, 1, 0, 0, 5, 0, 0, 0))
+        with (
+            mock.patch.object(self.checker, "MAX_INSTALL_SURFACE_BYTES", 10),
+            mock.patch.object(Path, "stat", return_value=small),
+            self.assertRaisesRegex(
+                self.checker.BoundedReadError, "exceeds maximum read limit of 10 bytes"
+            ),
+        ):
+            self.checker._read_consumer_bytes(self.root, Path("scripts/setup.sh"))
 
     def test_stamp_lock_refuses_an_oversized_generated_lock(self) -> None:
         generated = self.write("generated.txt", 11)
