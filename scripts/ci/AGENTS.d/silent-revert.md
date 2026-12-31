@@ -49,4 +49,4 @@ covers rendered files only; never widen it to source trees.
 `core/src/feature/cuda/integer_vif_cuda.c`, and PR deleting them reset file to
 pre-marker blob.
 
-Regression: `python3 scripts/ci/tests/test_check_silent_revert.py` (31 tests).
+Regression: `python3 scripts/ci/tests/test_check_silent_revert.py` (33 tests).

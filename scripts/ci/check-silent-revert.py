@@ -312,7 +312,7 @@ def parse_diff(diff: str) -> tuple[FileLines, FileLines]:
     return dict(added), dict(removed)
 
 
-DIFF_FLAGS = ("--no-color", "--no-renames", "--no-ext-diff", "-U0", "-M0")
+DIFF_FLAGS = ("--no-color", "--no-renames", "--no-ext-diff", "-U0")
 
 
 def diff_pair(repo: Repo, before: str, after: str) -> tuple[FileLines, FileLines]:
@@ -372,6 +372,8 @@ def history_blobs(repo: Repo, ref: str, path: str, window: int) -> dict[str, str
             input=query,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="surrogateescape",
             check=False,
             timeout=GIT_TIMEOUT_S,
         )
@@ -730,6 +732,11 @@ def analyse(repo: Repo, base: str, head: str, window: int) -> list[Finding]:
     ]
 
 
+def printable(text: str) -> str:
+    """Escape surrogate bytes so annotation output is always valid UTF-8."""
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+
+
 def report(findings: list[Finding], note: str) -> None:
     """Print findings in GitHub-Actions annotation form."""
     by_kind: dict[str, list[Finding]] = collections.defaultdict(list)
@@ -737,9 +744,11 @@ def report(findings: list[Finding], note: str) -> None:
         by_kind[finding["kind"]].append(finding)
     for kind in ("rewind", "reverse-hunk", "dropped", "resurrected"):
         for finding in by_kind.get(kind, []):
-            print(f"{note}title=Silent revert ({kind})::{finding['path']}: {finding['detail']}")
+            path = printable(finding["path"])
+            detail = printable(finding["detail"])
+            print(f"{note}title=Silent revert ({kind})::{path}: {detail}")
             for line in finding["lines"]:
-                print(f"    {line[:160]}")
+                print(f"    {printable(line[:160])}")
 
 
 EXPLAIN = """
@@ -800,8 +809,8 @@ def report_declared(findings: list[Finding], allowlist: list[dict[str, Any]]) ->
             blocking.append(finding)
             continue
         print(
-            f"::notice title=Declared reversal ({finding['kind']})::{finding['path']}: "
-            f"{finding['detail']} — declared by {entry['adr']} in {ALLOWLIST_PATH}"
+            f"::notice title=Declared reversal ({finding['kind']})::{printable(finding['path'])}: "
+            f"{printable(finding['detail'])} — declared by {entry['adr']} in {ALLOWLIST_PATH}"
         )
     return blocking
 
@@ -820,7 +829,7 @@ def main(argv: list[str] | None = None) -> int:
         base, head = resolve_endpoints(repo, args)
         findings = analyse(repo, base, head, max(1, args.history_window))
     except (GitError, AllowlistError, DiffHeaderError) as err:
-        print(f"::error title=Silent-revert gate could not run::{err}")
+        print(f"::error title=Silent-revert gate could not run::{printable(str(err))}")
         return 2
 
     if args.json_out:

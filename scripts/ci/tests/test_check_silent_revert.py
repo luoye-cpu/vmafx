@@ -30,6 +30,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any, ClassVar
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
@@ -171,6 +172,25 @@ class SilentRevertGateTest(unittest.TestCase):
         self.assertIn("reverse-hunk", result.stdout)
         self.assertIn(base[:9], result.stdout, "the report must name the commit being undone")
 
+    @unittest.skipIf(os.name == "nt", "Windows file names are UTF-16, not arbitrary bytes")
+    def test_non_utf8_filename_is_reported(self) -> None:
+        """A path decoded from Git octal quoting must survive rewind history lookups."""
+        bad = os.fsdecode(b"core/src/bad\xff.c")
+        self.write(bad, STALE)
+        self.commit("feat(core): add the scaler")
+        self.write(bad, FIXED)
+        base = self.commit("fix(core): accumulate the scaler in int64 (ADR-9999)")
+
+        git(self.repo, "checkout", "-q", "-b", "feature", base)
+        self.write(bad, STALE)
+        self.write("core/src/unrelated.c", "void unrelated(void) { }\n")
+        head = self.commit("perf(core): unrelated tweak")
+
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("rewind", result.stdout)
+
     def test_merge_resolution_dropping_target_lines_is_caught(self) -> None:
         """A merge commit inside the branch that resolves against the target fails."""
         self.seed()
@@ -208,6 +228,24 @@ class SilentRevertGateTest(unittest.TestCase):
         git(self.repo, "checkout", "-q", "-b", "feature", base)
         self.write("core/src/extra.c", "int extra(void) { return 7; }\n")
         head = self.commit("feat(core): add an extra helper")
+
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("clean", result.stdout)
+
+    def test_rename_and_edit_is_clean(self) -> None:
+        """A rename-and-edit diff must not fail on differing old and new paths."""
+        self.seed()
+        self.write("core/src/scale.c", FIXED)
+        base = self.commit("fix(core): accumulate the scaler in int64 (ADR-9999)")
+
+        git(self.repo, "checkout", "-q", "-b", "feature", base)
+        git(self.repo, "mv", "core/src/scale.c", "core/src/scale_renamed.c")
+        renamed = FIXED.replace(
+            "return (int)(accumulator >> 2);", "return (int)(accumulator >> 2) + 1;"
+        )
+        self.write("core/src/scale_renamed.c", renamed)
+        head = self.commit("refactor(core): rename the scaler and tweak rounding")
 
         result = run_gate(self.repo, base, head)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -650,6 +688,8 @@ class SilentRevertGateTest(unittest.TestCase):
 class DiffHeaderParsingTest(unittest.TestCase):
     """Direct parsing and fail-closed checks for diff headers (#4030)."""
 
+    gate: ClassVar[Any]
+
     @classmethod
     def setUpClass(cls) -> None:
         spec = importlib.util.spec_from_file_location("check_silent_revert_gate", GATE)
@@ -683,14 +723,22 @@ class DiffHeaderParsingTest(unittest.TestCase):
             "+++ /dev/null\n"
             "@@ -1 +0,0 @@\n"
             "-gone line long enough\n"
+            'diff --git "a/bad\\377.txt" "b/bad\\377.txt"\n'
+            '--- "a/bad\\377.txt"\n'
+            '+++ "b/bad\\377.txt"\n'
+            "@@ -1 +1 @@\n"
+            "-old line long enough\n"
+            "+new line long enough\n"
         )
         added, removed = self.gate.parse_diff(diff)
-        self.assertEqual(set(added), {"a file.txt", "caf\u00e9.txt", 'qu"ote.txt'})
+        self.assertEqual(set(added), {"a file.txt", "caf\u00e9.txt", 'qu"ote.txt', "bad\udcff.txt"})
         self.assertEqual(
-            set(removed), {"a file.txt", "caf\u00e9.txt", 'qu"ote.txt', "del\u00e9.txt"}
+            set(removed),
+            {"a file.txt", "caf\u00e9.txt", 'qu"ote.txt', "del\u00e9.txt", "bad\udcff.txt"},
         )
         self.assertEqual(added["a file.txt"]["new line long enough"], 1)
         self.assertEqual(removed["del\u00e9.txt"]["gone line long enough"], 1)
+        self.assertEqual(added["bad\udcff.txt"]["new line long enough"], 1)
 
     def test_parse_diff_rejects_unreadable_headers(self) -> None:
         cases = (
