@@ -1396,6 +1396,32 @@ class DiffHeaderParsingTest(unittest.TestCase):
         with self.assertRaisesRegex(self.gate.GitError, "cat-file"):
             self.gate._blob_content_lines(self.gate.Repo(ROOT), "0" * 40)
 
+    def test_history_blobs_rejects_line_break_paths(self) -> None:
+        """A line-delimited batch cannot represent or align paths with line breaks."""
+        repo = self.gate.Repo(ROOT)
+        for path in ("bad\npath", "bad\rpath"):
+            with self.subTest(path=path):
+                with self.assertRaisesRegex(self.gate.GitError, "line break"):
+                    self.gate.history_blobs(repo, "HEAD", path, 5)
+
+    def test_history_blobs_rejects_unexpected_cat_file_responses(self) -> None:
+        """Extra, misaligned, or truncated cat-file rows fail closed."""
+        rev = "a" * 40
+        blob = "b" * 40
+        repo = mock.Mock()
+        repo.out.return_value = rev + "\n"
+        for stdout in (
+            f"{blob}\nnot-a-real-path missing\n",
+            f"{'c' * 40}:missing missing\n",
+            blob,
+            "",
+        ):
+            proc = subprocess.CompletedProcess([], 0, stdout=stdout, stderr="")
+            with self.subTest(stdout=stdout):
+                with mock.patch.object(self.gate.subprocess, "run", return_value=proc):
+                    with self.assertRaises(self.gate.GitError):
+                        self.gate.history_blobs(repo, "HEAD", "core/src/scale.c", 5)
+
     def test_unreadable_diff_header_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with (

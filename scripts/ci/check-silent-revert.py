@@ -788,12 +788,38 @@ def branch_intent(repo: Repo, merge_base: str, head: str) -> tuple[FileLines, Fi
     return added, removed
 
 
+def _history_rows(requests: list[str], revs: list[str], stdout: str) -> dict[str, str]:
+    """Parse a line-delimited cat-file batch, rejecting unexpected responses."""
+    if not stdout:
+        rows: list[str] = []
+    elif not stdout.endswith("\n"):
+        raise GitError("git cat-file returned an unterminated history response")
+    else:
+        rows = stdout[:-1].split("\n")
+    if len(rows) != len(requests):
+        raise GitError(
+            f"git cat-file returned {len(rows)} rows for {len(requests)} history queries"
+        )
+    seen: dict[str, str] = {}
+    for request, rev, row in zip(requests, revs, rows, strict=True):
+        if row == f"{request} missing":
+            continue
+        blob = row.removesuffix(" submodule")
+        if not re.fullmatch(r"[0-9a-f]{40,64}", blob):
+            raise GitError(f"git cat-file returned an unexpected response: {row!r}")
+        seen.setdefault(blob, rev)
+    return seen
+
+
 def history_blobs(repo: Repo, ref: str, path: str, window: int) -> dict[str, str]:
     """Map every blob *path* held over the last *window* commits to its commit."""
+    if "\n" in path or "\r" in path:
+        raise GitError(f"cannot query history for a path containing a line break: {path!r}")
     revs = repo.out("log", f"--max-count={window}", "--format=%H", ref, "--", path).split()
     if not revs:
         return {}
-    query = "\n".join(f"{rev}:{path}" for rev in revs) + "\n"
+    requests = [f"{rev}:{path}" for rev in revs]
+    query = "\n".join(requests) + "\n"
     try:
         proc = subprocess.run(  # noqa: S603 -- fixed argv list, no shell; refs come from git itself
             [GIT, "-C", str(repo.root), "cat-file", "--batch-check=%(objectname)"],
@@ -811,15 +837,7 @@ def history_blobs(repo: Repo, ref: str, path: str, window: int) -> dict[str, str
         raise GitError(
             f"git cat-file --batch-check failed ({proc.returncode}): {proc.stderr.strip()}"
         )
-    seen: dict[str, str] = {}
-    for rev, line in zip(revs, proc.stdout.split("\n"), strict=False):
-        if not line or line.endswith(" missing"):
-            continue
-        blob = line.removesuffix(" submodule").strip()
-        if not re.fullmatch(r"[0-9a-f]{40,64}", blob):
-            raise GitError(f"git cat-file returned unreadable object name: {blob!r}")
-        seen.setdefault(blob, rev)
-    return seen
+    return _history_rows(requests, revs, proc.stdout)
 
 
 def commit_diffs(

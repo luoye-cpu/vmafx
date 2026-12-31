@@ -57,7 +57,9 @@ Four load-bearing properties. Drop one, gate becomes decoration.
    read as raw bytes split only on `\n` so lone carriage returns count the same
    on both sides. Failed `cat-file`/`check-attr` reads and unparseable
    `ls-tree` records raise `GitError` instead of degrading to empty/binary;
-   `history_blobs()` skips `<rev>:<path> missing` lines and accepts Git's
+   `history_blobs()` rejects paths containing line breaks, validates that the
+   `cat-file` batch has exactly one row per query, skips only a
+   `<rev>:<path> missing` row matching that exact query, and accepts Git's
    `submodule` object-name suffix.
 
 There are two declaration mechanisms. one-off deliberate revert declares
@@ -74,4 +76,4 @@ covers rendered files only; never widen it to source trees.
 `core/src/feature/cuda/integer_vif_cuda.c`, and PR deleting them reset file to
 pre-marker blob.
 
-Regression: `python3 scripts/ci/tests/test_check_silent_revert.py` (65 tests).
+Regression: `python3 scripts/ci/tests/test_check_silent_revert.py` (67 tests).
