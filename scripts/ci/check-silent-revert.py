@@ -108,6 +108,7 @@ ALLOWLIST_PATH = Path("scripts/ci/silent-revert-allowlist.json")
 MIN_EVIDENCE_LEN = 6
 MIN_EVIDENCE_LINES = 2
 LS_TREE_FIELDS = 3
+SUBMODULE_PREFIX = "commit "
 
 # Conflict markers are never content worth protecting: `scripts/ci/
 # check-conflict-markers.sh` exists because master has carried them before
@@ -448,6 +449,8 @@ def _tree_blobs(repo: Repo, treeish: str) -> dict[str, str]:
             raise GitError(f"cannot parse ls-tree record: {entry!r}")
         if fields[1] == "blob":
             blobs[path] = fields[2]
+        elif fields[1] == "commit":
+            blobs[path] = f"{SUBMODULE_PREFIX}{fields[2]}"
     return blobs
 
 
@@ -478,14 +481,22 @@ def _path_attributes(repo: Repo, paths: set[str], attr_source: str) -> tuple[set
         elif attribute == "diff":
             if value == "unset":
                 binary.add(path)
-            elif value != "unspecified":
+            elif value == "set":
                 forced_text.add(path)
     forced_text -= binary
     return binary, forced_text
 
 
+def _submodule_line(blob: str) -> str | None:
+    if blob.startswith(SUBMODULE_PREFIX):
+        return f"Subproject commit {blob[len(SUBMODULE_PREFIX):]}"
+    return None
+
+
 def _blob_content_lines(repo: Repo, blob: str, *, force_text: bool = False) -> Lines | None:
     """Count a text blob's lines; return None for binary content."""
+    if (line := _submodule_line(blob)) is not None:
+        return Lines({line: 1})
     data = repo.run_bytes("cat-file", "blob", blob).stdout
     if not force_text and b"\x00" in data[:8000]:
         return None
@@ -502,6 +513,12 @@ def _diff_blobs(
     repo: Repo, before_blob: str, after_blob: str, *, force_text: bool = False
 ) -> tuple[Lines, Lines]:
     """Return line-level added/removed bags for two blobs."""
+    before_line = _submodule_line(before_blob)
+    after_line = _submodule_line(after_blob)
+    if before_line is not None or after_line is not None:
+        if before_line is None or after_line is None or before_blob == after_blob:
+            return Lines(), Lines()
+        return Lines({after_line: 1}), Lines({before_line: 1})
     added: Lines = Lines()
     removed: Lines = Lines()
     args = ["diff", "--no-color", "--no-renames", "--no-ext-diff"]
@@ -539,8 +556,88 @@ def _map_tree_paths(
     return mapping, claimed
 
 
+def _mapped_pairs(
+    repo: Repo,
+    base: str,
+    path: str,
+    mapped: str,
+    merged_blobs: dict[str, str],
+    claimed: set[str],
+    window: int,
+) -> list[tuple[str, str]]:
+    """Return (destination, merged blob) pairs that base *path* maps to."""
+    pairs = [(mapped, merged_blobs[mapped])]
+    if mapped == path or path not in merged_blobs or path in claimed:
+        return pairs
+    if merged_blobs[path] in history_blobs(repo, base, path, window):
+        pairs.append((path, merged_blobs[path]))
+        claimed.add(path)
+    return pairs
+
+
+def _apply_blob_diff(
+    repo: Repo,
+    added: FileLines,
+    removed: FileLines,
+    destination: str,
+    before_blob: str,
+    after_blob: str,
+    *,
+    force_text: bool,
+) -> None:
+    if before_blob == after_blob:
+        return
+    pair_added, pair_removed = _diff_blobs(repo, before_blob, after_blob, force_text=force_text)
+    added[destination] += pair_added
+    removed[destination] += pair_removed
+
+
+def _add_unclaimed_merged(
+    repo: Repo,
+    added: FileLines,
+    merged_blobs: dict[str, str],
+    claimed: set[str],
+    binary: set[str],
+    forced_text: set[str],
+) -> None:
+    for path in sorted(set(merged_blobs) - claimed):
+        if is_generated(path) or path in binary:
+            continue
+        lines = _blob_content_lines(repo, merged_blobs[path], force_text=path in forced_text)
+        if lines is not None:
+            added[path] += lines
+
+
+def _add_unmapped_removed(
+    repo: Repo,
+    removed: FileLines,
+    base_blobs: dict[str, str],
+    mapping: dict[str, str],
+    active_renames: dict[str, str],
+    binary: set[str],
+    forced_text: set[str],
+) -> None:
+    for path in sorted(base_blobs):
+        destination = active_renames.get(path, path)
+        if (
+            mapping[path]
+            or is_generated(path)
+            or is_generated(destination)
+            or path in binary
+            or destination in binary
+        ):
+            continue
+        lines = _blob_content_lines(repo, base_blobs[path], force_text=destination in forced_text)
+        if lines is not None:
+            removed[destination] += lines
+
+
 def diff_mapped_trees(
-    repo: Repo, base: str, merged: str, path_renames: dict[str, str]
+    repo: Repo,
+    base: str,
+    merged: str,
+    path_renames: dict[str, str],
+    window: int,
 ) -> tuple[FileLines, FileLines]:
     """Diff base..merged while following renames, including filename swaps.
 
@@ -565,44 +662,21 @@ def diff_mapped_trees(
             continue
         if path in binary or mapped in binary:
             continue
-        pairs: list[tuple[str, str]] = [(mapped, merged_blobs[mapped])]
-        if mapped != path and path in merged_blobs and path not in claimed:
-            pairs.append((path, merged_blobs[path]))
-        base_blob = base_blobs[path]
+        pairs = _mapped_pairs(repo, base, path, mapped, merged_blobs, claimed, window)
         for destination, merged_blob in pairs:
-            if destination in binary or base_blob == merged_blob:
+            if destination in binary:
                 continue
-            pair_added, pair_removed = _diff_blobs(
+            _apply_blob_diff(
                 repo,
-                base_blob,
+                added,
+                removed,
+                destination,
+                base_blobs[path],
                 merged_blob,
-                force_text=path in forced_text or destination in forced_text,
+                force_text=destination in forced_text,
             )
-            added[destination] += pair_added
-            removed[destination] += pair_removed
-    for path in sorted(set(merged_blobs) - claimed):
-        if is_generated(path) or path in binary:
-            continue
-        lines = _blob_content_lines(repo, merged_blobs[path], force_text=path in forced_text)
-        if lines is not None:
-            added[path] += lines
-    for path in sorted(base_blobs):
-        destination = active_renames.get(path, path)
-        if (
-            mapping[path]
-            or is_generated(path)
-            or is_generated(destination)
-            or path in binary
-            or destination in binary
-        ):
-            continue
-        lines = _blob_content_lines(
-            repo,
-            base_blobs[path],
-            force_text=path in forced_text or destination in forced_text,
-        )
-        if lines is not None:
-            removed[destination] += lines
+    _add_unclaimed_merged(repo, added, merged_blobs, claimed, binary, forced_text)
+    _add_unmapped_removed(repo, removed, base_blobs, mapping, active_renames, binary, forced_text)
     return dict(added), dict(removed)
 
 
@@ -628,6 +702,35 @@ def merge_result_tree(repo: Repo, base: str, head: str) -> str:
     )
 
 
+def _rename_origin_exists(repo: Repo, rev: str, merge_base: str, old: str) -> bool:
+    """True when *old* existed on the target side before *rev* renamed it."""
+    anc = repo.run("merge-base", f"{rev}^", merge_base, check=False)
+    if anc.returncode != 0 or not anc.stdout.strip():
+        return False
+    return repo.blob(anc.stdout.strip(), old) is not None
+
+
+def _record_rename(
+    repo: Repo,
+    rev: str,
+    merge_base: str,
+    old: str,
+    new: str,
+    path_renames: dict[str, str],
+    *,
+    is_merge: bool,
+) -> None:
+    if is_merge:
+        return
+    moved = False
+    for key, current in list(path_renames.items()):
+        if current == old:
+            path_renames[key] = new
+            moved = True
+    if not moved and _rename_origin_exists(repo, rev, merge_base, old):
+        path_renames.setdefault(old, new)
+
+
 def branch_changes(
     repo: Repo, merge_base: str, head: str, *, attr_source: str | None = None
 ) -> tuple[FileLines, FileLines, dict[str, str]]:
@@ -636,7 +739,10 @@ def branch_changes(
     Merge commits contribute only their rename pairs: a rename that reaches the
     branch through a merge still moves earlier intent, while a conflict
     resolution is not work the branch set out to do and its lines are excluded
-    so ``dropped`` / ``resurrected`` can see it.
+    so ``dropped`` / ``resurrected`` can see it.  A new rename pair is recorded
+    only from a non-merge commit whose old path belonged to the target side;
+    otherwise a branch-local add-and-rename would capture the target's own
+    later file at the old path.
     """
     added: FileLines = collections.defaultdict(Lines)
     removed: FileLines = collections.defaultdict(Lines)
@@ -644,7 +750,8 @@ def branch_changes(
     revs = repo.out("rev-list", "--reverse", "--topo-order", f"{merge_base}..{head}").split()
     for rev in revs:
         parents = repo.out("show", "-s", "--format=%P", rev).split()
-        if len(parents) > 1:
+        is_merge = len(parents) > 1
+        if is_merge:
             commit_added: FileLines = {}
             commit_removed: FileLines = {}
             renames: list[tuple[str, str]] = []
@@ -658,13 +765,7 @@ def branch_changes(
             )
         for old, new in renames:
             _move_path_bags(added, removed, old, new)
-            moved = False
-            for key, current in list(path_renames.items()):
-                if current == old:
-                    path_renames[key] = new
-                    moved = True
-            if not moved:
-                path_renames.setdefault(old, new)
+            _record_rename(repo, rev, merge_base, old, new, path_renames, is_merge=is_merge)
         for path, lines in commit_added.items():
             added[path] += lines
         for path, lines in commit_removed.items():
@@ -703,9 +804,9 @@ def history_blobs(repo: Repo, ref: str, path: str, window: int) -> dict[str, str
         )
     seen: dict[str, str] = {}
     for rev, line in zip(revs, proc.stdout.split("\n"), strict=False):
-        blob = line.strip()
-        if not blob or blob == "missing":
+        if not line or line.endswith(" missing"):
             continue
+        blob = line.removesuffix(" submodule").strip()
         if not re.fullmatch(r"[0-9a-f]{40,64}", blob):
             raise GitError(f"git cat-file returned unreadable object name: {blob!r}")
         seen.setdefault(blob, rev)
@@ -1049,7 +1150,7 @@ def analyse(repo: Repo, base: str, head: str, window: int) -> list[Finding]:
     _, _, base_renames = diff_details(repo, base, merged, attr_source=base)
     for old, new in base_renames:
         branch_renames.setdefault(old, new)
-    eff_added, eff_removed = diff_mapped_trees(repo, base, merged, branch_renames)
+    eff_added, eff_removed = diff_mapped_trees(repo, base, merged, branch_renames, window)
     paths = sorted(set(eff_added) | set(eff_removed))
     return [
         *detect_rewind(repo, base, merged, eff_removed, paths, window),

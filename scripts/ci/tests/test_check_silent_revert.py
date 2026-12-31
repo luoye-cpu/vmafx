@@ -171,6 +171,11 @@ class SilentRevertGateTest(unittest.TestCase):
         git(self.repo, "commit", "-q", "-m", message)
         return git(self.repo, "rev-parse", "HEAD").stdout.strip()
 
+    def commit_index(self, message: str) -> str:
+        """Commit the index as staged, for gitlink entries with no worktree."""
+        git(self.repo, "commit", "-q", "-m", message)
+        return git(self.repo, "rev-parse", "HEAD").stdout.strip()
+
     def seed(self) -> str:
         """Common history: a file in its stale form, plus an unrelated file."""
         self.write("core/src/scale.c", STALE)
@@ -596,16 +601,20 @@ class SilentRevertGateTest(unittest.TestCase):
         assert spec is not None and spec.loader is not None
         gate = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(gate)
-        original_run_bytes = gate.Repo.run_bytes
+        original_run = gate.safe_subprocess.run
 
-        def fail_cat_file_blob(self_repo: Any, *args: str, **kwargs: Any) -> Any:
-            if args[:2] == ("cat-file", "blob"):
-                raise gate.GitError("git cat-file blob failed (128): injected")
-            return original_run_bytes(self_repo, *args, **kwargs)
+        def failing_run(command: Any, **kwargs: Any) -> Any:
+            if "cat-file" in command and "blob" in command:
+                return subprocess.CompletedProcess(
+                    command, 128, stdout=b"", stderr=b"injected cat-file blob failure"
+                )
+            return original_run(command, **kwargs)
 
         output = io.StringIO()
         with (
-            mock.patch.object(gate.Repo, "run_bytes", fail_cat_file_blob),
+            mock.patch.dict(os.environ, {"GIT_DIR": str(self.repo / ".git")}, clear=False),
+            mock.patch.dict(os.environ, git_env(), clear=True),
+            mock.patch.object(gate.safe_subprocess, "run", failing_run),
             contextlib.redirect_stdout(output),
         ):
             code = gate.main(["--repo", str(self.repo), "--base", base, "--head", head])
@@ -670,6 +679,175 @@ class SilentRevertGateTest(unittest.TestCase):
         self.write("core/src/note.c", "int target_note(void) { return 2; }\n")
         base = self.commit("feat(core): add a target file at the same path")
 
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("clean", result.stdout)
+
+    def test_delete_readd_then_branch_edit_is_clean(self) -> None:
+        """A deleted then re-added target path is not missing for history lookups."""
+        self.write("core/src/scale.c", RENAME_BASE)
+        self.write("README.md", "# fixture\n")
+        self.commit("feat(core): add the scaler")
+        (self.repo / "core/src/scale.c").unlink()
+        self.commit("chore(core): drop the scaler")
+        self.write("core/src/scale.c", RENAME_TARGET_EDIT)
+        self.commit("fix(core): restore the scaler")
+        self.write("core/src/scale.c", RENAME_TARGET_LINE)
+        base = self.commit("fix(core): add a target-owned offset")
+        git(self.repo, "checkout", "-q", "-b", "feature", base)
+        edited = RENAME_TARGET_LINE.replace("target_owned_offset = 99", "branch_owned_offset = 99")
+        self.write("core/src/scale.c", edited)
+        head = self.commit("feat(core): rename the target-owned offset")
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("clean", result.stdout)
+
+    def test_branch_add_rename_after_merge_does_not_capture_target_file(self) -> None:
+        """A branch-local add-and-rename must not claim the target's same-name file."""
+        for action in ("edit", "delete", "rename"):
+            with self.subTest(action=action):
+                self.reset_repo()
+                self.write("README.md", "# fixture\n")
+                self.commit("chore: seed the fixture")
+                git(self.repo, "checkout", "-q", "-b", "feature")
+                self.write(
+                    "notes/entry.txt",
+                    "branch entry alpha line one\nbranch entry alpha line two\n",
+                )
+                self.commit("feat(notes): add a branch entry")
+                git(self.repo, "mv", "notes/entry.txt", "notes/branch_entry.txt")
+                self.commit("refactor(notes): rename the branch entry")
+                git(self.repo, "checkout", "-q", "master")
+                self.write(
+                    "notes/entry.txt",
+                    "target entry beta line one\ntarget entry beta line two\n",
+                )
+                base = self.commit("feat(notes): add a target entry")
+                git(self.repo, "checkout", "-q", "feature")
+                merge = git(self.repo, "merge", "--no-edit", base, check=False)
+                self.assertEqual(merge.returncode, 0, merge.stdout + merge.stderr)
+                if action == "edit":
+                    self.write(
+                        "notes/entry.txt",
+                        "target entry beta line one\ntarget edited by branch\n",
+                    )
+                    self.commit("feat(notes): edit the target entry")
+                elif action == "delete":
+                    git(self.repo, "rm", "-q", "notes/entry.txt")
+                    self.commit("chore(notes): remove the target entry")
+                else:
+                    git(self.repo, "mv", "notes/entry.txt", "notes/renamed_entry.txt")
+                    self.commit("refactor(notes): rename the target entry")
+                head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+                result = run_gate(self.repo, base, head)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("clean", result.stdout)
+
+    def test_target_rename_then_new_file_deleted_by_branch_is_clean(self) -> None:
+        """Deleting the target's freshly added file after merges is branch intent."""
+        self.write("notes/a.txt", RENAME_BASE)
+        self.write("README.md", "# fixture\n")
+        start = self.commit("feat(notes): add the original note")
+        git(self.repo, "checkout", "-q", "-b", "feature", start)
+        self.write("notes/feature.txt", "branch feature line one\nbranch feature line two\n")
+        self.commit("feat(notes): add branch work")
+        git(self.repo, "checkout", "-q", "master")
+        git(self.repo, "mv", "notes/a.txt", "notes/b.txt")
+        renamed = self.commit("refactor(notes): rename the original note")
+        self.write("notes/a.txt", "small new target note\n")
+        base = self.commit("feat(notes): add a fresh small note")
+        git(self.repo, "checkout", "-q", "feature")
+        merge1 = git(self.repo, "merge", "--no-edit", renamed, check=False)
+        self.assertEqual(merge1.returncode, 0, merge1.stdout + merge1.stderr)
+        merge2 = git(self.repo, "merge", "--no-edit", base, check=False)
+        self.assertEqual(merge2.returncode, 0, merge2.stdout + merge2.stderr)
+        git(self.repo, "rm", "-q", "notes/a.txt")
+        head = self.commit("chore(notes): drop the fresh small note")
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("clean", result.stdout)
+
+    def test_branch_rename_then_compat_shim_is_clean(self) -> None:
+        """A new file at the renamed source path is not compared with the old file."""
+        self.write("core/src/scale.c", RENAME_BASE)
+        self.write("README.md", "# fixture\n")
+        base = self.commit("feat(core): add the scaler")
+        git(self.repo, "checkout", "-q", "-b", "feature", base)
+        git(self.repo, "mv", "core/src/scale.c", "core/src/scale_renamed.c")
+        self.commit("refactor(core): rename the scaler")
+        self.write(
+            "core/src/scale.c",
+            '/* compatibility shim for old callers */\n#include "scale_renamed.c"\n',
+        )
+        head = self.commit("feat(core): restore a compatibility shim")
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("clean", result.stdout)
+
+    def test_named_diff_driver_is_not_forced_text(self) -> None:
+        """A named diff driver leaves Git's binary classification unchanged."""
+        self.write(".gitattributes", "*.txt diff=mydriver\n")
+        stale = b"int alpha = 1;\x00\nint beta = 2;\n"
+        fixed = b"int alpha = 1;\x00\nint beta = 42;\n"
+        target = self.repo / "core/src/data.txt"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(stale)
+        self.commit("test(core): add a driver-attributed data file")
+        target.write_bytes(fixed)
+        base = self.commit("fix(core): raise beta")
+        git(self.repo, "checkout", "-q", "-b", "feature", base)
+        target.write_bytes(stale)
+        head = self.commit("chore(core): restore old beta")
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("clean", result.stdout)
+
+    def test_forced_text_source_renamed_without_attribute_is_clean(self) -> None:
+        """A rename compares with destination attributes, matching branch intent."""
+        self.write(".gitattributes", "*.txt diff\n")
+        stale = b"int alpha = 1;\x00\nint beta = 2;\n"
+        fixed = b"int alpha = 1;\x00\nint beta = 42;\n"
+        target = self.repo / "core/data/source.txt"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(stale)
+        base = self.commit("test(core): add a forced-text data file")
+        git(self.repo, "checkout", "-q", "-b", "feature", base)
+        git(self.repo, "mv", "core/data/source.txt", "core/data/destination.dat")
+        (self.repo / "core/data/destination.dat").write_bytes(fixed)
+        head = self.commit("chore(core): rename and edit the data file")
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("clean", result.stdout)
+
+    def test_lost_target_submodule_update_is_reported(self) -> None:
+        """A merge resetting a gitlink to its old commit is a silent rewind."""
+        self.write("README.md", "# fixture\n")
+        self.commit("chore: seed the fixture")
+        old = "1" * 40
+        new = "2" * 40
+        git(self.repo, "update-index", "--add", "--cacheinfo", f"160000,{old},sub")
+        self.commit_index("feat: add the submodule pointer")
+        git(self.repo, "update-index", "--cacheinfo", f"160000,{new},sub")
+        base = self.commit_index("fix: update the submodule pointer")
+        git(self.repo, "checkout", "-q", "-b", "feature", base)
+        git(self.repo, "update-index", "--cacheinfo", f"160000,{old},sub")
+        head = self.commit_index("chore: reset the submodule pointer")
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("sub", result.stdout)
+        self.assertIn("rewind", result.stdout)
+
+    def test_branch_submodule_update_is_clean(self) -> None:
+        """An intentional branch gitlink update is ordinary branch intent."""
+        self.write("README.md", "# fixture\n")
+        self.commit("chore: seed the fixture")
+        old = "1" * 40
+        new = "2" * 40
+        git(self.repo, "update-index", "--add", "--cacheinfo", f"160000,{old},sub")
+        base = self.commit_index("feat: add the submodule pointer")
+        git(self.repo, "checkout", "-q", "-b", "feature", base)
+        git(self.repo, "update-index", "--cacheinfo", f"160000,{new},sub")
+        head = self.commit_index("fix: update the submodule pointer")
         result = run_gate(self.repo, base, head)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("clean", result.stdout)
@@ -1212,6 +1390,11 @@ class DiffHeaderParsingTest(unittest.TestCase):
     def test_failed_check_attr_raises_git_error(self) -> None:
         with self.assertRaises(self.gate.GitError):
             self.gate._path_attributes(self.gate.Repo(ROOT), {"README.md"}, "not-a-revision")
+
+    def test_real_cat_file_failure_raises_git_error(self) -> None:
+        """A real git cat-file failure exits through the checked wrapper."""
+        with self.assertRaisesRegex(self.gate.GitError, "cat-file"):
+            self.gate._blob_content_lines(self.gate.Repo(ROOT), "0" * 40)
 
     def test_unreadable_diff_header_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
