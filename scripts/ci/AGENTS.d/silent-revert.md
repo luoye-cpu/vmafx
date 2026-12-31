@@ -34,6 +34,9 @@ Four load-bearing properties. Drop one, gate becomes decoration.
    `---`/`+++` diff header: all exit non-zero. Never print `clean` for case
    gate could not analyse. Decode Git's quoted and tab-suffixed paths so files
    with spaces, quotes or non-ASCII letters are never silently skipped.
+   Keep `--find-renames` in `DIFF_FLAGS`, renamed file keyed by new name. With
+   `--no-renames` branch's own rename counts as intent to remove every line, so
+   loss in later merge commit reads `clean`, and sound rename pulls are refused.
 
 There are two declaration mechanisms. one-off deliberate revert declares
 whole PR with `revert:` title, `reverts: #N`, or
@@ -49,4 +52,4 @@ covers rendered files only; never widen it to source trees.
 `core/src/feature/cuda/integer_vif_cuda.c`, and PR deleting them reset file to
 pre-marker blob.
 
-Regression: `python3 scripts/ci/tests/test_check_silent_revert.py` (33 tests).
+Regression: `python3 scripts/ci/tests/test_check_silent_revert.py` (38 tests).

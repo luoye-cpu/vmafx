@@ -283,24 +283,27 @@ def parse_diff(diff: str) -> tuple[FileLines, FileLines]:
     Git may quote paths containing non-ASCII bytes, quotes or backslashes and
     appends a tab to unquoted paths containing spaces.  Every ``---``/``+++``
     header must decode cleanly; a header that cannot be read aborts the run so
-    the affected file is never silently skipped.
+    the affected file is never silently skipped.  A renamed file is keyed by its
+    new name; two different names without a ``rename from`` line are an error.
     """
     added: FileLines = collections.defaultdict(Lines)
     removed: FileLines = collections.defaultdict(Lines)
     old_path: str | None = None
     new_path: str | None = None
     path: str | None = None
-    in_hunk = False
+    in_hunk = renamed = False
     for line in diff.split("\n"):
         if line.startswith("diff --git "):
             old_path = new_path = path = None
-            in_hunk = False
+            in_hunk = renamed = False
+        elif not in_hunk and line.startswith("rename from "):
+            renamed = True
         elif not in_hunk and line.startswith("--- "):
             old_path = _parse_header_path(line, "--- ")
             path = _merge_header_paths(old_path, new_path)
         elif not in_hunk and line.startswith("+++ "):
             new_path = _parse_header_path(line, "+++ ")
-            path = _merge_header_paths(old_path, new_path)
+            path = new_path if renamed and new_path else _merge_header_paths(old_path, new_path)
         elif line.startswith("@@"):
             if path is None:
                 raise DiffHeaderError(f"diff hunk has no readable file header: {line!r}")
@@ -312,7 +315,18 @@ def parse_diff(diff: str) -> tuple[FileLines, FileLines]:
     return dict(added), dict(removed)
 
 
-DIFF_FLAGS = ("--no-color", "--no-renames", "--no-ext-diff", "-U0")
+# The prefixes are fixed because ``diff.noprefix`` and ``diff.mnemonicPrefix`` would
+# otherwise change the headers and stop the gate.
+# Renames are followed on purpose: a rename that counts as "every old line removed"
+# would hide a line that a later merge commit loses from the renamed file.
+DIFF_FLAGS = (
+    "--no-color",
+    "--find-renames",
+    "--no-ext-diff",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    "-U0",
+)
 
 
 def diff_pair(repo: Repo, before: str, after: str) -> tuple[FileLines, FileLines]:

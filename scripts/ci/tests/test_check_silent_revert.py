@@ -684,6 +684,84 @@ class SilentRevertGateTest(unittest.TestCase):
     def test_quote_in_filename_is_reported_by_all_shapes(self) -> None:
         self.assert_all_shapes_report('qu"ote.c')
 
+    def rename_fixture(self, steps: str, names: tuple[str, str] = ("old.c", "new.c")) -> None:
+        """Play *steps* on two branches: upper case on the target, lower case on the branch.
+
+        ``R``/``r`` renames the file, ``E`` edits it, ``b`` renames and edits it in
+        one commit, ``N`` changes another file and ``m`` merges the target.  ``l``
+        amends that merge so that the target's edit is lost, ``d`` so that the file is.
+        """
+        old, new = names
+        self.reset_repo()
+        self.write(old, "".join(f"int keep_line_{index}(void);\n" for index in range(40)))
+        self.write("notes.txt", "first note on the target\n")
+        self.commit("feat(core): add the declarations")
+        git(self.repo, "branch", "feature")
+        for step in steps:
+            git(self.repo, "checkout", "-q", "master" if step.isupper() else "feature")
+            self.play_rename_step(step, old, new)
+
+    def play_rename_step(self, step: str, old: str, new: str) -> None:
+        if step == "m":
+            git(self.repo, "merge", "-q", "--no-ff", "-m", "merge master", "master")
+            return
+        if step in "Rrb":
+            git(self.repo, "mv", old, new)
+        path = new if (self.repo / new).exists() else old
+        text = (self.repo / path).read_text(encoding="utf-8")
+        if step == "E":
+            self.write(path, text.replace("keep_line_20(void)", "fixed_line_20(int64_t v)"))
+        elif step == "b":
+            self.write(path, text.replace("keep_line_5(void)", "branch_line_5(int v)"))
+        elif step == "N":
+            self.write("notes.txt", "first note on the target\nsecond note on the target\n")
+        elif step == "l":
+            self.write(path, text.replace("fixed_line_20(int64_t v)", "keep_line_20(void)"))
+        elif step == "d":
+            git(self.repo, "rm", "-q", path)
+        if step in "ld":
+            git(self.repo, "commit", "-q", "--amend", "-a", "-m", "merge master")
+        else:
+            self.commit(f"refactor(core): step {step}")
+
+    def test_sound_rename_is_clean(self) -> None:
+        """A rename on either side loses nothing, also with an edit around it."""
+        for steps in ("rE", "Er", "rEm", "Emr", "bE", "rR", "bR", "bRm"):
+            with self.subTest(steps=steps):
+                self.rename_fixture(steps)
+                result = run_gate(self.repo, "master", "feature")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("removes no target work.", result.stdout)
+
+    @unittest.skipIf(os.name == "nt", "Windows forbids quotes in file names")
+    def test_rename_between_quoted_names_is_followed(self) -> None:
+        names = ('caf\u00e9 "a".c', 'caf\u00e9 "b".c')
+        for steps, code in (("bR", 0), ("bE", 0), ("EmrNml", 1)):
+            with self.subTest(steps=steps):
+                self.rename_fixture(steps, names)
+                result = run_gate(self.repo, "master", "feature")
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+
+    def test_loss_in_a_renamed_file_is_caught(self) -> None:
+        """The branch's own rename is no intent to remove the lines of the file."""
+        for steps, path in (("rEml", "new.c"), ("EmrNml", "new.c"), ("rNmd", "old.c")):
+            with self.subTest(steps=steps):
+                self.rename_fixture(steps)
+                result = run_gate(self.repo, "master", "feature")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"Silent revert (dropped)::{path}: ", result.stdout)
+
+    def test_diff_prefix_settings_do_not_change_the_verdict(self) -> None:
+        self.assertEqual(self.reverse_hunk_fixture("plain.c").returncode, 1)
+        base = git(self.repo, "rev-parse", "master").stdout.strip()
+        head = git(self.repo, "rev-parse", "feature").stdout.strip()
+        for key in ("diff.noprefix", "diff.mnemonicPrefix"):
+            git(self.repo, "config", key, "true")
+            with self.subTest(setting=key):
+                result = run_gate(self.repo, base, head)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            git(self.repo, "config", "--unset", key)
+
 
 class DiffHeaderParsingTest(unittest.TestCase):
     """Direct parsing and fail-closed checks for diff headers (#4030)."""
@@ -739,6 +817,16 @@ class DiffHeaderParsingTest(unittest.TestCase):
         self.assertEqual(added["a file.txt"]["new line long enough"], 1)
         self.assertEqual(removed["del\u00e9.txt"]["gone line long enough"], 1)
         self.assertEqual(added["bad\udcff.txt"]["new line long enough"], 1)
+
+    def test_parse_diff_keys_a_renamed_file_by_its_new_name(self) -> None:
+        body = "--- a/old.c\n+++ b/new.c\n@@ -1 +1 @@\n-int before;\n+int after;\n"
+        renamed = "diff --git a/old.c b/new.c\nrename from old.c\nrename to new.c\n" + body
+        added, removed = self.gate.parse_diff(renamed)
+        self.assertEqual((list(added), list(removed)), (["new.c"], ["new.c"]))
+        with self.assertRaises(self.gate.DiffHeaderError):
+            self.gate.parse_diff("diff --git a/old.c b/new.c\n" + body)
+        with self.assertRaises(self.gate.DiffHeaderError):
+            self.gate.parse_diff(renamed + "diff --git a/old.c b/new.c\n" + body)
 
     def test_parse_diff_rejects_unreadable_headers(self) -> None:
         cases = (
