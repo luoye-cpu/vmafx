@@ -22,9 +22,13 @@ Four load-bearing properties. Drop one, gate becomes decoration.
    intent while the merge's added/removed lines stay excluded), follows rename
    headers so an edit made before a rename stays attributed to the file at the
    branch tip, keeps the first mapping when a filename is reused, and carries
-   the branch rename map into `diff_mapped_trees()`. Binary paths (Git
-   `binary`/`-diff` attributes or NUL bytes) are skipped so raw `.yuv` fixtures
-   do not appear as dropped text. Merge commits are excluded from line intent
+   the branch rename map into `diff_mapped_trees()`. A mapping whose old path
+   has the same blob in base and merged is stale and ignored, and a mapped
+   source path still present in merged with no other base path claiming it is
+   also compared at its own path. Binary paths (Git `binary`/`-diff`
+   attributes from the target tree via `--attr-source`, or NUL bytes) are
+   skipped so raw `.yuv` fixtures do not appear as dropped text; paths with an
+   explicit `diff` attribute are compared with `--text`. Merge commits are excluded from line intent
    on purpose: conflict resolution is not branch work. Resolutions taken
    against target are what `dropped` and `resurrected` hunt. Never use merge
    commit line diffs as intent; that makes every bad resolution
@@ -43,8 +47,11 @@ Four load-bearing properties. Drop one, gate becomes decoration.
    gate could not analyse. Decode Git's quoted and tab-suffixed paths so files
    with spaces, quotes or non-ASCII letters are never silently skipped. Diff
    commands pin `--src-prefix=a/ --dst-prefix=b/` so `diff.noprefix` cannot
-   break header parsing, and NUL-delimited `ls-tree`/`check-attr` output is
-   read as raw bytes so carriage returns in names survive.
+   break header parsing, NUL-delimited `ls-tree`/`check-attr` output is
+   read as raw bytes so carriage returns in names survive, and blobs/diffs are
+   read as raw bytes split only on `\n` so lone carriage returns count the same
+   on both sides. Failed `cat-file`/`check-attr` reads and unparseable
+   `ls-tree` records raise `GitError` instead of degrading to empty/binary.
 
 There are two declaration mechanisms. one-off deliberate revert declares
 whole PR with `revert:` title, `reverts: #N`, or
@@ -60,4 +67,4 @@ covers rendered files only; never widen it to source trees.
 `core/src/feature/cuda/integer_vif_cuda.c`, and PR deleting them reset file to
 pre-marker blob.
 
-Regression: `python3 scripts/ci/tests/test_check_silent_revert.py` (48 tests).
+Regression: `python3 scripts/ci/tests/test_check_silent_revert.py` (56 tests).

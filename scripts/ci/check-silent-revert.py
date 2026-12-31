@@ -60,6 +60,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import importlib
 import json
 import os
 import re
@@ -69,10 +70,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+safe_subprocess = importlib.import_module("scripts.lib.safe_subprocess")
+
 # Resolved once: an absolute path keeps the invocation independent of whatever
 # PATH the caller (a CI step, a Makefile recipe, a hook) happens to export.
 GIT = shutil.which("git") or "/usr/bin/git"
 GIT_TIMEOUT_S = 60
+RAW_GIT_MAX_OUTPUT_BYTES = 256 * 1_048_576
 
 # Paths whose content is rendered from elsewhere in the tree.  A "rewind" there
 # is a regeneration artefact, not a lost commit; the generator's input is what
@@ -171,21 +176,23 @@ class Repo:
         *args: str,
         check: bool = True,
         input_text: str | None = None,
-    ) -> subprocess.CompletedProcess[bytes]:
-        """Invoke git and keep stdout as raw bytes (no newline translation)."""
+    ) -> Any:
+        """Invoke Git through the bounded wrapper and keep stdout as raw bytes."""
         data = input_text.encode("utf-8", "surrogateescape") if input_text is not None else None
         try:
-            proc = (
-                subprocess.run(  # noqa: S603 -- fixed argv list, no shell, no user string splicing
-                    [GIT, "-C", str(self.root), *args],
-                    input=data,
-                    capture_output=True,
-                    check=False,
-                    timeout=GIT_TIMEOUT_S,
-                )
+            proc = safe_subprocess.run(
+                [GIT, "-C", str(self.root), *args],
+                allowed_executables=(GIT,),
+                cwd=self.root,
+                input_data=data,
+                capture_output=True,
+                text=False,
+                check=False,
+                timeout_seconds=GIT_TIMEOUT_S,
+                max_output_bytes=RAW_GIT_MAX_OUTPUT_BYTES,
             )
-        except subprocess.TimeoutExpired as exc:
-            raise GitError(f"git {' '.join(args)} timed out after {GIT_TIMEOUT_S}s") from exc
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise GitError(f"git {' '.join(args)} failed: {exc}") from exc
         if check and proc.returncode != 0:
             stderr = proc.stderr.decode("utf-8", "replace").strip()
             raise GitError(f"git {' '.join(args)} failed ({proc.returncode}): {stderr}")
@@ -203,10 +210,11 @@ class Repo:
         return proc.stdout.strip() if proc.returncode == 0 else None
 
     def blob_lines(self, tree_ish: str, path: str) -> set[str]:
-        proc = self.run("show", f"{tree_ish}:{path}", check=False)
+        proc = self.run_bytes("show", f"{tree_ish}:{path}", check=False)
         if proc.returncode != 0:
             return set()
-        return {line.rstrip() for line in proc.stdout.split("\n")}
+        text = proc.stdout.decode("utf-8", "surrogateescape")
+        return {line.rstrip() for line in text.split("\n")}
 
 
 def is_generated(path: str) -> bool:
@@ -397,9 +405,17 @@ DIFF_FLAGS = (
 
 
 def diff_details(
-    repo: Repo, before: str, after: str
+    repo: Repo,
+    before: str,
+    after: str,
+    *,
+    attr_source: str | None = None,
 ) -> tuple[FileLines, FileLines, list[tuple[str, str]]]:
-    return parse_diff_details(repo.out("diff", *DIFF_FLAGS, before, after))
+    args: tuple[str, ...] = ("diff", *DIFF_FLAGS, before, after)
+    if attr_source is not None:
+        args = (f"--attr-source={attr_source}", *args)
+    diff = repo.run_bytes(*args).stdout.decode("utf-8", "surrogateescape")
+    return parse_diff_details(diff)
 
 
 def diff_pair(repo: Repo, before: str, after: str) -> tuple[FileLines, FileLines]:
@@ -425,66 +441,74 @@ def _tree_blobs(repo: Repo, treeish: str) -> dict[str, str]:
         if not entry:
             continue
         meta, tab, path = entry.partition("\t")
-        if not tab:
-            continue
+        if not tab or not path:
+            raise GitError(f"cannot parse ls-tree record: {entry!r}")
         fields = meta.split()
-        if len(fields) >= LS_TREE_FIELDS and fields[1] == "blob":
+        if len(fields) < LS_TREE_FIELDS:
+            raise GitError(f"cannot parse ls-tree record: {entry!r}")
+        if fields[1] == "blob":
             blobs[path] = fields[2]
     return blobs
 
 
-def _binary_paths(repo: Repo, paths: set[str]) -> set[str]:
-    """Return paths Git's attributes mark as binary (e.g. *.yuv fixtures)."""
+def _path_attributes(repo: Repo, paths: set[str], attr_source: str) -> tuple[set[str], set[str]]:
+    """Return (binary paths, forced-text paths) from the target tree's attributes."""
     if not paths:
-        return set()
+        return set(), set()
     proc = repo.run_bytes(
+        f"--attr-source={attr_source}",
         "check-attr",
         "-z",
         "--stdin",
         "binary",
         "diff",
         input_text="\0".join(sorted(paths)) + "\0",
-        check=False,
     )
-    binary: set[str] = set()
-    if proc.returncode != 0:
-        return binary
     tokens = proc.stdout.decode("utf-8", "surrogateescape").split("\0")
-    for index in range(0, len(tokens) - 2, 3):
+    if tokens and tokens[-1] == "":
+        tokens.pop()
+    if len(tokens) % 3:
+        raise GitError(f"git check-attr returned malformed output: {proc.stdout!r}")
+    binary: set[str] = set()
+    forced_text: set[str] = set()
+    for index in range(0, len(tokens), 3):
         path, attribute, value = tokens[index : index + 3]
-        if (attribute == "binary" and value == "set") or (attribute == "diff" and value == "unset"):
+        if attribute == "binary" and value == "set":
             binary.add(path)
-    return binary
+        elif attribute == "diff":
+            if value == "unset":
+                binary.add(path)
+            elif value != "unspecified":
+                forced_text.add(path)
+    forced_text -= binary
+    return binary, forced_text
 
 
-def _blob_content_lines(repo: Repo, blob: str) -> Lines | None:
+def _blob_content_lines(repo: Repo, blob: str, *, force_text: bool = False) -> Lines | None:
     """Count a text blob's lines; return None for binary content."""
-    proc = repo.run("cat-file", "blob", blob, check=False)
-    if proc.returncode != 0:
+    data = repo.run_bytes("cat-file", "blob", blob).stdout
+    if not force_text and b"\x00" in data[:8000]:
         return None
-    if "\x00" in proc.stdout[:8000]:
-        return None
-    if not proc.stdout:
+    if not data:
         return Lines()
-    parts = proc.stdout.split("\n")
+    text = data.decode("utf-8", "surrogateescape")
+    parts = text.split("\n")
     if parts and parts[-1] == "":
         parts.pop()
     return Lines(line.rstrip() for line in parts)
 
 
-def _diff_blobs(repo: Repo, before_blob: str, after_blob: str) -> tuple[Lines, Lines]:
+def _diff_blobs(
+    repo: Repo, before_blob: str, after_blob: str, *, force_text: bool = False
+) -> tuple[Lines, Lines]:
     """Return line-level added/removed bags for two blobs."""
     added: Lines = Lines()
     removed: Lines = Lines()
-    diff = repo.out(
-        "diff",
-        "--no-color",
-        "--no-renames",
-        "--no-ext-diff",
-        "-U0",
-        before_blob,
-        after_blob,
-    )
+    args = ["diff", "--no-color", "--no-renames", "--no-ext-diff"]
+    if force_text:
+        args.append("--text")
+    args.extend(["-U0", before_blob, after_blob])
+    diff = repo.run_bytes(*args).stdout.decode("utf-8", "surrogateescape")
     in_hunk = False
     for line in diff.split("\n"):
         if line.startswith("@@"):
@@ -528,29 +552,42 @@ def diff_mapped_trees(
     removed: FileLines = collections.defaultdict(Lines)
     base_blobs = _tree_blobs(repo, base)
     merged_blobs = _tree_blobs(repo, merged)
-    binary = _binary_paths(repo, set(base_blobs) | set(merged_blobs))
-    mapping, claimed = _map_tree_paths(base_blobs, merged_blobs, path_renames)
+    binary, forced_text = _path_attributes(repo, set(base_blobs) | set(merged_blobs), base)
+    active_renames = {
+        old: new
+        for old, new in path_renames.items()
+        if not (old in base_blobs and old in merged_blobs and base_blobs[old] == merged_blobs[old])
+    }
+    mapping, claimed = _map_tree_paths(base_blobs, merged_blobs, active_renames)
     for path in sorted(base_blobs):
         mapped = mapping[path]
         if not mapped or is_generated(mapped) or is_generated(path):
             continue
         if path in binary or mapped in binary:
             continue
+        pairs: list[tuple[str, str]] = [(mapped, merged_blobs[mapped])]
+        if mapped != path and path in merged_blobs and path not in claimed:
+            pairs.append((path, merged_blobs[path]))
         base_blob = base_blobs[path]
-        merged_blob = merged_blobs[mapped]
-        if base_blob == merged_blob:
-            continue
-        pair_added, pair_removed = _diff_blobs(repo, base_blob, merged_blob)
-        added[mapped] += pair_added
-        removed[mapped] += pair_removed
+        for destination, merged_blob in pairs:
+            if destination in binary or base_blob == merged_blob:
+                continue
+            pair_added, pair_removed = _diff_blobs(
+                repo,
+                base_blob,
+                merged_blob,
+                force_text=path in forced_text or destination in forced_text,
+            )
+            added[destination] += pair_added
+            removed[destination] += pair_removed
     for path in sorted(set(merged_blobs) - claimed):
         if is_generated(path) or path in binary:
             continue
-        lines = _blob_content_lines(repo, merged_blobs[path])
+        lines = _blob_content_lines(repo, merged_blobs[path], force_text=path in forced_text)
         if lines is not None:
             added[path] += lines
     for path in sorted(base_blobs):
-        destination = path_renames.get(path, path)
+        destination = active_renames.get(path, path)
         if (
             mapping[path]
             or is_generated(path)
@@ -559,7 +596,11 @@ def diff_mapped_trees(
             or destination in binary
         ):
             continue
-        lines = _blob_content_lines(repo, base_blobs[path])
+        lines = _blob_content_lines(
+            repo,
+            base_blobs[path],
+            force_text=path in forced_text or destination in forced_text,
+        )
         if lines is not None:
             removed[destination] += lines
     return dict(added), dict(removed)
@@ -588,7 +629,7 @@ def merge_result_tree(repo: Repo, base: str, head: str) -> str:
 
 
 def branch_changes(
-    repo: Repo, merge_base: str, head: str
+    repo: Repo, merge_base: str, head: str, *, attr_source: str | None = None
 ) -> tuple[FileLines, FileLines, dict[str, str]]:
     """Union the non-merge commits' lines plus renames from every commit.
 
@@ -608,11 +649,13 @@ def branch_changes(
             commit_removed: FileLines = {}
             renames: list[tuple[str, str]] = []
             for parent in parents:
-                for pair in diff_details(repo, parent, rev)[2]:
+                for pair in diff_details(repo, parent, rev, attr_source=attr_source)[2]:
                     if pair not in renames:
                         renames.append(pair)
         else:
-            commit_added, commit_removed, renames = diff_details(repo, f"{rev}^", rev)
+            commit_added, commit_removed, renames = diff_details(
+                repo, f"{rev}^", rev, attr_source=attr_source
+            )
         for old, new in renames:
             _move_path_bags(added, removed, old, new)
             moved = False
@@ -654,17 +697,27 @@ def history_blobs(repo: Repo, ref: str, path: str, window: int) -> dict[str, str
         )
     except subprocess.TimeoutExpired as exc:
         raise GitError(f"git cat-file timed out after {GIT_TIMEOUT_S}s") from exc
+    if proc.returncode != 0:
+        raise GitError(
+            f"git cat-file --batch-check failed ({proc.returncode}): {proc.stderr.strip()}"
+        )
     seen: dict[str, str] = {}
     for rev, line in zip(revs, proc.stdout.split("\n"), strict=False):
         blob = line.strip()
-        if blob and " " not in blob:
-            seen.setdefault(blob, rev)
+        if not blob or blob == "missing":
+            continue
+        if not re.fullmatch(r"[0-9a-f]{40,64}", blob):
+            raise GitError(f"git cat-file returned unreadable object name: {blob!r}")
+        seen.setdefault(blob, rev)
     return seen
 
 
-def commit_diffs(repo: Repo, ref: str, path: str, window: int) -> list[tuple[str, Lines, Lines]]:
+def commit_diffs(
+    repo: Repo, ref: str, path: str, window: int, *, attr_source: str | None = None
+) -> list[tuple[str, Lines, Lines]]:
     """Per-commit (sha, added, removed) bags for *path* over the last *window* commits."""
-    text = repo.out(
+    args = (
+        f"--attr-source={attr_source}" if attr_source is not None else None,
         "log",
         f"--max-count={window}",
         "--format=__commit__ %H",
@@ -673,6 +726,9 @@ def commit_diffs(repo: Repo, ref: str, path: str, window: int) -> list[tuple[str
         ref,
         "--",
         path,
+    )
+    text = repo.run_bytes(*[arg for arg in args if arg is not None]).stdout.decode(
+        "utf-8", "surrogateescape"
     )
     out: list[tuple[str, Lines, Lines]] = []
     sha = ""
@@ -704,7 +760,7 @@ def ever_deleted(repo: Repo, ref: str, path: str, window: int) -> set[str]:
     line — 55 of them in one HIP reconciliation — as recovered deleted text.
     """
     lost: set[str] = set()
-    for _sha, _added, removed in commit_diffs(repo, ref, path, window):
+    for _sha, _added, removed in commit_diffs(repo, ref, path, window, attr_source=ref):
         lost.update(line for line in removed if is_evidence(line))
     return lost
 
@@ -819,7 +875,9 @@ def detect_reverse_hunk(
             continue
         added = {line for line in eff_added.get(path, ()) if is_evidence(line)}
         base_lines = repo.blob_lines(base, path)
-        for sha, commit_added, commit_removed in commit_diffs(repo, base, path, window):
+        for sha, commit_added, commit_removed in commit_diffs(
+            repo, base, path, window, attr_source=base
+        ):
             live = {line for line in commit_added if is_evidence(line)} & base_lines
             deleted = {line for line in commit_removed if is_evidence(line)}
             if not _undone(live, deleted, removed, added):
@@ -981,12 +1039,14 @@ def analyse(repo: Repo, base: str, head: str, window: int) -> list[Finding]:
             "so what the merge would remove cannot be established"
         )
     merged = merge_result_tree(repo, base, head)
-    int_added, int_removed, branch_renames = branch_changes(repo, merge_base.stdout.strip(), head)
-    _, _, target_renames = diff_details(repo, head, merged)
+    int_added, int_removed, branch_renames = branch_changes(
+        repo, merge_base.stdout.strip(), head, attr_source=base
+    )
+    _, _, target_renames = diff_details(repo, head, merged, attr_source=base)
     for old, new in target_renames:
         _move_path_bags(int_added, int_removed, old, new)
         branch_renames.setdefault(old, new)
-    _, _, base_renames = diff_details(repo, base, merged)
+    _, _, base_renames = diff_details(repo, base, merged, attr_source=base)
     for old, new in base_renames:
         branch_renames.setdefault(old, new)
     eff_added, eff_removed = diff_mapped_trees(repo, base, merged, branch_renames)
