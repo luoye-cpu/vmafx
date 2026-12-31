@@ -11,7 +11,7 @@ Windows with `error: sample: patch does not apply` raised out of `apply_stack`
 (`replay.git("am", "--3way", ...)`), on every test that replays the fixture stack.
 
 The evidence chain below was gathered on a real Windows 10.0.26300 host with
-Git 2.56.0.windows.2, under both CPython 3.12.10 (local) and 3.14.7 (the project's
+Git 2.56.0.windows.2, under both CPython 3.12.10 (local) and 3.14.11 (the project's
 CI Python, `requires-python = ">=3.14"`). The headline failure — `git am --3way`
 reporting "patch does not apply" — is **not** in `ffmpeg_patch_stack.py` itself and
 **not** in any Git line-ending configuration: it is the test fixture's own file
@@ -46,17 +46,21 @@ the evidence supports:
    comparison failed with two look-alike values), and GNU tar reads the leading
    `C:` of a backslash path as a remote host ("tarball cannot be unpacked"). The
    script now strips the escape marker in `sha256_of` and normalises the cache
-   directory through `cygpath` (`posix_path`) before mktemp/sha256sum/tar use it.
+   directory through `cygpath` (`posix_path`) before mktemp/sha256sum/tar use it;
+   failing hash tools or `cygpath` and empty tool output fail with their own
+   message.
 5. `apply_shared_series()` ran the first `bash.exe` on `PATH`; a stock Windows host
    resolves that to the System32/WindowsApps WSL launcher, which cannot run the
    Windows-path helper and emits UTF-16 diagnostics that fail UTF-8 decoding.
-   `posix_bash()` now takes the first usable `bash.exe` from `PATH` (skipping the
-   System32/WindowsApps stubs) and falls back to Git for Windows' `bin`/`usr/bin`
-   locations, while the disposable replay and shared-series Git config pin
-   `core.autocrlf=false` and `core.eol=lf`.
+   `posix_bash()` now ignores relative `PATH` entries, takes the first existing
+   `bash.exe` on an absolute `PATH` outside the System32/WindowsApps stubs without
+   checking that it can run the helper (a failing selection does not retry Git for
+   Windows' bash), and falls back to Git for Windows' `bin`/`usr/bin` locations
+   only when no such candidate exists, while the disposable replay and
+   shared-series Git config pin `core.autocrlf=false` and `core.eol=lf`.
 
 After the fixes the whole `test_ffmpeg_patch_stack.py` file passes on Windows under
-CPython 3.14.11 (135 passed, 2 host-dependent skips, 0 failed), so the maintainer's
+CPython 3.14.11 (141 passed, 2 skipped, 0 failed), so the maintainer's
 done-when is met without a skip: `RealReplay.test_empty_or_corrupt_cache_is_refetched`
 passes on a Windows host. Under CPython 3.12.10 the same suite passes everything
 except `test_empty_or_corrupt_cache_is_refetched`, whose remaining failure is a
@@ -219,9 +223,12 @@ selected from `PATH`), all masked by the conflict and all reproduced on this hos
    and tar use it.
 5. `RealReplay.git_bytes(path, *args)` — raw-bytes fixture Git capture (text capture
    would itself strip CR through universal newlines and hide the defect).
-6. `select_bash()` / `posix_bash()` — reject the Windows WSL bash stubs and pick a
-   POSIX bash capable of running the Windows-path helper; `REPLAY_TEXT` pins
-   `core.autocrlf=false` and `core.eol=lf` in the replay and shared-series config.
+6. `select_bash()` / `posix_bash()` / `_windows_bash_candidates()` — reject the
+   Windows WSL bash stubs, ignore relative `PATH` entries, pick a POSIX bash capable
+   of running the Windows-path helper, and fall back only when no PATH candidate
+   exists; `Replay.__init__`, `Replay.apply_shared_series` and `REPLAY_TEXT` pin
+   `core.autocrlf=false` and `core.eol=lf` in the replay and shared-series config;
+   `ffmpeg_shared_series_fixture.tarball` writes `SHA256SUMS` as LF bytes.
 
 Regression pins (offline, no network):
 
@@ -234,8 +241,11 @@ Regression pins (offline, no network):
   choreography (isolated config, `--depth=1` tag fetch, `switch --detach`,
   `git am --3way`) and asserts the CRLF blob conflicts with "patch does not apply"
   while the LF blob applies. ~1 s.
-- Pin C — `BashSelection`: covers skipping the System32/WindowsApps WSL stubs,
-  rejecting a PATH with no POSIX bash, and case-insensitive stub matching.
+- Pin C — `BashSelection` and `PosixBashOnWindows`: cover skipping the
+  System32/WindowsApps WSL stubs, rejecting a PATH with no POSIX bash,
+  case-insensitive stub matching, `select_bash()` being consulted, relative PATH
+  entries being ignored, and the ProgramFiles / LocalAppData Git for Windows
+  fallbacks.
 - The end-to-end Windows coverage of the shared-series script fixes is carried by
   `SharedSeriesReplay` itself (it drives the real `ffmpeg-shared-series.sh` through
   `apply_shared_series`) and by `test_ffmpeg_shared_series_fallback.py`, whose
@@ -284,13 +294,13 @@ python -m pytest -q \
 
 # after all fixes, on the same Windows host, CPython 3.14.11:
 python -m pytest -q scripts/ci/test_ffmpeg_patch_stack.py
-#   -> 135 passed, 2 skipped, 0 failed
+#   -> 141 passed, 2 skipped, 0 failed
 ```
 
 ## Residual notes
 
-- **Python floor.** The suite passes fully under CPython 3.14.7 (`requires-python
-  = ">=3.14"`, CI `PYTHON_CI_VERSION` 3.14.7). Under a local CPython 3.12.10 the
+- **Python floor.** The suite passes fully under CPython 3.14.11 (`requires-python
+  = ">=3.14"`, CI `PYTHON_CI_VERSION` 3.14.11). Under a local CPython 3.12.10 the
   same run leaves exactly one failure,
   `RealReplay.test_empty_or_corrupt_cache_is_refetched`, whose traceback is
   `PermissionError (WinError 5)` on a read-only cached `.git` object followed by

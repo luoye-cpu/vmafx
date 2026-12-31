@@ -147,14 +147,17 @@ load_config() {
 }
 
 sha256_of() { # sha256_of FILE
-  local digest
+  local digest tool
   if command -v sha256sum >/dev/null 2>&1; then
-    digest="$(sha256sum "$1" | cut -d' ' -f1)" || return
+    tool=sha256sum
+    digest="$(sha256sum "$1" | cut -d' ' -f1)" || die 1 "sha256sum failed for $1"
   elif command -v shasum >/dev/null 2>&1; then
-    digest="$(shasum -a 256 "$1" | cut -d' ' -f1)" || return
+    tool=shasum
+    digest="$(shasum -a 256 "$1" | cut -d' ' -f1)" || die 1 "shasum failed for $1"
   else
     die 2 "sha256sum or shasum is required"
   fi
+  [ -n "$digest" ] || die 1 "$tool produced no digest for $1"
   # coreutils prefixes the digest with a backslash when the file name it
   # echoes carries one (a Windows-style cache path); a digest is plain hex,
   # so the escape marker is dropped and both path styles hash the same.
@@ -165,8 +168,11 @@ sha256_of() { # sha256_of FILE
 # MSYS tools accept them but GNU tar reads a leading "C:" as a remote host.
 # cygpath exists exactly in the environments where this matters.
 posix_path() { # posix_path PATH
+  local converted
   if command -v cygpath >/dev/null 2>&1; then
-    cygpath -u "$1"
+    converted="$(cygpath -u "$1")" || die 1 "cygpath failed for $1"
+    [ -n "$converted" ] || die 1 "cygpath produced no path for $1"
+    printf '%s\n' "$converted"
   else
     printf '%s\n' "$1"
   fi

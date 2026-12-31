@@ -111,6 +111,29 @@ def select_bash(candidates: list[str]) -> str | None:
     return None
 
 
+def _windows_bash_candidates() -> list[str]:
+    """Absolute PATH entries and Git for Windows installs, in search order."""
+    candidates: list[str] = []
+    for directory in os.environ.get("PATH", "").split(os.pathsep):
+        if not directory:
+            continue
+        path = Path(directory)
+        if path.is_absolute():
+            candidates.append(str(path / "bash.exe"))
+    for variable in ("ProgramFiles", "ProgramFiles(x86)", "LocalAppData"):
+        base = os.environ.get(variable)
+        if not base:
+            continue
+        roots = [Path(base) / "Git"]
+        if variable == "LocalAppData":
+            roots.append(Path(base) / "Programs" / "Git")
+        for root in roots:
+            candidates.extend(
+                [str(root / "bin" / "bash.exe"), str(root / "usr" / "bin" / "bash.exe")]
+            )
+    return candidates
+
+
 def posix_bash() -> str:
     """Locate a bash able to run the shared fix series script."""
     if sys.platform != "win32":
@@ -118,21 +141,7 @@ def posix_bash() -> str:
         if found is None:
             raise RuntimeError("bash is required to apply the shared FFmpeg fix series")
         return found
-    candidates = []
-    for directory in os.environ.get("PATH", "").split(os.pathsep):
-        if directory:
-            candidates.append(str(Path(directory) / "bash.exe"))
-    for variable in ("ProgramFiles", "ProgramFiles(x86)", "LocalAppData"):
-        base = os.environ.get(variable)
-        if base:
-            roots = [Path(base) / "Git"]
-            if variable == "LocalAppData":
-                roots.append(Path(base) / "Programs" / "Git")
-            for root in roots:
-                candidates.extend(
-                    [str(root / "bin" / "bash.exe"), str(root / "usr" / "bin" / "bash.exe")]
-                )
-    for candidate in candidates:
+    for candidate in _windows_bash_candidates():
         if not Path(candidate).is_file():
             continue
         selected = select_bash([candidate])

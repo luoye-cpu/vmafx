@@ -522,7 +522,90 @@ class SharedSeriesFallbackTest(unittest.TestCase):
         res = self.run_script("fetch", str(dest), extra_env={"CURL_STUB_MODE": "ok"})
         self.assertEqual(res.returncode, 1)
         self.assertIn("simulated failure", res.stderr)
+        self.assertIn("sha256sum failed for", res.stderr)
         self.assertNotIn("build-config.env pins", res.stderr)
+        self.assertFalse(dest.exists())
+
+    def test_shasum_tool_failure_is_not_reported_as_pin_mismatch(self) -> None:
+        """Verify a failing shasum aborts with its own error, not as a pin mismatch."""
+        (self.bin_dir / "sha256sum").unlink(missing_ok=True)
+        self.write_stub_tool(
+            "shasum",
+            "#!/usr/bin/env python3\n"
+            '"""Stub shasum that always fails."""\n'
+            "import sys\n"
+            "sys.stderr.write('shasum: simulated failure\\n')\n"
+            "sys.exit(1)\n",
+        )
+        dest = self.temp_dir / "dest_shasum_failure"
+        res = self.run_script("fetch", str(dest), extra_env={"CURL_STUB_MODE": "ok"})
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("simulated failure", res.stderr)
+        self.assertIn("shasum failed for", res.stderr)
+        self.assertNotIn("build-config.env pins", res.stderr)
+        self.assertFalse(dest.exists())
+
+    def test_empty_sha256sum_output_is_refused(self) -> None:
+        """Verify a hash tool that exits 0 without a digest is refused with a message."""
+        self.write_stub_tool(
+            "sha256sum",
+            "#!/usr/bin/env python3\n"
+            '"""Stub sha256sum that prints nothing."""\n'
+            "import sys\n"
+            "sys.exit(0)\n",
+        )
+        dest = self.temp_dir / "dest_empty_sha256"
+        res = self.run_script("fetch", str(dest), extra_env={"CURL_STUB_MODE": "ok"})
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("sha256sum produced no digest for", res.stderr)
+        self.assertFalse(dest.exists())
+
+    def test_empty_shasum_output_is_refused(self) -> None:
+        """Verify a shasum fallback that exits 0 without a digest is refused with a message."""
+        (self.bin_dir / "sha256sum").unlink(missing_ok=True)
+        self.write_stub_tool(
+            "shasum",
+            "#!/usr/bin/env python3\n"
+            '"""Stub shasum that prints nothing."""\n'
+            "import sys\n"
+            "sys.exit(0)\n",
+        )
+        dest = self.temp_dir / "dest_empty_shasum"
+        res = self.run_script("fetch", str(dest), extra_env={"CURL_STUB_MODE": "ok"})
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("shasum produced no digest for", res.stderr)
+        self.assertFalse(dest.exists())
+
+    def test_cygpath_failure_has_its_own_message(self) -> None:
+        """Verify a failing cygpath fails closed with a message naming cygpath."""
+        self.write_stub_tool(
+            "cygpath",
+            "#!/usr/bin/env python3\n"
+            '"""Stub cygpath that always fails."""\n'
+            "import sys\n"
+            "sys.stderr.write('cygpath: simulated failure\\n')\n"
+            "sys.exit(1)\n",
+        )
+        dest = self.temp_dir / "dest_cygpath_failure"
+        res = self.run_script("fetch", str(dest), extra_env={"CURL_STUB_MODE": "ok"})
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("simulated failure", res.stderr)
+        self.assertIn("cygpath failed for", res.stderr)
+        self.assertFalse(dest.exists())
+
+    def test_empty_cygpath_output_is_refused(self) -> None:
+        """Verify cygpath exiting 0 without a path is refused with a message."""
+        self.write_stub_tool(
+            "cygpath",
+            "#!/usr/bin/env python3\n"
+            '"""Stub cygpath that prints nothing."""\n'
+            "import sys\n"
+            "sys.exit(0)\n",
+        )
+        dest = self.temp_dir / "dest_empty_cygpath"
+        res = self.run_script("fetch", str(dest), extra_env={"CURL_STUB_MODE": "ok"})
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("cygpath produced no path for", res.stderr)
         self.assertFalse(dest.exists())
 
     def test_boundary_download_seconds_invalid(self) -> None:

@@ -241,6 +241,60 @@ class PosixBashOnWindows(unittest.TestCase):
         ):
             self.assertEqual(STACK.posix_bash(), str(candidate.resolve(strict=True)))
 
+    def test_skips_candidates_rejected_by_select_bash(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        stub_dir = root / "stub"
+        real_dir = root / "real"
+        stub_dir.mkdir()
+        real_dir.mkdir()
+        stub = stub_dir / "bash.exe"
+        real = real_dir / "bash.exe"
+        stub.write_text("#!/bin/sh\n", encoding="utf-8")
+        real.write_text("#!/bin/sh\n", encoding="utf-8")
+
+        def pick(candidates: list[str]) -> str | None:
+            if candidates == [str(stub)]:
+                return None
+            return candidates[0]
+
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.object(STACK, "select_bash", side_effect=pick) as select,
+            patch.dict(
+                os.environ,
+                {
+                    "PATH": os.pathsep.join([str(stub_dir), str(real_dir)]),
+                    "ProgramFiles": "",
+                    "ProgramFiles(x86)": "",
+                    "LocalAppData": "",
+                },
+            ),
+        ):
+            self.assertEqual(STACK.posix_bash(), str(real.resolve(strict=True)))
+        self.assertGreaterEqual(select.call_count, 1)
+
+    def test_ignores_relative_path_entries(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        candidate = root / "bash.exe"
+        candidate.write_text("#!/bin/sh\n", encoding="utf-8")
+        previous = Path.cwd()
+        self.addCleanup(os.chdir, previous)
+        os.chdir(root)
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.dict(
+                os.environ,
+                {
+                    "PATH": ".",
+                    "ProgramFiles": "",
+                    "ProgramFiles(x86)": "",
+                    "LocalAppData": "",
+                },
+            ),
+            self.assertRaisesRegex(RuntimeError, "bash is required"),
+        ):
+            STACK.posix_bash()
+
     def test_falls_back_to_program_files_git_bash(self) -> None:
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         program_files = root / "ProgramFiles"
