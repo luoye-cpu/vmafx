@@ -95,6 +95,36 @@ GIT_CLONE_REMOTE = re.compile(
     r"|(?<!\S)[\"']?(?:[\w.-]+@)?(?!file:)[\w.-]{2,}:(?=[^\s\"':\\])"
     r"|\$|%[A-Za-z_]\w*%|![A-Za-z_]\w*!"
 )
+# A repository operand written out as a local path: file://, absolute, relative
+# or a drive path. The operand itself stays in the remote search, so a variable
+# inside it is still reported.
+GIT_CLONE_LITERAL_LOCAL = re.compile(r"(?:file://|/(?!/)|\.{1,2}/|[A-Za-z]:[\\/]).*|\.{1,2}")
+# Clone flags without a value. After any other bare option the next word may be
+# that option's value instead of the repository.
+GIT_CLONE_FLAGS = frozenset(
+    [
+        "--",
+        "-l",
+        "-n",
+        "-q",
+        "-s",
+        "-v",
+        "--bare",
+        "--local",
+        "--mirror",
+        "--no-checkout",
+        "--no-hardlinks",
+        "--no-tags",
+        "--progress",
+        "--quiet",
+        "--shared",
+        "--single-branch",
+        "--verbose",
+    ]
+)
+# git, clone, repository, destination.
+CLONE_WORDS_WITH_DESTINATION = 4
+REDIRECTION = re.compile(r"\d*&?(?:>>?|<)&?[^\s<>]+")
 GIT_CLONE_HELPER = "scripts/ci/git_clone_retry.py"
 GIT_CLONE_LOCAL = frozenset({"scripts/adr/tests/test-next-free-shallow-safe.sh"})
 SHELL_HEADER = re.compile(r"^#![^\n]*\b(?:sh|ash|bash|dash|ksh|zsh|fish|pwsh)\b")
@@ -491,6 +521,22 @@ def old_curl_errors(
     return errors
 
 
+def git_clone_source_args(args: list[str]) -> list[str]:
+    """Drop the destination that follows a literal local repository.
+
+    Only the last word is dropped, and only when the word before it is certain
+    to be the repository; every other shape keeps all of its words.
+    """
+    words = [word for word in args if not REDIRECTION.fullmatch(word)]
+    if len(words) < CLONE_WORDS_WITH_DESTINATION:
+        return words
+    before, repository = words[-3], words[-2]
+    operand = not before.startswith("-") or before in GIT_CLONE_FLAGS or "=" in before
+    if operand and GIT_CLONE_LITERAL_LOCAL.fullmatch(repository):
+        return words[:-1]
+    return words
+
+
 def git_clone_errors(path: str, text: str) -> list[str]:
     """Network clones must go through the shared bounded-retry helper."""
     if path in {GIT_CLONE_HELPER, *GIT_CLONE_LOCAL}:
@@ -499,12 +545,7 @@ def git_clone_errors(path: str, text: str) -> list[str]:
     for line, source_line in logical_lines(text):
         command = strip_comment(source_line)
         for match in GIT_CLONE.finditer(command):
-            args = command_args(command[match.start() :])
-            if "--shared" in args:
-                # --shared only references a local repository's objects, so a
-                # variable-shaped destination is not a network marker here
-                # (the standards-gate scratch clone of the checkout).
-                continue
+            args = git_clone_source_args(command_args(command[match.start() :]))
             if GIT_CLONE_REMOTE.search(" ".join(args)):
                 errors.append(f"{path}:{line}: git clone must use {GIT_CLONE_HELPER}")
     return errors
@@ -991,6 +1032,37 @@ class FetchConnectRetryTests(unittest.TestCase):
         for source in ("../r.git", "file:///srv/r.git", "C:\\src\\r.git", "C:/src/r.git"):
             with self.subTest(source=source):
                 self.assertEqual(self.check_script(f"git clone {source} dest"), [])
+
+    def test_variable_destination_of_a_local_clone_is_out_of_scope(self) -> None:
+        """The destination says nothing about where the repository comes from."""
+        for command in (
+            'git clone file:///srv/r.git "$DEST"',
+            'git clone /srv/r.git "$DEST"',
+            'git clone ../r.git "$tmp/x" 2>/dev/null',
+            'git clone --quiet --depth 1 . "${tmp}/x"',
+            'git clone --branch=main -- file:///srv/r.git "$DEST"',
+            'git -c core.autocrlf=false clone --shared . "$RUNNER_TEMP/scratch"',
+            "git clone C:/src/r.git %DEST%",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.check_script(command), [])
+
+    def test_local_looking_word_does_not_hide_a_remote_repository(self) -> None:
+        for command in (
+            'git clone --reference /srv/cache "$URL"',
+            'git clone --reference /srv/cache "$URL" "$DEST"',
+            'git clone -b ./x "$URL"',
+            "git clone --shared https://example.invalid/r.git dest",
+            'git clone "file://$HOST/r.git" "$DEST"',
+            'git clone "$URL" /srv/dest',
+            'git clone -o . "$URL" 2>/dev/null',
+            'git clone --bundle-uri https://example.invalid/b /srv/r.git "$DEST"',
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(
+                    self.check_script(command),
+                    ["fetch.sh:1: git clone must use scripts/ci/git_clone_retry.py"],
+                )
 
     def test_known_gap_other_apt(self) -> None:
         """Known gap (#3392): APT outside tidy-lane remains outside this scanner."""
