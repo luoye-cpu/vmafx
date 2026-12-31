@@ -48,6 +48,11 @@ AVX-512 DWT test also returns early on this host. The successful executable
 statuses must not be described as full AVX-512 validation.
 
 The watcher regression command is `python -m pytest -q
-scripts/upstream-watcher/tests/test_check_netflix_unported.py`: 19 tests passed,
-including the eleven real ledger rows, both reviewed performance caveats,
-malformed-ledger refusals and pin/range boundary cases.
+scripts/upstream-watcher/tests/test_check_netflix_unported.py`:
+
+- 2026-12-18, Windows, the revision above plus the local tests: 19 passed. That
+  suite checked two performance caveats.
+- 2026-12-31, Linux, after merging `master`: 18 passed. `master` has since taken
+  the `0fd3081cb0a7` speed-up, so one caveat (`1cdb171abf13`) is left. This run
+  covers the eleven ledger rows as they stand now, malformed-ledger refusals and
+  pin/range boundary cases.
