@@ -166,6 +166,31 @@ class Repo:
     def out(self, *args: str) -> str:
         return self.run(*args).stdout
 
+    def run_bytes(
+        self,
+        *args: str,
+        check: bool = True,
+        input_text: str | None = None,
+    ) -> subprocess.CompletedProcess[bytes]:
+        """Invoke git and keep stdout as raw bytes (no newline translation)."""
+        data = input_text.encode("utf-8", "surrogateescape") if input_text is not None else None
+        try:
+            proc = (
+                subprocess.run(  # noqa: S603 -- fixed argv list, no shell, no user string splicing
+                    [GIT, "-C", str(self.root), *args],
+                    input=data,
+                    capture_output=True,
+                    check=False,
+                    timeout=GIT_TIMEOUT_S,
+                )
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise GitError(f"git {' '.join(args)} timed out after {GIT_TIMEOUT_S}s") from exc
+        if check and proc.returncode != 0:
+            stderr = proc.stderr.decode("utf-8", "replace").strip()
+            raise GitError(f"git {' '.join(args)} failed ({proc.returncode}): {stderr}")
+        return proc
+
     def resolve(self, ref: str) -> str:
         proc = self.run("rev-parse", "--verify", f"{ref}^{{commit}}", check=False)
         if proc.returncode != 0:
@@ -361,7 +386,14 @@ def parse_diff(diff: str) -> tuple[FileLines, FileLines]:
     return added, removed
 
 
-DIFF_FLAGS = ("--no-color", "--find-renames", "--no-ext-diff", "-U0")
+DIFF_FLAGS = (
+    "--no-color",
+    "--find-renames",
+    "--no-ext-diff",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    "-U0",
+)
 
 
 def diff_details(
@@ -387,7 +419,7 @@ def _move_path_bags(added: FileLines, removed: FileLines, old: str, new: str) ->
 
 def _tree_blobs(repo: Repo, treeish: str) -> dict[str, str]:
     """Map every file path in *treeish* to its blob SHA without path quoting."""
-    out = repo.out("ls-tree", "-r", "-z", treeish)
+    out = repo.run_bytes("ls-tree", "-r", "-z", treeish).stdout.decode("utf-8", "surrogateescape")
     blobs: dict[str, str] = {}
     for entry in out.split("\0"):
         if not entry:
@@ -405,7 +437,7 @@ def _binary_paths(repo: Repo, paths: set[str]) -> set[str]:
     """Return paths Git's attributes mark as binary (e.g. *.yuv fixtures)."""
     if not paths:
         return set()
-    proc = repo.run(
+    proc = repo.run_bytes(
         "check-attr",
         "-z",
         "--stdin",
@@ -417,7 +449,7 @@ def _binary_paths(repo: Repo, paths: set[str]) -> set[str]:
     binary: set[str] = set()
     if proc.returncode != 0:
         return binary
-    tokens = proc.stdout.split("\0")
+    tokens = proc.stdout.decode("utf-8", "surrogateescape").split("\0")
     for index in range(0, len(tokens) - 2, 3):
         path, attribute, value = tokens[index : index + 3]
         if (attribute == "binary" and value == "set") or (attribute == "diff" and value == "unset"):
@@ -518,11 +550,18 @@ def diff_mapped_trees(
         if lines is not None:
             added[path] += lines
     for path in sorted(base_blobs):
-        if mapping[path] or is_generated(path) or path in binary:
+        destination = path_renames.get(path, path)
+        if (
+            mapping[path]
+            or is_generated(path)
+            or is_generated(destination)
+            or path in binary
+            or destination in binary
+        ):
             continue
         lines = _blob_content_lines(repo, base_blobs[path])
         if lines is not None:
-            removed[path] += lines
+            removed[destination] += lines
     return dict(added), dict(removed)
 
 
@@ -551,22 +590,29 @@ def merge_result_tree(repo: Repo, base: str, head: str) -> str:
 def branch_changes(
     repo: Repo, merge_base: str, head: str
 ) -> tuple[FileLines, FileLines, dict[str, str]]:
-    """Union the non-merge commits' lines plus the branch's rename history.
+    """Union the non-merge commits' lines plus renames from every commit.
 
-    Merge commits are excluded on purpose: a conflict resolution is not work the
-    branch set out to do, and resolutions taken against the target are exactly
-    what the ``dropped`` / ``resurrected`` detectors look for.  Renames are
-    carried forward so lines edited before a rename stay attributed to the
-    file's path at the branch tip.
+    Merge commits contribute only their rename pairs: a rename that reaches the
+    branch through a merge still moves earlier intent, while a conflict
+    resolution is not work the branch set out to do and its lines are excluded
+    so ``dropped`` / ``resurrected`` can see it.
     """
     added: FileLines = collections.defaultdict(Lines)
     removed: FileLines = collections.defaultdict(Lines)
     path_renames: dict[str, str] = {}
-    revs = repo.out(
-        "rev-list", "--reverse", "--topo-order", "--no-merges", f"{merge_base}..{head}"
-    ).split()
+    revs = repo.out("rev-list", "--reverse", "--topo-order", f"{merge_base}..{head}").split()
     for rev in revs:
-        commit_added, commit_removed, renames = diff_details(repo, f"{rev}^", rev)
+        parents = repo.out("show", "-s", "--format=%P", rev).split()
+        if len(parents) > 1:
+            commit_added: FileLines = {}
+            commit_removed: FileLines = {}
+            renames: list[tuple[str, str]] = []
+            for parent in parents:
+                for pair in diff_details(repo, parent, rev)[2]:
+                    if pair not in renames:
+                        renames.append(pair)
+        else:
+            commit_added, commit_removed, renames = diff_details(repo, f"{rev}^", rev)
         for old, new in renames:
             _move_path_bags(added, removed, old, new)
             moved = False
@@ -575,7 +621,7 @@ def branch_changes(
                     path_renames[key] = new
                     moved = True
             if not moved:
-                path_renames[old] = new
+                path_renames.setdefault(old, new)
         for path, lines in commit_added.items():
             added[path] += lines
         for path, lines in commit_removed.items():

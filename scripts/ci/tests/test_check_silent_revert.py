@@ -280,6 +280,34 @@ class SilentRevertGateTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("clean", result.stdout)
 
+    def test_git_diff_noprefix_config_is_ignored(self) -> None:
+        """A user diff.noprefix setting must not break strict header parsing."""
+        self.seed()
+        self.write("core/src/scale.c", FIXED)
+        base = self.commit("fix(core): accumulate the scaler in int64 (ADR-9999)")
+
+        git(self.repo, "checkout", "-q", "-b", "feature", base)
+        self.write("core/src/extra.c", "int extra(void) { return 7; }\n")
+        head = self.commit("feat(core): add an extra helper")
+        git(self.repo, "config", "diff.noprefix", "true")
+
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("clean", result.stdout)
+
+    @unittest.skipIf(os.name == "nt", "Windows does not allow control characters in file names")
+    def test_filename_with_carriage_return_is_clean(self) -> None:
+        """NUL-delimited path listings must not normalize CR in a file name."""
+        self.write("core/src/car\ridge.c", RENAME_BASE)
+        start = self.commit("feat(core): add the scaler")
+        git(self.repo, "checkout", "-q", "-b", "feature", start)
+        self.write("core/src/car\ridge.c", RENAME_BRANCH_EDIT)
+        head = self.commit("fix(core): widen the accumulator")
+
+        result = run_gate(self.repo, start, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("clean", result.stdout)
+
     def seed_rename_fixture(self) -> str:
         self.write("core/src/scale.c", RENAME_BASE)
         self.write("README.md", "# fixture\n")
@@ -424,6 +452,73 @@ class SilentRevertGateTest(unittest.TestCase):
         self.assertIn("dropped", result.stdout)
         self.assertIn("core/src/scale_renamed.c", result.stdout)
         self.assertIn("target_owned_offset", result.stdout)
+
+    def test_rename_then_delete_is_clean(self) -> None:
+        old_path = "core/src/café.c"
+        new_path = "core/src/café_renamed.c"
+        self.write(old_path, RENAME_BASE)
+        start = self.commit("feat(core): add the scaler")
+        git(self.repo, "checkout", "-q", "-b", "feature", start)
+        git(self.repo, "mv", old_path, new_path)
+        self.commit("refactor(core): rename the scaler")
+        (self.repo / new_path).unlink()
+        head = self.commit("chore(core): remove the renamed scaler")
+
+        result = run_gate(self.repo, start, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("clean", result.stdout)
+
+    def test_merge_carried_rename_keeps_branch_edit_intent(self) -> None:
+        start = self.seed_rename_fixture()
+        git(self.repo, "checkout", "-q", "-b", "feature", start)
+        self.write("core/src/scale.c", RENAME_BRANCH_EDIT)
+        self.commit("fix(core): widen the accumulator")
+
+        git(self.repo, "checkout", "-q", "master")
+        git(self.repo, "mv", "core/src/scale.c", "core/src/scale_renamed.c")
+        base = self.commit("refactor(core): rename the scaler")
+
+        git(self.repo, "checkout", "-q", "feature")
+        merge = git(self.repo, "merge", "--no-edit", base, check=False)
+        self.assertEqual(merge.returncode, 0, merge.stdout + merge.stderr)
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("clean", result.stdout)
+
+    def test_merge_carried_rename_keeps_side_edit_intent(self) -> None:
+        start = self.seed_rename_fixture()
+        git(self.repo, "checkout", "-q", "-b", "feature", start)
+        git(self.repo, "mv", "core/src/scale.c", "core/src/scale_renamed.c")
+        base = self.commit("refactor(core): rename the scaler")
+
+        git(self.repo, "checkout", "-q", "-b", "side", start)
+        self.write("core/src/scale.c", RENAME_BRANCH_EDIT)
+        self.commit("fix(core): widen the accumulator")
+
+        git(self.repo, "checkout", "-q", "feature")
+        merge = git(self.repo, "merge", "--no-edit", "side", check=False)
+        self.assertEqual(merge.returncode, 0, merge.stdout + merge.stderr)
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("clean", result.stdout)
+
+    def test_reused_filename_keeps_first_rename_mapping(self) -> None:
+        start = self.seed_rename_fixture()
+        git(self.repo, "checkout", "-q", "-b", "feature", start)
+        git(self.repo, "mv", "core/src/scale.c", "core/src/renamed_b.c")
+        self.commit("refactor(core): rename the scaler")
+        self.write("core/src/scale.c", "int fresh_helper(void) { return 11; }\n")
+        self.commit("feat(core): add a new scaler")
+        git(self.repo, "mv", "core/src/scale.c", "core/src/renamed_c.c")
+        head = self.commit("refactor(core): rename the new scaler")
+
+        result = run_gate(self.repo, start, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("clean", result.stdout)
 
     def test_non_utf8_text_file_change_does_not_crash(self) -> None:
         """A text-classified file holding non-UTF-8 bytes (a flat raw frame) is diffed."""

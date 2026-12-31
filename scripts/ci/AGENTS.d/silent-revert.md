@@ -16,19 +16,23 @@ Four load-bearing properties. Drop one, gate becomes decoration.
    `git merge-tree --write-tree base head` — tree that squash merge commits.
    `git diff base..head` is no substitute: reports every file target changed
    and branch never touched. Red on any behind branch.
-2. **Intent excludes merge commits.** `branch_changes()` unions diffs of
-   `git rev-list --no-merges merge_base..head`, follows rename headers so an
-   edit made before a rename stays attributed to the file at the branch tip,
-   and carries the branch rename map into `diff_mapped_trees()`. Binary paths
-   (Git `binary`/`-diff` attributes or NUL bytes) are skipped so raw `.yuv`
-   fixtures do not appear as dropped text. Merge commits are excluded on
-   purpose: conflict resolution is not branch work.
-   Resolutions taken against target are what `dropped` and `resurrected` hunt.
-   Re-adding `--merges` makes every bad resolution self-justifying. Both
-   detectors then check surviving tree — `dropped` needs line absent from
-   merged blob, `resurrected` absent from base blob. Drop that check and both
-   fire on diff-alignment artefact: insert text above line, cumulative diff
-   re-pairs line as delete plus add, no single commit diff shows pair.
+2. **Intent excludes merge-commit lines.** `branch_changes()` unions diffs of
+   `git rev-list --reverse --topo-order merge_base..head`, takes only rename
+   pairs from merge commits (so a rename carried by a merge moves earlier
+   intent while the merge's added/removed lines stay excluded), follows rename
+   headers so an edit made before a rename stays attributed to the file at the
+   branch tip, keeps the first mapping when a filename is reused, and carries
+   the branch rename map into `diff_mapped_trees()`. Binary paths (Git
+   `binary`/`-diff` attributes or NUL bytes) are skipped so raw `.yuv` fixtures
+   do not appear as dropped text. Merge commits are excluded from line intent
+   on purpose: conflict resolution is not branch work. Resolutions taken
+   against target are what `dropped` and `resurrected` hunt. Never use merge
+   commit line diffs as intent; that makes every bad resolution
+   self-justifying. Both detectors then check surviving tree — `dropped` needs
+   line absent from merged blob, `resurrected` absent from base blob. Drop that
+   check and both fire on diff-alignment artefact: insert text above line,
+   cumulative diff re-pairs line as delete plus add, no single commit diff
+   shows pair.
 3. **Workflow resolves live target tip.** `Silent-Revert Guard` fetches
    `github.event.pull_request.base.ref`, uses its tip. Never `base.sha` —
    `base.sha` records base branch at PR open, and defect class is target
@@ -37,7 +41,10 @@ Four load-bearing properties. Drop one, gate becomes decoration.
    resolve cleanly, git without `merge-tree --write-tree`, or an unreadable
    `---`/`+++` diff header: all exit non-zero. Never print `clean` for case
    gate could not analyse. Decode Git's quoted and tab-suffixed paths so files
-   with spaces, quotes or non-ASCII letters are never silently skipped.
+   with spaces, quotes or non-ASCII letters are never silently skipped. Diff
+   commands pin `--src-prefix=a/ --dst-prefix=b/` so `diff.noprefix` cannot
+   break header parsing, and NUL-delimited `ls-tree`/`check-attr` output is
+   read as raw bytes so carriage returns in names survive.
 
 There are two declaration mechanisms. one-off deliberate revert declares
 whole PR with `revert:` title, `reverts: #N`, or
@@ -53,4 +60,4 @@ covers rendered files only; never widen it to source trees.
 `core/src/feature/cuda/integer_vif_cuda.c`, and PR deleting them reset file to
 pre-marker blob.
 
-Regression: `python3 scripts/ci/tests/test_check_silent_revert.py` (42 tests).
+Regression: `python3 scripts/ci/tests/test_check_silent_revert.py` (48 tests).
