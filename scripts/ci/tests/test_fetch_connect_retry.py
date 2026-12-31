@@ -87,7 +87,22 @@ OLD_CURL_STAGES = (
     ),
 )
 FETCH = re.compile(r"(?<![\w.-])(curl(?:\.exe)?|wget)\s+(?=[\"']?(?:-|https?://|\$|%))")
-GIT_CLONE = re.compile(r"(?<![\w.-])git\s+(?:(?:-c|-C)\s+(?:\"[^\"]*\"|'[^']*'|\S+)\s+)*clone\b")
+GIT_GLOBAL_VALUE = (
+    r"(?:-c|-C|--git-dir|--work-tree|--namespace|--config-env|--super-prefix|--attr-source)"
+    r"\s+(?:\"[^\"]*\"|'[^']*'|\S+)\s+"
+)
+GIT_GLOBAL_EQUALS = (
+    r"(?:--git-dir|--work-tree|--namespace|--config-env|--super-prefix|--attr-source|--exec-path)"
+    r"=(?:\"[^\"]*\"|'[^']*'|\S+)\s+"
+)
+GIT_GLOBAL_FLAG = (
+    r"(?:-p|-P|--paginate|--no-pager|--no-replace-objects|--no-lazy-fetch|"
+    r"--no-optional-locks|--bare|--literal-pathspecs|--glob-pathspecs|"
+    r"--noglob-pathspecs|--icase-pathspecs)\s+"
+)
+GIT_CLONE = re.compile(
+    rf"(?<![\w.-])git\s+(?:{GIT_GLOBAL_FLAG}|{GIT_GLOBAL_VALUE}|{GIT_GLOBAL_EQUALS})*clone\b"
+)
 # A remote source in a clone command: any URL scheme but file://, the scp form
 # [user@]host:path, or an unexpanded variable (POSIX, PowerShell or cmd).
 GIT_CLONE_REMOTE = re.compile(
@@ -996,6 +1011,9 @@ class FetchConnectRetryTests(unittest.TestCase):
             "git -c a=b -C /tmp/src -c c=d clone https://example.invalid/r.git dest",
             'git -C "/tmp/a b" clone https://example.invalid/r.git dest',
             "git -c 'advice.detachedHead=false x' clone https://example.invalid/r.git dest",
+            "git --no-pager clone https://example.invalid/r.git dest",
+            "git --git-dir=/tmp/repo.git -c a=b clone https://example.invalid/r.git dest",
+            "git -P clone https://example.invalid/r.git dest",
         ):
             with self.subTest(command=command):
                 self.assertEqual(

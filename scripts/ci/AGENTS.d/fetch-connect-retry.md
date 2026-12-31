@@ -41,4 +41,6 @@ area: gates
 - Tidy-lane APT `update`/`install`: `-o Acquire::Retries=30` literal; value =
   `APT_ACQUIRE_RETRIES` from `scripts/ci/test_fail_closed_ci.py` (ADR-3660).
 - Known gaps #3392: APT outside tidy lane; `Known gap (#3392):` fixtures.
+- Network clones must use `scripts/ci/git_clone_retry.py`; the fetch audit
+  rejects raw network `git clone` commands, including global Git options.
 - Test: `scripts/ci/tests/test_fetch_connect_retry.py`; offline source reads only.

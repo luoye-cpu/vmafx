@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import importlib.util
+import stat
 import subprocess  # nosec B404 - CompletedProcess is the mock return type only.
 import tempfile
 import unittest
@@ -164,6 +165,96 @@ class GitCloneRetryTests(unittest.TestCase):
                 )
             self.assertEqual(len(attempts), 2)
             self.assertFalse(destination.exists())
+
+    def test_timed_out_attempt_removes_the_separate_git_dir_it_created(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            destination = root / "clone"
+            separate = root / "clone.git"
+            attempts: list[list[str]] = []
+
+            def start(command: list[str], **kwargs: object) -> FakeProcess:
+                attempts.append(command)
+                if len(attempts) == 1:
+                    destination.mkdir()
+                    (destination / "partial").write_text("leftover", encoding="utf-8")
+                    separate.mkdir()
+                    (separate / "objects").mkdir()
+                    return FakeProcess(timeout=True)
+                self.assertFalse(separate.exists())
+                return FakeProcess(0)
+
+            with (
+                mock.patch.object(MODULE.subprocess, "Popen", side_effect=start),
+                mock.patch.object(MODULE, "_kill_process_group"),
+            ):
+                self.assertEqual(
+                    MODULE.main(
+                        [
+                            "--attempts=2",
+                            "--delay=0",
+                            "--timeout=1",
+                            "--",
+                            "--separate-git-dir",
+                            str(separate),
+                            "url",
+                            str(destination),
+                        ]
+                    ),
+                    0,
+                )
+            self.assertEqual(len(attempts), 2)
+            self.assertFalse(destination.exists())
+            self.assertFalse(separate.exists())
+
+    def test_existing_separate_git_dir_survives_a_failed_clone(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            destination = root / "clone"
+            separate = root / "clone.git"
+            separate.mkdir()
+            sentinel = separate / "keep.txt"
+            sentinel.write_text("kept", encoding="utf-8")
+            with mock.patch.object(
+                MODULE.subprocess, "Popen", side_effect=[FakeProcess(1), FakeProcess(0)]
+            ):
+                self.assertEqual(
+                    MODULE.main(
+                        [
+                            "--attempts=2",
+                            "--delay=0",
+                            "--",
+                            "--separate-git-dir",
+                            str(separate),
+                            "url",
+                            str(destination),
+                        ]
+                    ),
+                    0,
+                )
+            self.assertTrue(separate.is_dir())
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "kept")
+
+    def test_read_only_clone_files_are_removed_for_retry(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary) / "clone"
+            destination.mkdir()
+            read_only = destination / "object"
+            read_only.write_text("locked", encoding="utf-8")
+            read_only.chmod(stat.S_IREAD)
+            MODULE._remove_destination(destination)
+            self.assertFalse(destination.exists())
+
+    def test_separate_git_dir_resolves_under_the_worktree(self) -> None:
+        self.assertEqual(
+            MODULE._separate_git_dir(
+                ["--separate-git-dir=meta.git", "url", "dest"], Path("scratch")
+            ),
+            Path("scratch") / "meta.git",
+        )
+        self.assertIsNone(
+            MODULE._separate_git_dir(["--", "--separate-git-dir", "ignored", "url", "dest"], None)
+        )
 
     def test_existing_destination_survives_a_failed_clone(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

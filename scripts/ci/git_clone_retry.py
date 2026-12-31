@@ -28,10 +28,12 @@ import contextlib
 import os
 import shutil
 import signal
+import stat
 import subprocess  # nosec B404 - argv list, no shell; see the call below.
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 DEFAULT_ATTEMPTS = 3
 DEFAULT_DELAY = 1
@@ -189,6 +191,46 @@ def _clone_destination(arguments: list[str], worktree: Path | None) -> Path | No
     return destination
 
 
+def _separate_git_dir(arguments: list[str], worktree: Path | None) -> Path | None:
+    """Return the --separate-git-dir path of a clone, if one was supplied."""
+    value: str | None = None
+    skip_value = False
+    after_separator = False
+    index = 0
+    while index < len(arguments):
+        argument = arguments[index]
+        if skip_value:
+            skip_value = False
+            index += 1
+            continue
+        if after_separator:
+            index += 1
+            continue
+        if argument == "--":
+            after_separator = True
+        elif argument.startswith("--separate-git-dir="):
+            value = argument.split("=", 1)[1]
+        elif argument == "--separate-git-dir":
+            if index + 1 < len(arguments):
+                value = arguments[index + 1]
+                index += 2
+                continue
+            value = None
+        elif (
+            argument.startswith("-")
+            and "=" not in argument
+            and argument in CLONE_OPTIONS_WITH_VALUE
+        ):
+            skip_value = True
+        index += 1
+    if not value:
+        return None
+    path = Path(value)
+    if worktree is not None and not path.is_absolute():
+        path = worktree / path
+    return path
+
+
 def _clone_command(git: str, config: list[str], clone_args: list[str]) -> list[str]:
     """Build the argv with the subcommand after the hoisted git options."""
     command = [git, *config]
@@ -202,18 +244,32 @@ def _clean_env() -> dict[str, str]:
     return {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
 
 
+def _clear_read_only(func: Any, path: str, _exc: BaseException) -> None:
+    """Clear a read-only bit, then retry the failed removal (Windows git objects)."""
+    Path(path).chmod(stat.S_IWRITE)
+    func(path)
+
+
 def _remove_destination(destination: Path) -> None:
     """Remove a destination that this attempt created before the process died."""
     if destination.is_symlink() or destination.is_file():
         destination.unlink()
     elif destination.is_dir():
-        shutil.rmtree(destination)
+        shutil.rmtree(destination, onexc=_clear_read_only)
 
 
 def _empty_destination(destination: Path) -> None:
     """Remove what a failed attempt wrote into an initially empty destination."""
     for child in destination.iterdir():
         _remove_destination(child)
+
+
+def _clean_partial_path(path: Path, existed: bool, was_empty: bool) -> None:
+    """Clean only what a failed attempt created, preserving pre-existing data."""
+    if was_empty:
+        _empty_destination(path)
+    elif not existed and path.exists():
+        _remove_destination(path)
 
 
 def _start_clone(command: list[str]) -> subprocess.Popen[bytes]:
@@ -299,7 +355,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"git_clone_retry: {error}", file=sys.stderr)
         return 2
     git = shutil.which("git") or "git"
-    destination = _clone_destination(clone_args, _worktree(config))
+    worktree = _worktree(config)
+    destination = _clone_destination(clone_args, worktree)
     if destination is None:
         print(
             "git_clone_retry: git clone needs an explicit destination directory",
@@ -307,23 +364,36 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     command = _clone_command(git, config, clone_args)
+    separate_git_dir = _separate_git_dir(clone_args, worktree)
     destination_existed = destination.exists()
     destination_was_empty = destination.is_dir() and not any(destination.iterdir())
+    separate_existed = separate_git_dir is not None and separate_git_dir.exists()
+    separate_was_empty = (
+        separate_git_dir is not None
+        and separate_git_dir.is_dir()
+        and not any(separate_git_dir.iterdir())
+    )
     status = 1
     for attempt in range(1, attempts + 1):
         status = _run_clone(command, timeout, attempt, attempts)
         if status == 0:
             return 0
         try:
-            if destination_was_empty:
-                _empty_destination(destination)
-            elif not destination_existed and destination.exists():
-                _remove_destination(destination)
+            _clean_partial_path(destination, destination_existed, destination_was_empty)
         except OSError as error:
             print(
                 f"git_clone_retry: cannot remove partial destination " f"{destination}: {error}",
                 file=sys.stderr,
             )
+        if separate_git_dir is not None and separate_git_dir != destination:
+            try:
+                _clean_partial_path(separate_git_dir, separate_existed, separate_was_empty)
+            except OSError as error:
+                print(
+                    "git_clone_retry: cannot remove partial separate git dir "
+                    f"{separate_git_dir}: {error}",
+                    file=sys.stderr,
+                )
         if attempt < attempts:
             pause = attempt * delay
             print(
