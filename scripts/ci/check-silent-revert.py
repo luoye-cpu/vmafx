@@ -702,32 +702,34 @@ def merge_result_tree(repo: Repo, base: str, head: str) -> str:
     )
 
 
-def _rename_origin_exists(repo: Repo, rev: str, merge_base: str, old: str) -> bool:
-    """True when *old* existed on the target side before *rev* renamed it."""
-    anc = repo.run("merge-base", f"{rev}^", merge_base, check=False)
-    if anc.returncode != 0 or not anc.stdout.strip():
-        return False
-    return repo.blob(anc.stdout.strip(), old) is not None
-
-
-def _record_rename(
+def _rename_origin_paths(
     repo: Repo,
     rev: str,
     merge_base: str,
+    cache: dict[str, set[str]],
+) -> set[str]:
+    """Paths that existed on the target side before *rev* renamed one of them."""
+    anc = repo.run("merge-base", f"{rev}^", merge_base, check=False)
+    if anc.returncode != 0 or not anc.stdout.strip():
+        return set()
+    commit = anc.stdout.strip()
+    if commit not in cache:
+        cache[commit] = set(_tree_blobs(repo, commit))
+    return cache[commit]
+
+
+def _record_rename(
     old: str,
     new: str,
     path_renames: dict[str, str],
-    *,
-    is_merge: bool,
+    origin_paths: set[str],
 ) -> None:
-    if is_merge:
-        return
     moved = False
     for key, current in list(path_renames.items()):
         if current == old:
             path_renames[key] = new
             moved = True
-    if not moved and _rename_origin_exists(repo, rev, merge_base, old):
+    if not moved and old in origin_paths:
         path_renames.setdefault(old, new)
 
 
@@ -747,6 +749,7 @@ def branch_changes(
     added: FileLines = collections.defaultdict(Lines)
     removed: FileLines = collections.defaultdict(Lines)
     path_renames: dict[str, str] = {}
+    origin_cache: dict[str, set[str]] = {}
     revs = repo.out("rev-list", "--reverse", "--topo-order", f"{merge_base}..{head}").split()
     for rev in revs:
         parents = repo.out("show", "-s", "--format=%P", rev).split()
@@ -763,9 +766,15 @@ def branch_changes(
             commit_added, commit_removed, renames = diff_details(
                 repo, f"{rev}^", rev, attr_source=attr_source
             )
+        origin_paths: set[str] = (
+            set()
+            if is_merge or not renames
+            else _rename_origin_paths(repo, rev, merge_base, origin_cache)
+        )
         for old, new in renames:
             _move_path_bags(added, removed, old, new)
-            _record_rename(repo, rev, merge_base, old, new, path_renames, is_merge=is_merge)
+            if not is_merge:
+                _record_rename(old, new, path_renames, origin_paths)
         for path, lines in commit_added.items():
             added[path] += lines
         for path, lines in commit_removed.items():
