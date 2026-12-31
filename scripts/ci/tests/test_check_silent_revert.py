@@ -441,6 +441,21 @@ class SilentRevertGateTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
+    def test_deleted_binary_yuv_fixture_is_clean(self) -> None:
+        """A flat raw frame removed with the branch must not be diffed as text."""
+        self.write(".gitattributes", "*.yuv binary\n")
+        frame = self.repo / "test/fixtures/flat.yuv"
+        frame.parent.mkdir(parents=True, exist_ok=True)
+        frame.write_bytes(b"\x80" * 64)
+        start = self.commit("test: add a flat frame")
+        git(self.repo, "checkout", "-q", "-b", "feature", start)
+        frame.unlink()
+        head = self.commit("test: drop the flat frame")
+
+        result = run_gate(self.repo, start, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("clean", result.stdout)
+
     def test_stale_branch_that_does_not_touch_the_file_is_clean(self) -> None:
         """Being behind the target is not by itself a revert."""
         start = self.seed()

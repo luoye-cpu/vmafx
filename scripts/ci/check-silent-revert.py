@@ -133,11 +133,17 @@ class Repo:
     def __init__(self, root: Path) -> None:
         self.root = root
 
-    def run(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    def run(
+        self,
+        *args: str,
+        check: bool = True,
+        input_text: str | None = None,
+    ) -> subprocess.CompletedProcess[str]:
         """Invoke git with a fixed argv (never a shell) and return the result."""
         try:
             proc = subprocess.run(  # noqa: S603 -- fixed argv list, no shell, no user string splicing
                 [GIT, "-C", str(self.root), *args],
+                input=input_text,
                 capture_output=True,
                 text=True,
                 # git content is bytes: a file auto-detected as text may hold any
@@ -395,6 +401,30 @@ def _tree_blobs(repo: Repo, treeish: str) -> dict[str, str]:
     return blobs
 
 
+def _binary_paths(repo: Repo, paths: set[str]) -> set[str]:
+    """Return paths Git's attributes mark as binary (e.g. *.yuv fixtures)."""
+    if not paths:
+        return set()
+    proc = repo.run(
+        "check-attr",
+        "-z",
+        "--stdin",
+        "binary",
+        "diff",
+        input_text="\0".join(sorted(paths)) + "\0",
+        check=False,
+    )
+    binary: set[str] = set()
+    if proc.returncode != 0:
+        return binary
+    tokens = proc.stdout.split("\0")
+    for index in range(0, len(tokens) - 2, 3):
+        path, attribute, value = tokens[index : index + 3]
+        if (attribute == "binary" and value == "set") or (attribute == "diff" and value == "unset"):
+            binary.add(path)
+    return binary
+
+
 def _blob_content_lines(repo: Repo, blob: str) -> Lines | None:
     """Count a text blob's lines; return None for binary content."""
     proc = repo.run("cat-file", "blob", blob, check=False)
@@ -466,10 +496,13 @@ def diff_mapped_trees(
     removed: FileLines = collections.defaultdict(Lines)
     base_blobs = _tree_blobs(repo, base)
     merged_blobs = _tree_blobs(repo, merged)
+    binary = _binary_paths(repo, set(base_blobs) | set(merged_blobs))
     mapping, claimed = _map_tree_paths(base_blobs, merged_blobs, path_renames)
     for path in sorted(base_blobs):
         mapped = mapping[path]
         if not mapped or is_generated(mapped) or is_generated(path):
+            continue
+        if path in binary or mapped in binary:
             continue
         base_blob = base_blobs[path]
         merged_blob = merged_blobs[mapped]
@@ -479,13 +512,13 @@ def diff_mapped_trees(
         added[mapped] += pair_added
         removed[mapped] += pair_removed
     for path in sorted(set(merged_blobs) - claimed):
-        if is_generated(path):
+        if is_generated(path) or path in binary:
             continue
         lines = _blob_content_lines(repo, merged_blobs[path])
         if lines is not None:
             added[path] += lines
     for path in sorted(base_blobs):
-        if mapping[path] or is_generated(path):
+        if mapping[path] or is_generated(path) or path in binary:
             continue
         lines = _blob_content_lines(repo, base_blobs[path])
         if lines is not None:

@@ -19,8 +19,10 @@ Four load-bearing properties. Drop one, gate becomes decoration.
 2. **Intent excludes merge commits.** `branch_changes()` unions diffs of
    `git rev-list --no-merges merge_base..head`, follows rename headers so an
    edit made before a rename stays attributed to the file at the branch tip,
-   and carries the branch rename map into `diff_mapped_trees()`. Merge commits
-   are excluded on purpose: conflict resolution is not branch work.
+   and carries the branch rename map into `diff_mapped_trees()`. Binary paths
+   (Git `binary`/`-diff` attributes or NUL bytes) are skipped so raw `.yuv`
+   fixtures do not appear as dropped text. Merge commits are excluded on
+   purpose: conflict resolution is not branch work.
    Resolutions taken against target are what `dropped` and `resurrected` hunt.
    Re-adding `--merges` makes every bad resolution self-justifying. Both
    detectors then check surviving tree — `dropped` needs line absent from
@@ -51,4 +53,4 @@ covers rendered files only; never widen it to source trees.
 `core/src/feature/cuda/integer_vif_cuda.c`, and PR deleting them reset file to
 pre-marker blob.
 
-Regression: `python3 scripts/ci/tests/test_check_silent_revert.py` (41 tests).
+Regression: `python3 scripts/ci/tests/test_check_silent_revert.py` (42 tests).
