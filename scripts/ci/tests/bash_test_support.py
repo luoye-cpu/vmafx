@@ -75,6 +75,8 @@ def probe_bash() -> tuple[str | None, str]:
     candidate = shutil.which("bash")
     if candidate is None:
         return None, "bash not on PATH"
+    # A relative PATH entry gives a relative match, which the command wrapper refuses.
+    candidate = str(Path.cwd() / candidate)
     failure = bash_probe_failure(candidate)
     if failure is not None:
         return None, failure

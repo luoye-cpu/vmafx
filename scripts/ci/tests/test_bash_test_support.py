@@ -28,13 +28,26 @@ def command_result(
 class BashProbeSupportTest(unittest.TestCase):
     """Reject named-only bash launchers, keep failures visible and name skip reasons."""
 
+    def assert_reported_as_unusable(self) -> str:
+        """Return the message of a RuntimeError on POSIX or a skip elsewhere; fail on the other."""
+        try:
+            shells.usable_bash_or_skip()
+        except unittest.SkipTest as skipped:
+            # An uncaught SkipTest would end the calling test as skipped, not as failed.
+            if os.name == "posix":
+                self.fail(f"POSIX host skipped instead of failing: {skipped}")
+            return str(skipped)
+        except RuntimeError as error:
+            if os.name != "posix":
+                self.fail(f"non-POSIX host failed instead of skipping: {error}")
+            return str(error)
+        raise AssertionError("an unusable bash was accepted")
+
     def test_missing_bash_skips_on_windows_and_fails_on_posix(self) -> None:
         with mock.patch.object(shutil, "which", return_value=None):
             self.assertEqual(shells.probe_bash(), (None, "bash not on PATH"))
-            expected = RuntimeError if os.name == "posix" else unittest.SkipTest
-            with self.assertRaises(expected) as ctx:
-                shells.usable_bash_or_skip()
-        self.assertIn("no usable bash: bash not on PATH", str(ctx.exception))
+            message = self.assert_reported_as_unusable()
+        self.assertIn("no usable bash: bash not on PATH", message)
 
     def test_non_working_candidate_is_rejected_by_probe(self) -> None:
         candidate = sys.executable
@@ -48,19 +61,32 @@ class BashProbeSupportTest(unittest.TestCase):
             self.assertIsNone(bash)
             self.assertIn(candidate, reason)
             self.assertIn("did not run a probe script", reason)
-            expected = RuntimeError if os.name == "posix" else unittest.SkipTest
-            with self.assertRaises(expected) as ctx:
-                shells.usable_bash_or_skip()
-        self.assertIn("no usable bash", str(ctx.exception))
-        self.assertIn(candidate, str(ctx.exception))
+            message = self.assert_reported_as_unusable()
+        self.assertIn("no usable bash", message)
+        self.assertIn(candidate, message)
 
     def test_probe_accepts_script_marker(self) -> None:
         result = command_result(0, stdout=f"{shells.PROBE_MARKER}\n".encode())
         with mock.patch("scripts.ci.tests.bash_test_support.run_command", return_value=result):
             self.assertIsNone(shells.bash_probe_failure("bash"))
-            with mock.patch.object(shutil, "which", return_value="bash"):
-                self.assertEqual(shells.probe_bash(), ("bash", ""))
-                self.assertEqual(shells.usable_bash_or_skip(), "bash")
+            found = str(Path.cwd() / "bash")
+            with mock.patch.object(shutil, "which", return_value=found):
+                self.assertEqual(shells.probe_bash(), (found, ""))
+                self.assertEqual(shells.usable_bash_or_skip(), found)
+
+    def test_relative_path_match_is_probed_as_absolute_path(self) -> None:
+        relative = str(Path("tools") / "bash")
+        absolute = str(Path.cwd() / relative)
+        result = command_result(0, stdout=f"{shells.PROBE_MARKER}\n".encode())
+        with (
+            mock.patch.object(shutil, "which", return_value=relative),
+            mock.patch(
+                "scripts.ci.tests.bash_test_support.run_command", return_value=result
+            ) as probe,
+        ):
+            self.assertEqual(shells.probe_bash(), (absolute, ""))
+        self.assertEqual(probe.call_args.args[0][0], absolute)
+        self.assertEqual(probe.call_args.kwargs["allowed_executables"], (absolute,))
 
     def test_probe_rejects_zero_exit_without_marker(self) -> None:
         result = command_result(0)
