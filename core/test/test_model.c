@@ -1179,8 +1179,7 @@ static char *test_model_conversion_target_resolution(void)
                      "\"primaries\": \"bt2020\", \"trc\": \"smpte2084\", "
                      "\"matrix\": \"ictcp\"}, \"resolution\": {\"display\": %u}}, ",
                      display_values[i]);
-        mu_assert("the block fits its buffer",
-                  block_len > 0 && (size_t)block_len < sizeof(block));
+        mu_assert("the block fits its buffer", block_len > 0 && (size_t)block_len < sizeof(block));
         int err = load_model_with_block(&model, block);
         mu_assert("problem loading model with a resolution", !err);
         mu_assert("display should be parsed",
@@ -1188,10 +1187,10 @@ static char *test_model_conversion_target_resolution(void)
         vmaf_model_destroy(model);
     }
 
-    int err = load_model_with_block(&model,
-                                    "\"conversion_target\": {\"colorspace\": {\"range\": \"limited\", "
-                                    "\"primaries\": \"bt2020\", \"trc\": \"smpte2084\", "
-                                    "\"matrix\": \"ictcp\"}}, ");
+    int err = load_model_with_block(
+        &model, "\"conversion_target\": {\"colorspace\": {\"range\": \"limited\", "
+                "\"primaries\": \"bt2020\", \"trc\": \"smpte2084\", "
+                "\"matrix\": \"ictcp\"}}, ");
     mu_assert("problem loading model without a resolution", !err);
     mu_assert("an absent resolution should mean keep the source's size",
               model->conversion_target.display_resolution == 0);
@@ -1205,6 +1204,9 @@ static char *test_model_conversion_target_rejects_bad_resolution(void)
     const char *colorspace = "\"colorspace\": {\"range\": \"limited\", \"primaries\": \"bt2020\", "
                              "\"trc\": \"smpte2084\", \"matrix\": \"ictcp\"}";
     const char *extra[] = {
+        "\"resolution\": {\"display\": 479}",
+        "\"resolution\": {\"display\": 481}",
+        "\"resolution\": {\"display\": 540}",
         "\"resolution\": {\"display\": 1440}",
         "\"resolution\": {\"display\": \"1080\"}",
         "\"resolution\": {\"display\": 1080.5}",
@@ -1359,25 +1361,24 @@ static char *test_shipped_hdr_v118_models_declare_yuv420p16le_target(void)
     return NULL;
 }
 
+/* A valid conversion_target block with one more key after its colorspace. */
+#define TARGET_BLOCK_WITH(extra)                                                                   \
+    "\"conversion_target\": {\"colorspace\": {\"range\": \"limited\", "                            \
+    "\"primaries\": \"bt2020\", \"trc\": \"smpte2084\", \"matrix\": \"ictcp\"}, " extra "}, "
+
 static char *test_model_conversion_target_rejects_unknown_key(void)
 {
-    const char *colorspace = "\"colorspace\": {\"range\": \"limited\", \"primaries\": \"bt2020\", "
-                             "\"trc\": \"smpte2084\", \"matrix\": \"ictcp\"}";
-    const char *extra[] = {
+    const char *blocks[] = {
         /* misspellings that would otherwise skip the conversion */
-        "\"bit-depth\": 16",
-        "\"pix_fmt\": \"420\"",
+        TARGET_BLOCK_WITH("\"bit-depth\": 16"),
+        TARGET_BLOCK_WITH("\"pix_fmt\": \"420\""),
         /* a field this libvmaf does not know */
-        "\"future_field\": {\"x\": \"y\"}",
+        TARGET_BLOCK_WITH("\"future_field\": {\"x\": \"y\"}"),
     };
 
-    for (unsigned i = 0; i < sizeof(extra) / sizeof(*extra); i++) {
-        char block[512];
-        const int block_len = snprintf(block, sizeof(block), "\"conversion_target\": {%s, %s}, ",
-                                       colorspace, extra[i]);
-        mu_assert("the block fits its buffer", block_len > 0 && (size_t)block_len < sizeof(block));
+    for (unsigned i = 0; i < sizeof(blocks) / sizeof(*blocks); i++) {
         VmafModel *model = NULL;
-        int err = load_model_with_block(&model, block);
+        int err = load_model_with_block(&model, blocks[i]);
         if (model)
             vmaf_model_destroy(model);
         mu_assert("an unknown conversion_target key should be rejected", err);
