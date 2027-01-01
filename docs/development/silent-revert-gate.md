@@ -58,6 +58,13 @@ intent and effect are the same diff, and only history can show that the content
 is old. That case is `rewind` and `reverse-hunk`'s job — and it is the case that
 produced the fork's worst instance, `92ea978a4`.
 
+Rename-aware comparison follows a branch's rename pairs (including swaps,
+chained renames and renames carried through a merge commit) when matching
+branch intent to the merge result, while keeping target-side merge parents out
+of branch intent. A merged path that came from a target path passes that source
+path to the history detectors, so renaming a file cannot hide an older target
+blob or a target commit the merge undid.
+
 `dropped` and `resurrected` check the surviving tree before reporting: a line
 still present in the merged file (or already present in the target) was
 relocated, not lost. Without that check they fire on a diff-alignment

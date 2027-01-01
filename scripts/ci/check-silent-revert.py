@@ -122,6 +122,32 @@ DECLARED_PATTERNS = (
     re.compile(r"\bintentional revert:\s*(?!REASON\b)\S+", re.IGNORECASE),
 )
 
+# A caller (a Git hook) can export location overrides that would redirect
+# ``git -C <root>`` at another repository.  Every Git call strips these.
+_GIT_LOCATION_VARS = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_NAMESPACE",
+        "GIT_PREFIX",
+        "GIT_SHALLOW_FILE",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+        "GIT_ATTR_SOURCE",
+    }
+)
+
+
+def _git_environment() -> dict[str, str]:
+    """Return the process environment without ambient Git location overrides."""
+    return {key: value for key, value in os.environ.items() if key not in _GIT_LOCATION_VARS}
+
+
 Lines = collections.Counter[str]
 FileLines = dict[str, Lines]
 
@@ -150,6 +176,7 @@ class Repo:
         try:
             proc = subprocess.run(  # noqa: S603 -- fixed argv list, no shell, no user string splicing
                 [GIT, "-C", str(self.root), *args],
+                env=_git_environment(),
                 input=input_text,
                 capture_output=True,
                 text=True,
@@ -186,6 +213,7 @@ class Repo:
                 [GIT, "-C", str(self.root), *args],
                 allowed_executables=(GIT,),
                 cwd=self.root,
+                env=_git_environment(),
                 input_data=data,
                 capture_output=True,
                 text=False,
@@ -427,16 +455,6 @@ def diff_pair(repo: Repo, before: str, after: str) -> tuple[FileLines, FileLines
     return added, removed
 
 
-def _move_path_bags(added: FileLines, removed: FileLines, old: str, new: str) -> None:
-    """Carry accumulated line intent from a renamed path to its new name."""
-    if old == new:
-        return
-    for bags in (added, removed):
-        lines = bags.pop(old, None)
-        if lines is not None:
-            bags.setdefault(new, Lines()).update(lines)
-
-
 def _tree_blobs(repo: Repo, treeish: str) -> dict[str, str]:
     """Map every file path in *treeish* to its blob SHA without path quoting."""
     out = repo.run_bytes("ls-tree", "-r", "-z", treeish).stdout.decode("utf-8", "surrogateescape")
@@ -543,18 +561,31 @@ def _diff_blobs(
     return added, removed
 
 
+def _resolve_rename_target(path: str, renames: dict[str, str]) -> str:
+    """Follow a rename chain to its final path, stopping when a cycle repeats."""
+    current = path
+    seen = {path}
+    while current in renames:
+        nxt = renames[current]
+        if not nxt or nxt in seen:
+            break
+        seen.add(nxt)
+        current = nxt
+    return current
+
+
 def _map_tree_paths(
     base_blobs: dict[str, str],
     merged_blobs: dict[str, str],
     path_renames: dict[str, str],
 ) -> tuple[dict[str, str], set[str]]:
-    """Map each base path to its merged path, falling back when absent."""
+    """Map each base path to its merged path through chained renames."""
     mapping: dict[str, str] = {}
     claimed: set[str] = set()
     for path in base_blobs:
-        mapped = path_renames.get(path, path)
+        mapped = _resolve_rename_target(path, path_renames)
         if mapped not in merged_blobs:
-            mapped = path if path in merged_blobs else ""
+            mapped = "" if path in path_renames else (path if path in merged_blobs else "")
         mapping[path] = mapped
         if mapped:
             claimed.add(mapped)
@@ -623,12 +654,11 @@ def _add_unmapped_removed(
     forced_text: set[str],
 ) -> None:
     for path in sorted(base_blobs):
-        destination = active_renames.get(path, path)
+        destination = _resolve_rename_target(path, active_renames)
         if (
             mapping[path]
             or is_generated(path)
             or is_generated(destination)
-            or path in binary
             or destination in binary
         ):
             continue
@@ -643,15 +673,18 @@ def diff_mapped_trees(
     merged: str,
     path_renames: dict[str, str],
     window: int,
-) -> tuple[FileLines, FileLines]:
+) -> tuple[FileLines, FileLines, dict[str, str]]:
     """Diff base..merged while following renames, including filename swaps.
 
     Git's diffcore does not pair a two-file name swap (each old path still has
     a same-name new path), so a swapped-and-edited file looks like two edits.
     The branch's own rename history supplies the missing correspondence.
+    Returns the added/removed bags and a merged-path -> base-path map so the
+    history detectors can look up target blobs under the pre-rename path.
     """
     added: FileLines = collections.defaultdict(Lines)
     removed: FileLines = collections.defaultdict(Lines)
+    sources: dict[str, str] = {}
     base_blobs = _tree_blobs(repo, base)
     merged_blobs = _tree_blobs(repo, merged)
     binary, forced_text = _path_attributes(repo, set(base_blobs) | set(merged_blobs), base)
@@ -665,12 +698,14 @@ def diff_mapped_trees(
         mapped = mapping[path]
         if not mapped or is_generated(mapped) or is_generated(path):
             continue
-        if path in binary or mapped in binary:
+        if mapped in binary:
             continue
         pairs = _mapped_pairs(repo, base, path, mapped, merged_blobs, claimed, window)
         for destination, merged_blob in pairs:
             if destination in binary:
                 continue
+            if destination != path:
+                sources.setdefault(destination, path)
             _apply_blob_diff(
                 repo,
                 added,
@@ -682,7 +717,7 @@ def diff_mapped_trees(
             )
     _add_unclaimed_merged(repo, added, merged_blobs, claimed, binary, forced_text)
     _add_unmapped_removed(repo, removed, base_blobs, mapping, active_renames, binary, forced_text)
-    return dict(added), dict(removed)
+    return dict(added), dict(removed), sources
 
 
 def merge_result_tree(repo: Repo, base: str, head: str) -> str:
@@ -707,35 +742,57 @@ def merge_result_tree(repo: Repo, base: str, head: str) -> str:
     )
 
 
-def _rename_origin_paths(
+def _origin_paths(
     repo: Repo,
-    rev: str,
-    merge_base: str,
+    parent: str,
+    target_ref: str,
     cache: dict[str, set[str]],
 ) -> set[str]:
-    """Paths that existed on the target side before *rev* renamed one of them."""
-    anc = repo.run("merge-base", f"{rev}^", merge_base, check=False)
-    if anc.returncode != 0 or not anc.stdout.strip():
+    """Paths on the target side reachable from *parent* before a rename."""
+    anc = repo.run("merge-base", parent, target_ref, check=False)
+    if anc.returncode == 1 and not anc.stdout.strip():
         return set()
+    if anc.returncode != 0 or not anc.stdout.strip():
+        raise GitError(
+            f"git merge-base {parent} {target_ref} failed ({anc.returncode}): {anc.stderr.strip()}"
+        )
     commit = anc.stdout.strip()
     if commit not in cache:
         cache[commit] = set(_tree_blobs(repo, commit))
     return cache[commit]
 
 
-def _record_rename(
-    old: str,
-    new: str,
+def _record_renames(
+    pairs: list[tuple[str, str]],
     path_renames: dict[str, str],
-    origin_paths: set[str],
+    origin_paths: set[str] | None,
 ) -> None:
-    moved = False
+    """Apply a commit's rename pairs together so swaps keep their direction."""
+    renames = {old: new for old, new in pairs if old != new}
+    if not renames:
+        return
     for key, current in list(path_renames.items()):
-        if current == old:
-            path_renames[key] = new
-            moved = True
-    if not moved and old in origin_paths:
-        path_renames.setdefault(old, new)
+        if current in renames:
+            path_renames[key] = renames[current]
+    for old, new in renames.items():
+        if origin_paths is None or old in origin_paths:
+            path_renames.setdefault(old, new)
+
+
+def _move_path_bags_batch(
+    added: FileLines, removed: FileLines, pairs: list[tuple[str, str]]
+) -> None:
+    """Move bags for all rename pairs at once, snapshotting before cycles."""
+    renames = {old: new for old, new in pairs if old != new}
+    if not renames:
+        return
+    moved_added = {old: added.pop(old, None) for old in renames}
+    moved_removed = {old: removed.pop(old, None) for old in renames}
+    for old, new in renames.items():
+        if moved_added[old] is not None:
+            added.setdefault(new, Lines()).update(moved_added[old])
+        if moved_removed[old] is not None:
+            removed.setdefault(new, Lines()).update(moved_removed[old])
 
 
 def _is_ancestor(repo: Repo, ancestor: str, descendant: str) -> bool:
@@ -748,51 +805,89 @@ def _is_ancestor(repo: Repo, ancestor: str, descendant: str) -> bool:
     return proc.returncode == 0
 
 
+def _arrived_from_target_parent(old: str, new: str, target_trees: list[set[str]]) -> bool:
+    """True when a skipped target merge parent already held *new* and not *old*."""
+    return any(old not in tree and new in tree for tree in target_trees)
+
+
+def _merge_renames(
+    repo: Repo,
+    rev: str,
+    parents: list[str],
+    merge_base: str,
+    target_ref: str,
+    attr_source: str | None,
+    origin_cache: dict[str, set[str]],
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]], set[str]]:
+    """Split merge-parent renames into bag moves and target-owned recordings."""
+    moves: list[tuple[str, str]] = []
+    recordable: list[tuple[str, str]] = []
+    origin_paths: set[str] = set()
+    target_trees: list[set[str]] = []
+    other_parents: list[str] = []
+    for parent in parents:
+        if _is_ancestor(repo, parent, merge_base):
+            target_trees.append(set(_tree_blobs(repo, parent)))
+        else:
+            other_parents.append(parent)
+    for parent in other_parents:
+        kept: list[tuple[str, str]] = []
+        for old, new in diff_details(repo, parent, rev, attr_source=attr_source)[2]:
+            if (old, new) not in moves:
+                moves.append((old, new))
+            if not _arrived_from_target_parent(old, new, target_trees):
+                kept.append((old, new))
+                if (old, new) not in recordable:
+                    recordable.append((old, new))
+        if kept:
+            origin_paths |= _origin_paths(repo, parent, target_ref, origin_cache)
+    return moves, recordable, origin_paths
+
+
 def branch_changes(
-    repo: Repo, merge_base: str, head: str, *, attr_source: str | None = None
+    repo: Repo,
+    merge_base: str,
+    head: str,
+    *,
+    attr_source: str | None = None,
+    target_ref: str | None = None,
 ) -> tuple[FileLines, FileLines, dict[str, str]]:
     """Union the non-merge commits' lines plus renames from every commit.
 
     Merge commits contribute only their rename pairs from parents that are not
     ancestors of the target merge base: a rename that reaches the branch
-    through a merge still moves earlier intent, while a target-side parent diff
-    describes target work and a conflict resolution is not work the branch set
-    out to do (its lines are excluded so ``dropped`` / ``resurrected`` can see
-    it).  A new rename pair is recorded only from a non-merge commit whose old
-    path belonged to the target side; otherwise a branch-local add-and-rename
-    would capture the target's own later file at the old path.
+    through a merge still moves earlier intent and is recorded when its old path
+    belonged to the target side, while a target-side parent diff describes
+    target work and a conflict resolution is not work the branch set out to do
+    (its lines are excluded so ``dropped`` / ``resurrected`` can see it).  A new
+    rename pair is recorded only from a commit whose old path belonged to the
+    target history reachable from its parent; otherwise a branch-local
+    add-and-rename would capture the target's own later file at the old path.
     """
     added: FileLines = collections.defaultdict(Lines)
     removed: FileLines = collections.defaultdict(Lines)
     path_renames: dict[str, str] = {}
     origin_cache: dict[str, set[str]] = {}
+    target = target_ref or merge_base
     revs = repo.out("rev-list", "--reverse", "--topo-order", f"{merge_base}..{head}").split()
     for rev in revs:
         parents = repo.out("show", "-s", "--format=%P", rev).split()
-        is_merge = len(parents) > 1
-        if is_merge:
+        if len(parents) > 1:
             commit_added: FileLines = {}
             commit_removed: FileLines = {}
-            renames: list[tuple[str, str]] = []
-            for parent in parents:
-                if _is_ancestor(repo, parent, merge_base):
-                    continue
-                for pair in diff_details(repo, parent, rev, attr_source=attr_source)[2]:
-                    if pair not in renames:
-                        renames.append(pair)
+            renames, recordable, origin_paths = _merge_renames(
+                repo, rev, parents, merge_base, target, attr_source, origin_cache
+            )
         else:
             commit_added, commit_removed, renames = diff_details(
                 repo, f"{rev}^", rev, attr_source=attr_source
             )
-        origin_paths: set[str] = (
-            set()
-            if is_merge or not renames
-            else _rename_origin_paths(repo, rev, merge_base, origin_cache)
-        )
-        for old, new in renames:
-            _move_path_bags(added, removed, old, new)
-            if not is_merge:
-                _record_rename(old, new, path_renames, origin_paths)
+            recordable = renames
+            origin_paths = (
+                _origin_paths(repo, f"{rev}^", target, origin_cache) if renames else set()
+            )
+        _move_path_bags_batch(added, removed, renames)
+        _record_renames(recordable, path_renames, origin_paths)
         for path, lines in commit_added.items():
             added[path] += lines
         for path, lines in commit_removed.items():
@@ -840,15 +935,20 @@ def history_blobs(repo: Repo, ref: str, path: str, window: int) -> dict[str, str
     requests = [rev.encode("ascii") + b":" + encoded_path for rev in revs]
     query = b"".join(request + b"\0" for request in requests)
     try:
-        proc = subprocess.run(  # noqa: S603 -- fixed argv list, no shell; refs come from git itself
+        proc = safe_subprocess.run(
             [GIT, "-C", str(repo.root), "cat-file", "--batch-check=%(objectname)", "-Z"],
-            input=query,
+            allowed_executables=(GIT,),
+            cwd=repo.root,
+            env=_git_environment(),
+            input_data=query,
             capture_output=True,
+            text=False,
             check=False,
-            timeout=GIT_TIMEOUT_S,
+            timeout_seconds=GIT_TIMEOUT_S,
+            max_output_bytes=RAW_GIT_MAX_OUTPUT_BYTES,
         )
-    except subprocess.TimeoutExpired as exc:
-        raise GitError(f"git cat-file timed out after {GIT_TIMEOUT_S}s") from exc
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise GitError(f"git cat-file failed: {exc}") from exc
     if proc.returncode != 0:
         raise GitError(
             f"git cat-file --batch-check -Z failed ({proc.returncode}): "
@@ -945,12 +1045,20 @@ class Finding(dict[str, Any]):
 
 
 def detect_rewind(
-    repo: Repo, base: str, merged: str, effect: FileLines, paths: list[str], window: int
+    repo: Repo,
+    base: str,
+    merged: str,
+    effect: FileLines,
+    paths: list[str],
+    window: int,
+    *,
+    sources: dict[str, str] | None = None,
 ) -> list[Finding]:
     """Paths the merge resets to a blob they held earlier on the target's history."""
     findings = []
     for path in paths:
-        base_blob = repo.blob(base, path)
+        source = (sources or {}).get(path, path)
+        base_blob = repo.blob(base, source)
         merged_blob = repo.blob(merged, path)
         if base_blob is None or merged_blob is None or base_blob == merged_blob:
             continue
@@ -958,7 +1066,7 @@ def detect_rewind(
         # dropping stray conflict markers resets a file to an older blob too.
         if not any(is_evidence(line) for line in effect.get(path, ())):
             continue
-        history = history_blobs(repo, base, path, window)
+        history = history_blobs(repo, base, source, window)
         origin = history.get(merged_blob)
         if origin is None or origin == base:
             continue
@@ -1001,11 +1109,14 @@ def detect_reverse_hunk(
     effect: tuple[FileLines, FileLines],
     paths: list[str],
     window: int,
+    *,
+    sources: dict[str, str] | None = None,
 ) -> list[Finding]:
     """Target commits whose hunks the merge undoes without saying so."""
     eff_added, eff_removed = effect
     findings = []
     for path in paths:
+        source = (sources or {}).get(path, path)
         # A path the merge deletes outright is not a *partial* rewind, and a
         # whole-file deletion is the loudest hunk a review diff has.  What
         # would make such a deletion silent is the branch not having asked for
@@ -1020,9 +1131,9 @@ def detect_reverse_hunk(
         if not removed:
             continue
         added = {line for line in eff_added.get(path, ()) if is_evidence(line)}
-        base_lines = repo.blob_lines(base, path)
+        base_lines = repo.blob_lines(base, source)
         for sha, commit_added, commit_removed in commit_diffs(
-            repo, base, path, window, attr_source=base
+            repo, base, source, window, attr_source=base
         ):
             live = {line for line in commit_added if is_evidence(line)} & base_lines
             deleted = {line for line in commit_removed if is_evidence(line)}
@@ -1052,6 +1163,7 @@ def detect_unintended(
     detail: str,
     *,
     once_on: tuple[str, int] | None = None,
+    sources: dict[str, str] | None = None,
 ) -> list[Finding]:
     """Lines the merge moves that no non-merge branch commit moved.
 
@@ -1079,11 +1191,13 @@ def detect_unintended(
         candidates = sorted(line for line in extra if is_evidence(line))
         if not candidates:
             continue
-        surviving = repo.blob_lines(survivor, path)
+        source = (sources or {}).get(path, path)
+        survivor_path = source if once_on is not None else path
+        surviving = repo.blob_lines(survivor, survivor_path)
         evidence = [line for line in candidates if line not in surviving]
         if evidence and once_on is not None:
             ref, window = once_on
-            lost = ever_deleted(repo, ref, path, window)
+            lost = ever_deleted(repo, ref, source, window)
             evidence = [line for line in evidence if line in lost]
         if not evidence:
             continue
@@ -1201,21 +1315,30 @@ def analyse(repo: Repo, base: str, head: str, window: int) -> list[Finding]:
             "so what the merge would remove cannot be established"
         )
     merged = merge_result_tree(repo, base, head)
+    merge_base_commit = merge_base.stdout.strip()
     int_added, int_removed, branch_renames = branch_changes(
-        repo, merge_base.stdout.strip(), head, attr_source=base
+        repo, merge_base_commit, head, attr_source=base, target_ref=base
     )
     _, _, target_renames = diff_details(repo, head, merged, attr_source=base)
-    for old, new in target_renames:
-        _move_path_bags(int_added, int_removed, old, new)
-        branch_renames.setdefault(old, new)
+    _move_path_bags_batch(int_added, int_removed, target_renames)
+    _record_renames(target_renames, branch_renames, None)
     _, _, base_renames = diff_details(repo, base, merged, attr_source=base)
-    for old, new in base_renames:
-        branch_renames.setdefault(old, new)
-    eff_added, eff_removed = diff_mapped_trees(repo, base, merged, branch_renames, window)
+    _record_renames(base_renames, branch_renames, None)
+    eff_added, eff_removed, effect_sources = diff_mapped_trees(
+        repo, base, merged, branch_renames, window
+    )
     paths = sorted(set(eff_added) | set(eff_removed))
     return [
-        *detect_rewind(repo, base, merged, eff_removed, paths, window),
-        *detect_reverse_hunk(repo, base, merged, (eff_added, eff_removed), paths, window),
+        *detect_rewind(repo, base, merged, eff_removed, paths, window, sources=effect_sources),
+        *detect_reverse_hunk(
+            repo,
+            base,
+            merged,
+            (eff_added, eff_removed),
+            paths,
+            window,
+            sources=effect_sources,
+        ),
         *detect_unintended(
             repo,
             merged,
@@ -1232,6 +1355,7 @@ def analyse(repo: Repo, base: str, head: str, window: int) -> list[Finding]:
             "resurrected",
             "the target once held and lost that the branch never added back",
             once_on=(base, window),
+            sources=effect_sources,
         ),
     ]
 

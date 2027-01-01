@@ -635,8 +635,8 @@ class SilentRevertGateTest(unittest.TestCase):
 
         output = io.StringIO()
         with (
-            mock.patch.dict(os.environ, {"GIT_DIR": str(self.repo / ".git")}, clear=False),
             mock.patch.dict(os.environ, git_env(), clear=True),
+            mock.patch.dict(os.environ, {"GIT_DIR": str(ROOT / ".git")}, clear=False),
             mock.patch.object(gate.safe_subprocess, "run", failing_run),
             contextlib.redirect_stdout(output),
         ):
@@ -803,6 +803,141 @@ class SilentRevertGateTest(unittest.TestCase):
             '/* compatibility shim for old callers */\n#include "scale_renamed.c"\n',
         )
         head = self.commit("feat(core): restore a compatibility shim")
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("clean", result.stdout)
+
+    def test_deleted_rename_with_source_shim_is_clean(self) -> None:
+        """Deleting a renamed file and adding a new shim at the source path is clean."""
+        start = self.seed_rename_fixture()
+        git(self.repo, "checkout", "-q", "-b", "feature", start)
+        git(self.repo, "mv", "core/src/scale.c", "core/src/scale_renamed.c")
+        self.commit("refactor(core): rename the scaler")
+        git(self.repo, "rm", "-q", "core/src/scale_renamed.c")
+        self.write("core/src/scale.c", "int compatibility_shim(void) { return 0; }\n")
+        head = self.commit("chore(core): drop renamed scaler and add shim")
+
+        result = run_gate(self.repo, start, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("clean", result.stdout)
+
+    def test_target_added_files_swap_after_merge_is_clean(self) -> None:
+        """Files added by the target after divergence can be swapped by the branch."""
+        self.write("README.md", "# fixture\n")
+        start = self.commit("chore: seed fixture")
+        git(self.repo, "checkout", "-q", "-b", "feature", start)
+        self.write("feature.txt", "branch feature work line one\nbranch feature work line two\n")
+        self.commit("feat: branch work")
+        git(self.repo, "checkout", "-q", "master")
+        self.write("notes/a.txt", RENAME_BASE)
+        self.write("notes/b.txt", SWAP_OTHER)
+        base = self.commit("feat(notes): add target notes")
+        git(self.repo, "checkout", "-q", "feature")
+        merge = git(self.repo, "merge", "--no-edit", base, check=False)
+        self.assertEqual(merge.returncode, 0, merge.stdout + merge.stderr)
+        git(self.repo, "mv", "notes/a.txt", "notes/tmp.txt")
+        self.commit("refactor(notes): move first target note aside")
+        git(self.repo, "mv", "notes/b.txt", "notes/a.txt")
+        git(self.repo, "mv", "notes/tmp.txt", "notes/b.txt")
+        head = self.commit("refactor(notes): swap target notes")
+
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("clean", result.stdout)
+
+    def test_merge_carried_rename_then_delete_is_clean(self) -> None:
+        """A rename carried through a merge still moves a later branch deletion."""
+        start = self.seed_rename_fixture()
+        git(self.repo, "checkout", "-q", "-b", "feature", start)
+        self.write("feature.txt", "branch feature work line one\nbranch feature work line two\n")
+        self.commit("feat: branch work")
+        git(self.repo, "checkout", "-q", "-b", "side", start)
+        git(self.repo, "mv", "core/src/scale.c", "core/src/scale_renamed.c")
+        self.commit("refactor(core): rename the scaler on side")
+        git(self.repo, "checkout", "-q", "feature")
+        merge = git(self.repo, "merge", "--no-edit", "side", check=False)
+        self.assertEqual(merge.returncode, 0, merge.stdout + merge.stderr)
+        git(self.repo, "rm", "-q", "core/src/scale_renamed.c")
+        head = self.commit("chore(core): drop renamed scaler")
+
+        result = run_gate(self.repo, start, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("clean", result.stdout)
+
+    def test_branch_rename_manual_revert_is_reported(self) -> None:
+        """Renaming a target file must not hide a rewind of its target history."""
+        target_edit = RENAME_BASE.replace(
+            "    int offset = 16;",
+            "    int offset = 16;\n"
+            "    const int target_offset_one = 16;\n"
+            "    const int target_offset_two = 32;",
+        )
+        self.write("core/src/scale.c", RENAME_BASE)
+        self.write("README.md", "# fixture\n")
+        self.commit("feat(core): add the scaler")
+        self.write("core/src/scale.c", target_edit)
+        base = self.commit("fix(core): add target-owned offsets")
+        git(self.repo, "checkout", "-q", "-b", "feature", base)
+        git(self.repo, "mv", "core/src/scale.c", "core/src/scale_renamed.c")
+        self.write("core/src/scale_renamed.c", RENAME_BASE)
+        head = self.commit("refactor(core): rename and restore stale scaler")
+
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("core/src/scale_renamed.c", result.stdout)
+        self.assertIn("rewind", result.stdout)
+        self.assertIn("reverse-hunk", result.stdout)
+
+    def test_binary_source_renamed_to_text_path_reports_dropped_target_line(self) -> None:
+        """A text-classified rename destination still measures target losses."""
+        self.write(".gitattributes", "*.bin binary\n")
+        old = "int old_bin_value = 1;\n"
+        target_text = old + "int target_bin_evidence = 42;\n"
+        self.write("core/data/frame.bin", old)
+        self.write("README.md", "# fixture\n")
+        start = self.commit("test(data): add a binary-attributed frame")
+        git(self.repo, "checkout", "-q", "-b", "feature", start)
+        git(self.repo, "mv", "core/data/frame.bin", "core/data/frame.c")
+        self.commit("refactor(data): rename the frame to a text path")
+        git(self.repo, "checkout", "-q", "master")
+        self.write("core/data/frame.bin", target_text)
+        base = self.commit("test(data): extend the frame")
+        git(self.repo, "checkout", "-q", "feature")
+        git(self.repo, "merge", "--no-commit", "--no-ff", base, check=False)
+        self.write("core/data/frame.c", old)
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "merge master keeping stale frame")
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("core/data/frame.c", result.stdout)
+        self.assertIn("dropped", result.stdout)
+        self.assertIn("target_bin_evidence", result.stdout)
+
+    def test_target_binary_change_dropped_by_merge_is_clean(self) -> None:
+        """Binary-attributed paths are excluded even when the merge loses target bytes."""
+        self.write(".gitattributes", "*.yuv binary\n")
+        target = self.repo / "test/fixtures/grey.yuv"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        old_bytes = b"frame_alpha_line_one\nframe_alpha_line_two\n"
+        target_bytes = b"target_gamma_line_one\ntarget_gamma_line_two\n"
+        target.write_bytes(old_bytes)
+        self.write("README.md", "# fixture\n")
+        start = self.commit("test(data): add binary frame")
+        git(self.repo, "checkout", "-q", "-b", "feature", start)
+        self.write("feature.txt", "branch feature work line one\nbranch feature work line two\n")
+        self.commit("feat: branch work")
+        git(self.repo, "checkout", "-q", "master")
+        target.write_bytes(target_bytes)
+        base = self.commit("test(data): replace binary frame")
+        git(self.repo, "checkout", "-q", "feature")
+        git(self.repo, "merge", "--no-commit", "--no-ff", base, check=False)
+        target.write_bytes(old_bytes)
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "merge master keeping old binary frame")
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+
         result = run_gate(self.repo, base, head)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("clean", result.stdout)
@@ -1500,12 +1635,14 @@ class DiffHeaderParsingTest(unittest.TestCase):
             proc = subprocess.CompletedProcess([], 0, stdout=blob.encode() + b"\0", stderr=b"")
             with (
                 self.subTest(path=path),
-                mock.patch.object(self.gate.subprocess, "run", return_value=proc) as run,
+                mock.patch.object(self.gate.safe_subprocess, "run", return_value=proc) as run,
             ):
                 got = self.gate.history_blobs(repo, "HEAD", path, 5)
                 self.assertEqual(got, {blob: rev})
                 self.assertIn("-Z", run.call_args.args[0])
-                self.assertEqual(run.call_args.kwargs["input"], f"{rev}:{path}".encode() + b"\0")
+                self.assertEqual(
+                    run.call_args.kwargs["input_data"], f"{rev}:{path}".encode() + b"\0"
+                )
 
     def test_history_blobs_rejects_unexpected_cat_file_responses(self) -> None:
         """Extra, misaligned, or truncated cat-file rows fail closed."""
@@ -1521,9 +1658,19 @@ class DiffHeaderParsingTest(unittest.TestCase):
         ):
             proc = subprocess.CompletedProcess([], 0, stdout=stdout, stderr=b"")
             with self.subTest(stdout=stdout):
-                with mock.patch.object(self.gate.subprocess, "run", return_value=proc):
+                with mock.patch.object(self.gate.safe_subprocess, "run", return_value=proc):
                     with self.assertRaises(self.gate.GitError):
                         self.gate.history_blobs(repo, "HEAD", "core/src/scale.c", 5)
+
+    def test_history_blobs_uses_bounded_output(self) -> None:
+        """Oversized cat-file output is rejected through the bounded wrapper."""
+        repo = mock.Mock()
+        repo.root = ROOT
+        repo.out.return_value = "a" * 40 + "\n"
+        limit = self.gate.safe_subprocess.CommandOutputLimitExceeded(["git"], 1024, None, None)
+        with mock.patch.object(self.gate.safe_subprocess, "run", side_effect=limit):
+            with self.assertRaisesRegex(self.gate.GitError, "cat-file"):
+                self.gate.history_blobs(repo, "HEAD", "core/src/scale.c", 5)
 
     def test_git_version_requirement(self) -> None:
         """The gate fails clearly before merge-tree on Git older than 2.42."""
@@ -1537,6 +1684,49 @@ class DiffHeaderParsingTest(unittest.TestCase):
             [], 0, stdout="git version 2.56.1.windows.2\n", stderr=""
         )
         self.gate.require_git_version(fake)
+
+    def test_repo_calls_ignore_ambient_git_dir(self) -> None:
+        """An exported GIT_DIR cannot redirect git -C at another repository."""
+        missing_git_dir = ROOT / "no-such-ambient-git-dir"
+        with (
+            mock.patch.dict(os.environ, git_env(), clear=True),
+            mock.patch.dict(os.environ, {"GIT_DIR": str(missing_git_dir)}, clear=False),
+        ):
+            top = self.gate.Repo(ROOT).out("rev-parse", "--show-toplevel").strip()
+        self.assertEqual(Path(top).resolve(), ROOT.resolve())
+
+    def test_origin_paths_fails_closed_on_lookup_error(self) -> None:
+        """A failed merge-base lookup cannot silently drop rename origins."""
+        fake = mock.Mock()
+        fake.run.return_value = subprocess.CompletedProcess(
+            [], 128, stdout="", stderr="fatal: bad object"
+        )
+        with self.assertRaisesRegex(self.gate.GitError, "merge-base"):
+            self.gate._origin_paths(fake, "parent", "target", {})
+        fake.run.return_value = subprocess.CompletedProcess([], 1, stdout="", stderr="")
+        self.assertEqual(self.gate._origin_paths(fake, "parent", "target", {}), set())
+
+    def test_swap_renames_keep_both_directions_in_batch(self) -> None:
+        """Batch rename handling preserves a swap's two directions and bags."""
+        pairs = [("a.c", "b.c"), ("b.c", "a.c")]
+        added = {"a.c": self.gate.Lines({"int alpha = 1;": 1})}
+        removed = {"b.c": self.gate.Lines({"int beta = 2;": 1})}
+        self.gate._move_path_bags_batch(added, removed, pairs)
+        self.assertEqual(added, {"b.c": self.gate.Lines({"int alpha = 1;": 1})})
+        self.assertEqual(removed, {"a.c": self.gate.Lines({"int beta = 2;": 1})})
+        path_renames: dict[str, str] = {}
+        self.gate._record_renames(pairs, path_renames, {"a.c", "b.c"})
+        self.assertEqual(path_renames, {"a.c": "b.c", "b.c": "a.c"})
+
+    def test_map_tree_paths_follows_chained_renames(self) -> None:
+        """A base path mapped through an intermediate rename reaches its final path."""
+        mapping, claimed = self.gate._map_tree_paths(
+            {"a.c": "blob-a", "b.c": "blob-b"},
+            {"c.c": "blob-a", "a.c": "blob-b"},
+            {"a.c": "b.c", "b.c": "c.c"},
+        )
+        self.assertEqual(mapping, {"a.c": "c.c", "b.c": "c.c"})
+        self.assertEqual(claimed, {"c.c"})
 
     def test_printable_escapes_annotation_control_characters(self) -> None:
         """Untrusted file names and report lines cannot forge workflow annotations."""
