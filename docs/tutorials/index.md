@@ -11,7 +11,8 @@ or file, and every page carries at least one command block tagged
 `run-check`. `make docs-fragments-check` validates their structure with
 `scripts/docs/check_docs_commands.py`; CI also runs them with `--execute`
 against the fixture pair, skipping FFmpeg filter rows when that filter is
-unavailable — a changed flag name fails there.
+unavailable (a CLI-only change does not start the docs job, and its filter
+rows are skipped there too).
 
 Start with [Score a pair](score-a-pair.md). If you have not built the tools
 yet, follow [getting started](../getting-started/index.md) first — a plain

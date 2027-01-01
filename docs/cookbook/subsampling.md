@@ -43,7 +43,7 @@ vmaf -r ref422_576x324_48f.yuv -d dis422_576x324_48f.yuv \
   upsampling does not invent luma damage. If it drifts, the geometry or the
   `-p` value is wrong.
 - For real chroma damage, luma-only metrics are blind by design; add
-  `ciede2000` or `delta_e_itp` to the feature list
+  `ciede` or `delta_e_itp` to the feature list
   ([chroma subsampling](../reference/glossary.md#chroma-subsampling),
   [CIEDE2000](../metrics/ciede.md)):
   `--feature ciede` on the same command.

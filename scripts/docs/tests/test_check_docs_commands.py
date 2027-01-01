@@ -338,11 +338,14 @@ def test_execute_fails_when_cli_blocks_have_no_binary(
     assert any("no vmaf binary resolved" in failure for failure in failures)
 
 
-def test_relative_cli_binary_is_made_absolute(tmp_path: Path) -> None:
+def test_relative_cli_binary_is_made_absolute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     binary = tmp_path / "build" / "tools" / "vmaf"
     binary.parent.mkdir(parents=True)
     binary.touch()
-    args = argparse.Namespace(bin=str(binary))
+    monkeypatch.chdir(tmp_path)
+    args = argparse.Namespace(bin="build/tools/vmaf")
     resolved = checker._resolve_cli_binary(args)
     assert resolved is not None
     assert Path(resolved).is_absolute()
@@ -352,6 +355,50 @@ def test_relative_cli_binary_is_made_absolute(tmp_path: Path) -> None:
 def test_missing_cli_binary_does_not_resolve(tmp_path: Path) -> None:
     args = argparse.Namespace(bin=str(tmp_path / "missing" / "vmaf"))
     assert checker._resolve_cli_binary(args) is None
+
+
+def test_explicit_missing_bin_does_not_fall_back_to_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env_binary = tmp_path / "env-vmaf"
+    env_binary.touch()
+    monkeypatch.setenv("VMAF_BIN", str(env_binary))
+    missing = tmp_path / "missing" / "vmaf"
+    args = argparse.Namespace(bin=str(missing))
+    assert checker._resolve_cli_binary(args) is None
+    blocks = [checker.Block("cli", "cli", "vmaf -r a -d b\n", "fake.md")]
+    failures = checker._execute_blocks(args, blocks, checker._resolve_cli_binary(args))
+    assert any("--bin" in failure and "$VMAF_BIN" in failure for failure in failures)
+
+
+def test_recorded_source_naming_checked_page_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(checker, "PAGES_DIRS", [tmp_path])
+    monkeypatch.setattr(checker, "SNAPSHOTS", [])
+    page = tmp_path / "fake.md"
+    page.write_text(
+        "# Fake\n\n<!-- run-check:x exec=cli -->\n"
+        "```bash\nvmaf -r a -d b\n```\n\n"
+        "The mean is 91.74213 on this pair.\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(checker.RECORDED, "91.74213", "fake.md pooled mean")
+    assert main([]) == EXIT_FAILURE
+
+
+def test_misspelt_run_check_marker_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(checker, "PAGES_DIRS", [tmp_path])
+    page = tmp_path / "bad.md"
+    page.write_text(
+        "# Bad\n\n<!-- runcheck:bad exec=cli -->\n```bash\nvmaf -r a -d b\n```\n\n"
+        "<!-- run-check:good exec=cli -->\n```bash\nvmaf -r a -d b\n```\n",
+        encoding="utf-8",
+    )
+    assert main([]) == EXIT_FAILURE
+    assert "malformed run-check marker" in capsys.readouterr().out
 
 
 def test_number_scan_ignores_html_comments_and_fences() -> None:

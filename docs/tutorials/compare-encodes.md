@@ -76,7 +76,9 @@ tutorial pins the **ordering**, not the digits.
 
 ## Try one thing
 
-Swap the pads in the last command (`[1:v][0:v]`) and rerun — the filter
-warns about the direction and the mean changes. That is the wrong-direction
-score from the [concept guide](../reference/concepts.md#reversed-inputs),
-observed live. Continue to [Choose a target](choose-a-target.md).
+Swap the pads in the last command (`[1:v][0:v]`) and rerun — the mean
+changes. The filter's input-order line still names input 0 as the distorted
+stream whatever the order, so it does not flag the swap; that is the
+wrong-direction score from the
+[concept guide](../reference/concepts.md#reversed-inputs), observed live.
+Continue to [Choose a target](choose-a-target.md).

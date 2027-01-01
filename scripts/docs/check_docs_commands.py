@@ -15,7 +15,8 @@ Structural mode (default, wired into `make docs-fragments-check`):
 - every score-like number (three or more decimals) quoted on those pages is
   a recorded value — one of the pooled aggregates of the CPU golden
   snapshots or one of the RECORDED numbers with their sources. A freshly
-  invented number fails, the same way a drifted flag name fails.
+  invented number fails, as does a RECORDED entry that names a checked page
+  as its own source. A malformed run-check-looking marker is also an error.
 
 Execution mode (--execute): runs each block where its toolchain exists —
 `cli` blocks need the binary (`--bin` or `$VMAF_BIN`), `ffmpeg` blocks need
@@ -55,6 +56,7 @@ EXIT_FAILURE = 1
 EXIT_UNREADABLE = 2
 
 MARKER_RE = re.compile(r"^\s*<!--\s*run-check:([A-Za-z0-9_-]+)\s+exec=(cli|ffmpeg)\s*-->\s*$")
+MARKERISH_RE = re.compile(r"^\s*<!--\s*run[-_\s]*check\b", re.IGNORECASE)
 FENCE_OPEN_RE = re.compile(r"^```(?:bash|shell|sh)\s*$")
 FENCE_CLOSE_RE = re.compile(r"^```\s*$")
 NUMBER_RE = re.compile(r"\b\d+\.\d{3,}\b")
@@ -76,9 +78,6 @@ RECORDED = {
     "94.284562": "testdata/scores_cpu_576.json pooled harmonic mean",
     "94.32301": "testdata/scores_cpu_576.json pooled mean (the fixture-pair number)",
     "93.129024": "testdata/scores_cpu_576.json pooled min",
-    "94.476188": "docs/cookbook/frame-offset.md offset-zero mean",
-    "89.597908": "docs/cookbook/frame-offset.md offset-four mean",
-    "84.807469": "docs/cookbook/frame-offset.md offset-four min",
 }
 
 
@@ -214,15 +213,32 @@ def _marker_failures(page_rel: str, text: str) -> list[str]:
     failures: list[str] = []
     lines = text.splitlines()
     for line_number, line in enumerate(lines, start=1):
-        if "run-check:" not in line:
-            continue
         marker = MARKER_RE.fullmatch(line)
-        if marker is None:
+        if marker is not None:
+            if line_number == len(lines) or not FENCE_OPEN_RE.fullmatch(lines[line_number]):
+                failures.append(
+                    f"{page_rel}:{line_number}: run-check marker must be followed by a bash, shell, or sh fence"
+                )
+            continue
+        if "run-check:" in line or MARKERISH_RE.match(line):
             failures.append(f"{page_rel}:{line_number}: malformed run-check marker")
-        elif line_number == len(lines) or not FENCE_OPEN_RE.fullmatch(lines[line_number]):
-            failures.append(
-                f"{page_rel}:{line_number}: run-check marker must be followed by a bash, shell, or sh fence"
-            )
+    return failures
+
+
+def _recorded_source_failures(pages: list[tuple[str, str]]) -> list[str]:
+    failures: list[str] = []
+    page_names: set[str] = set()
+    for page_rel, _ in pages:
+        page_names.add(page_rel)
+        page_names.add(Path(page_rel).name)
+    for number, source in RECORDED.items():
+        for page_name in sorted(page_names):
+            if page_name and page_name in source:
+                failures.append(
+                    f"RECORDED[{number!r}] names checked page {page_name} as its source; "
+                    "record the number in a file outside docs/tutorials and docs/cookbook"
+                )
+                break
     return failures
 
 
@@ -264,26 +280,26 @@ def structural_failures(pages: list[tuple[str, str]], allowed_numbers: set[str])
                     f"{page_rel}: quotes {match.group(0)}, which no recorded source pins — "
                     "cite a snapshot aggregate or add the source to RECORDED"
                 )
+    failures.extend(_recorded_source_failures(pages))
     return failures
 
 
+def _resolve_candidate(candidate: str) -> str | None:
+    if re.search(r"[\\/]", candidate):
+        # safe_subprocess accepts a bare name or an absolute path, and CI
+        # passes a workspace-relative build-docs-cli/tools/vmaf.
+        path = Path(candidate).resolve()
+        return str(path) if path.is_file() else None
+    found = which(candidate)
+    return str(Path(found).resolve()) if found else None
+
+
 def _resolve_cli_binary(args: argparse.Namespace) -> str | None:
-    candidates: list[str] = []
     if args.bin:
-        candidates.append(args.bin)
-    if os.environ.get("VMAF_BIN"):
-        candidates.append(os.environ["VMAF_BIN"])
-    for candidate in candidates:
-        if re.search(r"[\\/]", candidate):
-            # safe_subprocess accepts a bare name or an absolute path, and CI
-            # passes a workspace-relative build-docs-cli/tools/vmaf.
-            path = Path(candidate).resolve()
-            if path.is_file():
-                return str(path)
-            continue
-        found = which(candidate)
-        if found:
-            return str(Path(found).resolve())
+        return _resolve_candidate(args.bin)
+    env_bin = os.environ.get("VMAF_BIN")
+    if env_bin:
+        return _resolve_candidate(env_bin)
     return None
 
 
@@ -420,10 +436,17 @@ def _execute_blocks(
     executed = 0
     cli_blocks = [block for block in blocks if block.exec_class == "cli"]
     if cli_blocks and cli_binary is None:
-        failures.append(
-            "--execute found cli blocks but no vmaf binary resolved; a requested "
-            "execution must execute at least the cli blocks"
-        )
+        explicit_bin = getattr(args, "bin", None)
+        if explicit_bin:
+            failures.append(
+                f"--bin {explicit_bin!r} does not name an existing binary; "
+                "refusing to fall back to $VMAF_BIN"
+            )
+        else:
+            failures.append(
+                "--execute found cli blocks but no vmaf binary resolved; a requested "
+                "execution must execute at least the cli blocks"
+            )
     execution_token = None
     try:
         with tempfile.TemporaryDirectory(prefix="check-docs-commands-") as directory:

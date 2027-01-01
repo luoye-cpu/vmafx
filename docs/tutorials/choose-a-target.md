@@ -32,8 +32,9 @@ lo=14; hi=44
 
 score_crf() {
     local crf=$1
+    rm -f enc-t.mp4
     ffmpeg -loglevel error -y -f rawvideo -pix_fmt yuv420p -s "${W}x${H}" -r 24 \
-        -i "$REF" -c:v libx264 -crf "$crf" -x264-params keyint=48 enc-t.mp4
+        -i "$REF" -c:v libx264 -crf "$crf" -x264-params keyint=48 enc-t.mp4 || return 1
     ffmpeg -loglevel info -i enc-t.mp4 -f rawvideo -pix_fmt yuv420p \
         -s "${W}x${H}" -r 24 -i "$REF" \
         -lavfi "[0:v][1:v]vmafx=model=version=vmaf_v0.6.1" -f null - 2>&1 \
@@ -45,7 +46,7 @@ meets_target() {
         "$1" "$TARGET"
 }
 
-score=$(score_crf "$lo")
+score=$(score_crf "$lo") || exit 1
 echo "crf $lo -> $score"
 if [ -z "$score" ] || ! meets_target "$score"; then
     echo "no CRF in $lo..$hi reaches target $TARGET" >&2
@@ -54,7 +55,7 @@ fi
 
 while [ "$lo" -lt "$hi" ]; do
     mid=$(( (lo + hi + 1) / 2 ))
-    score=$(score_crf "$mid")
+    score=$(score_crf "$mid") || exit 1
     echo "crf $mid -> $score"
     if [ -z "$score" ]; then
         echo "no vmafx score line for crf $mid" >&2

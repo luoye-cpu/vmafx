@@ -18,7 +18,7 @@ exit non-zero on failure.
 set -euo pipefail
 DIS=$1; REF=$2; W=$3; H=$4; P=$5; FLOOR=$6
 rm -f gate.json gate.log
-ffmpeg -loglevel warning -i "$DIS" -f rawvideo -pix_fmt yuv420p \
+ffmpeg -loglevel warning -i "$DIS" -f rawvideo -pix_fmt "yuv${P}p" \
     -s "${W}x${H}" -r 24 -i "$REF" \
     -lavfi "[0:v][1:v]vmafx=model=version=vmaf_v0.6.1:log_fmt=json:log_path=gate.json" \
     -f null - 2> gate.log || { cat gate.log >&2; echo "QUALITY GATE FAILED: scoring failed"; exit 1; }
@@ -28,6 +28,15 @@ if grep -q 'no reference frame' gate.log; then
     exit 1
 fi
 [ -s gate.json ] || { echo "QUALITY GATE FAILED: no report written"; exit 1; }
+ref_frames=$(python3 -c "import os,sys; w,h,p=int(sys.argv[2]),int(sys.argv[3]),sys.argv[4]; n,d={'420':(3,2),'422':(2,1),'444':(3,1)}[p]; print(os.path.getsize(sys.argv[1])*d//(w*h*n))" "$REF" "$W" "$H" "$P")
+if ! scored_frames=$(python3 -c "import json,sys; print(len(json.load(open(sys.argv[1])).get('frames', [])))" gate.json 2>/dev/null); then
+    echo "QUALITY GATE FAILED: gate.json has no readable frame list"
+    exit 1
+fi
+if [ "$scored_frames" != "$ref_frames" ]; then
+    echo "QUALITY GATE FAILED: scored $scored_frames of $ref_frames reference frames"
+    exit 1
+fi
 score=$(python3 -c "import json; print(json.load(open('gate.json'))['pooled_metrics']['vmaf']['mean'])")
 echo "pooled vmaf: $score (floor $FLOOR)"
 python3 -c "exit(0 if float('$score') >= float('$FLOOR') else 1)" \
@@ -39,6 +48,11 @@ echo "QUALITY GATE PASSED"
 prints the score and the verdict. Tutorial 2's `encoded-hi.mkv` passes a 90
 floor; `encoded-lo.mkv` is the interesting case — lower the floor or expect
 the gate to refuse it.
+
+The script also compares the number of frames recorded in `gate.json` with the
+reference frame count and exits 1 on a mismatch. A truncated encode would
+otherwise score only the frames it still has and pass the floor without a
+warning from the filter.
 
 ## Gate the fixture pair itself
 
