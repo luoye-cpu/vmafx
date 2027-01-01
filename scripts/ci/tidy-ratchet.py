@@ -39,7 +39,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from scripts.ci import lint_exceptions, pelorus_mirror
+from scripts.ci import lint_exceptions, pelorus_mirror, tidy_baseline
 from scripts.lib.safe_subprocess import run as run_command
 
 if os.name == "posix":
@@ -169,9 +169,7 @@ class Measurement:
         def counts(key: str) -> dict[str, int]:
             return {str(path): int(count) for path, count in data.get(key, {}).items()}
 
-        if "measured_sources" not in data:
-            raise ValueError("baseline is missing measured_sources")
-        sources = [str(path) for path in data["measured_sources"]]
+        sources = tidy_baseline.measured_sources(data)
         stored_tus = data.get("tus")
         if (
             not isinstance(stored_tus, int)
