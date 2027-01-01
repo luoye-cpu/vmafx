@@ -337,7 +337,8 @@ def _run_clone(command: list[str], timeout: int, attempt: int, attempts: int) ->
         print(f"git_clone_retry: cannot run git: {error}", file=sys.stderr)
         return 1
     try:
-        return process.wait(timeout=timeout)
+        status = process.wait(timeout=timeout)
+        return 128 - status if status < 0 else status
     except subprocess.TimeoutExpired:
         _kill_process_group(process)
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):

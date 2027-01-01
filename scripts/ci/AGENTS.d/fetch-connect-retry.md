@@ -43,4 +43,6 @@ area: gates
 - Known gaps #3392: APT outside tidy lane; `Known gap (#3392):` fixtures.
 - Network clones must use `scripts/ci/git_clone_retry.py`; the fetch audit
   rejects raw network `git clone` commands, including global Git options.
+- Clone helper preserves shell exit status (`128 + signal` for a signal
+  termination, ordinary statuses unchanged, timeout `124`).
 - Test: `scripts/ci/tests/test_fetch_connect_retry.py`; offline source reads only.

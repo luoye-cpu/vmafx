@@ -82,6 +82,14 @@ class GitCloneRetryTests(unittest.TestCase):
             )
         self.assertEqual(popen.call_count, 3)
 
+    def test_signal_terminated_git_uses_shell_exit_status(self) -> None:
+        """A negative wait status becomes 128 + signal instead of wrapping around."""
+        with mock.patch.object(MODULE.subprocess, "Popen", return_value=self.result(-15)):
+            self.assertEqual(
+                MODULE.main(["--attempts=1", "--delay=0", "--", "url", "dest"]),
+                143,
+            )
+
     def test_attempts_are_bounded(self) -> None:
         for value in ("0", "11", "not-a-number"):
             with self.subTest(value=value):
