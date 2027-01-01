@@ -18,9 +18,10 @@ Four load-bearing properties. Drop one, gate becomes decoration.
    and branch never touched. Red on any behind branch.
 2. **Intent excludes merge-commit lines.** `branch_changes()` unions diffs of
    `git rev-list --reverse --topo-order merge_base..head`, takes only rename
-   pairs from merge commits to move earlier intent (added/removed lines stay
-   excluded), records a new rename pair only from non-merge commits whose old
-   path existed in `git merge-base <rev>^ <merge base>`, follows rename headers
+   pairs from merge parents that are not ancestors of the merge base to move
+   earlier intent (target-side parent diffs are target work; added/removed
+   lines stay excluded), records a new rename pair only from non-merge commits
+   whose old path existed in `git merge-base <rev>^ < merge base>`, follows rename headers
    so an edit made before a rename stays attributed to the file at the branch
    tip, keeps the first mapping when a filename is reused, and carries the
    branch rename map into `diff_mapped_trees()`. A mapping whose old path has
@@ -33,7 +34,10 @@ Four load-bearing properties. Drop one, gate becomes decoration.
    appear as dropped text; only a bare `diff` attribute forces `--text` (named
    diff drivers keep Git's binary classification), and rename comparisons use
    destination attributes to match `diff_details()`. Gitlink entries are kept
-   as `Subproject commit <sha>` lines. Merge commits are excluded from line
+   as `Subproject commit <sha>` lines; replacing a text file with a gitlink (or
+   the reverse) compares both sides' content lines, and diff commands pin
+   `--submodule=short --ignore-submodules=none` so user submodule settings
+   cannot hide gitlink updates. Merge commits are excluded from line
    intent on purpose: conflict resolution is not branch work. Resolutions taken
    against target are what `dropped` and `resurrected` hunt. Never use merge
    commit line diffs as intent; that makes every bad resolution
@@ -48,7 +52,7 @@ Four load-bearing properties. Drop one, gate becomes decoration.
    moving afterwards.
 4. **Fail closed.** Unresolvable ref, no merge base, merge that does not
    resolve cleanly, git without `merge-tree --write-tree` or NUL-delimited
-   `cat-file -Z`, or an unreadable
+   `cat-file -Z` (preflight requires git >= 2.42), or an unreadable
    `---`/`+++` diff header: all exit non-zero. Never print `clean` for case
    gate could not analyse. Decode Git's quoted and tab-suffixed paths so files
    with spaces, quotes or non-ASCII letters are never silently skipped. Diff
@@ -61,7 +65,10 @@ Four load-bearing properties. Drop one, gate becomes decoration.
    `history_blobs()` uses NUL-delimited `cat-file -Z` queries, validates that
    the response has exactly one NUL-delimited row per query in order, skips
    only a `<rev>:<path> missing` row matching that exact query, and accepts
-   Git's `submodule` object-name suffix.
+   Git's `submodule` object-name suffix. `history_blobs()` and `commit_diffs()`
+   pass `--literal-pathspecs` so glob metacharacters in a filename never select
+   sibling paths, and annotation output escapes CR/LF so file names and report
+   lines cannot forge workflow commands.
 
 There are two declaration mechanisms. one-off deliberate revert declares
 whole PR with `revert:` title, `reverts: #N`, or
@@ -77,4 +84,4 @@ covers rendered files only; never widen it to source trees.
 `core/src/feature/cuda/integer_vif_cuda.c`, and PR deleting them reset file to
 pre-marker blob.
 
-Regression: `python3 scripts/ci/tests/test_check_silent_revert.py` (67 tests).
+Regression: `python3 scripts/ci/tests/test_check_silent_revert.py` (73 tests).

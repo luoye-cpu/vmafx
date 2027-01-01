@@ -511,6 +511,29 @@ class SilentRevertGateTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("clean", result.stdout)
 
+    def test_merge_does_not_take_rename_pairs_from_target_parent(self) -> None:
+        """A target-side merge parent must not move branch intent to another file."""
+        start = self.seed_rename_fixture()
+        git(self.repo, "checkout", "-q", "-b", "feature", start)
+        git(self.repo, "rm", "-q", "core/src/scale.c")
+        self.commit("chore(core): drop the old scaler")
+        self.write("core/src/fresh_scaler.c", RENAME_BASE)
+        self.commit("feat(core): add the replacement scaler")
+
+        git(self.repo, "checkout", "-q", "master")
+        self.write("README.md", "# fixture\n\nmore context\n")
+        base = self.commit("docs: expand the readme")
+
+        git(self.repo, "checkout", "-q", "feature")
+        merge = git(self.repo, "merge", "--no-edit", "--no-ff", base, check=False)
+        self.assertEqual(merge.returncode, 0, merge.stdout + merge.stderr)
+        (self.repo / "core/src/fresh_scaler.c").unlink()
+        head = self.commit("chore(core): drop the replacement scaler")
+
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("clean", result.stdout)
+
     def test_reused_filename_keeps_first_rename_mapping(self) -> None:
         start = self.seed_rename_fixture()
         git(self.repo, "checkout", "-q", "-b", "feature", start)
@@ -851,6 +874,77 @@ class SilentRevertGateTest(unittest.TestCase):
         result = run_gate(self.repo, base, head)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("clean", result.stdout)
+
+    def test_submodule_diff_config_does_not_hide_branch_intent(self) -> None:
+        """User diff.submodule / diff.ignoreSubmodules settings cannot fake a loss."""
+        for key, value in (("diff.submodule", "log"), ("diff.ignoreSubmodules", "all")):
+            with self.subTest(key=key):
+                self.reset_repo()
+                self.write("README.md", "# fixture\n")
+                self.commit("chore: seed the fixture")
+                old = "1" * 40
+                new = "2" * 40
+                git(self.repo, "update-index", "--add", "--cacheinfo", f"160000,{old},sub")
+                base = self.commit_index("feat: add the submodule pointer")
+                git(self.repo, "checkout", "-q", "-b", "feature", base)
+                git(self.repo, "update-index", "--cacheinfo", f"160000,{new},sub")
+                head = self.commit_index("fix: update the submodule pointer")
+                git(self.repo, "config", key, value)
+
+                result = run_gate(self.repo, base, head)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("clean", result.stdout)
+
+    def test_replacing_target_file_with_gitlink_is_reported(self) -> None:
+        """A merge resolution replacing a target text file with a gitlink loses lines."""
+        self.write("README.md", "# fixture\n")
+        start = self.commit("chore: seed the fixture")
+        self.write("core/src/mod.c", RENAME_BASE)
+        base = self.commit("feat(core): add the module source")
+
+        git(self.repo, "checkout", "-q", "-b", "feature", start)
+        pointer = "3" * 40
+        git(self.repo, "update-index", "--add", "--cacheinfo", f"160000,{pointer},core/src/mod.c")
+        self.commit_index("feat(core): add the module pointer")
+        merge = git(self.repo, "merge", "--no-edit", "--no-ff", base, check=False)
+        self.assertNotEqual(merge.returncode, 0, merge.stdout + merge.stderr)
+        unmerged = {
+            line.split("\t", 1)[1]
+            for line in git(self.repo, "ls-files", "-u").stdout.splitlines()
+            if "\t" in line
+        }
+        for path in unmerged:
+            git(self.repo, "rm", "-q", "-f", "--", path)
+        git(self.repo, "update-index", "--add", "--cacheinfo", f"160000,{pointer},core/src/mod.c")
+        head = self.commit_index("merge master into feature")
+
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("core/src/mod.c", result.stdout)
+        self.assertIn("dropped", result.stdout)
+
+    def test_literal_pathspec_history_ignores_wildcard_siblings(self) -> None:
+        """Glob metacharacters in a tracked filename must not select sibling files."""
+        bracketed = "core/src/[ab].c"
+        self.write(bracketed, STALE)
+        self.write("core/src/a.c", FIXED)
+        first = self.commit("feat(core): add bracketed and sibling files")
+        self.write("core/src/a.c", FIXED + "// branch edit\n")
+        second = self.commit("fix(core): touch the sibling only")
+        spec = importlib.util.spec_from_file_location(
+            "check_silent_revert_gate_literal_pathspec", GATE
+        )
+        assert spec is not None and spec.loader is not None
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        repo = gate.Repo(self.repo)
+        blob = git(self.repo, "rev-parse", f"{first}:{bracketed}").stdout.strip()
+
+        self.assertEqual(gate.history_blobs(repo, second, bracketed, 10), {blob: first})
+        self.assertEqual(
+            [sha for sha, _added, _removed in gate.commit_diffs(repo, second, bracketed, 10)],
+            [first],
+        )
 
     def test_deleting_carriage_return_text_file_is_clean(self) -> None:
         """Raw-byte line counting agrees on a file with a lone carriage return."""
@@ -1430,6 +1524,26 @@ class DiffHeaderParsingTest(unittest.TestCase):
                 with mock.patch.object(self.gate.subprocess, "run", return_value=proc):
                     with self.assertRaises(self.gate.GitError):
                         self.gate.history_blobs(repo, "HEAD", "core/src/scale.c", 5)
+
+    def test_git_version_requirement(self) -> None:
+        """The gate fails clearly before merge-tree on Git older than 2.42."""
+        fake = mock.Mock()
+        fake.run.return_value = subprocess.CompletedProcess(
+            [], 0, stdout="git version 2.41.0\n", stderr=""
+        )
+        with self.assertRaisesRegex(self.gate.GitError, "git >= 2.42 is required"):
+            self.gate.require_git_version(fake)
+        fake.run.return_value = subprocess.CompletedProcess(
+            [], 0, stdout="git version 2.56.1.windows.2\n", stderr=""
+        )
+        self.gate.require_git_version(fake)
+
+    def test_printable_escapes_annotation_control_characters(self) -> None:
+        """Untrusted file names and report lines cannot forge workflow annotations."""
+        self.assertEqual(
+            self.gate.printable("path\n::error title=x::injected\r"),
+            "path\\n::error title=x::injected\\r",
+        )
 
     def test_unreadable_diff_header_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

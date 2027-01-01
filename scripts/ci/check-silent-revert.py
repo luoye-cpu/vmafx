@@ -400,6 +400,8 @@ DIFF_FLAGS = (
     "--no-color",
     "--find-renames",
     "--no-ext-diff",
+    "--submodule=short",
+    "--ignore-submodules=none",
     "--src-prefix=a/",
     "--dst-prefix=b/",
     "-U0",
@@ -517,9 +519,11 @@ def _diff_blobs(
     before_line = _submodule_line(before_blob)
     after_line = _submodule_line(after_blob)
     if before_line is not None or after_line is not None:
-        if before_line is None or after_line is None or before_blob == after_blob:
+        if before_blob == after_blob:
             return Lines(), Lines()
-        return Lines({after_line: 1}), Lines({before_line: 1})
+        after = _blob_content_lines(repo, after_blob, force_text=force_text) or Lines()
+        before = _blob_content_lines(repo, before_blob, force_text=force_text) or Lines()
+        return after, before
     added: Lines = Lines()
     removed: Lines = Lines()
     args = ["diff", "--no-color", "--no-renames", "--no-ext-diff"]
@@ -698,8 +702,8 @@ def merge_result_tree(repo: Repo, base: str, head: str) -> str:
             "  git reported:\n    " + "\n    ".join(conflicts[:12])
         )
     raise GitError(
-        "`git merge-tree --write-tree` is unavailable (git >= 2.38 required): "
-        + (proc.stderr.strip() or f"exit {proc.returncode}")
+        "`git merge-tree --write-tree` failed (the gate requires git >= 2.42; "
+        "merge-tree itself needs >= 2.38): " + (proc.stderr.strip() or f"exit {proc.returncode}")
     )
 
 
@@ -734,18 +738,29 @@ def _record_rename(
         path_renames.setdefault(old, new)
 
 
+def _is_ancestor(repo: Repo, ancestor: str, descendant: str) -> bool:
+    """True when *ancestor* is reachable from *descendant*; fail closed on errors."""
+    proc = repo.run("merge-base", "--is-ancestor", ancestor, descendant, check=False)
+    if proc.returncode not in (0, 1):
+        raise GitError(
+            f"git merge-base --is-ancestor failed ({proc.returncode}): {proc.stderr.strip()}"
+        )
+    return proc.returncode == 0
+
+
 def branch_changes(
     repo: Repo, merge_base: str, head: str, *, attr_source: str | None = None
 ) -> tuple[FileLines, FileLines, dict[str, str]]:
     """Union the non-merge commits' lines plus renames from every commit.
 
-    Merge commits contribute only their rename pairs: a rename that reaches the
-    branch through a merge still moves earlier intent, while a conflict
-    resolution is not work the branch set out to do and its lines are excluded
-    so ``dropped`` / ``resurrected`` can see it.  A new rename pair is recorded
-    only from a non-merge commit whose old path belonged to the target side;
-    otherwise a branch-local add-and-rename would capture the target's own
-    later file at the old path.
+    Merge commits contribute only their rename pairs from parents that are not
+    ancestors of the target merge base: a rename that reaches the branch
+    through a merge still moves earlier intent, while a target-side parent diff
+    describes target work and a conflict resolution is not work the branch set
+    out to do (its lines are excluded so ``dropped`` / ``resurrected`` can see
+    it).  A new rename pair is recorded only from a non-merge commit whose old
+    path belonged to the target side; otherwise a branch-local add-and-rename
+    would capture the target's own later file at the old path.
     """
     added: FileLines = collections.defaultdict(Lines)
     removed: FileLines = collections.defaultdict(Lines)
@@ -760,6 +775,8 @@ def branch_changes(
             commit_removed: FileLines = {}
             renames: list[tuple[str, str]] = []
             for parent in parents:
+                if _is_ancestor(repo, parent, merge_base):
+                    continue
                 for pair in diff_details(repo, parent, rev, attr_source=attr_source)[2]:
                     if pair not in renames:
                         renames.append(pair)
@@ -814,7 +831,9 @@ def _history_rows(requests: list[bytes], revs: list[str], stdout: bytes) -> dict
 
 def history_blobs(repo: Repo, ref: str, path: str, window: int) -> dict[str, str]:
     """Map every blob *path* held over the last *window* commits to its commit."""
-    revs = repo.out("log", f"--max-count={window}", "--format=%H", ref, "--", path).split()
+    revs = repo.out(
+        "--literal-pathspecs", "log", f"--max-count={window}", "--format=%H", ref, "--", path
+    ).split()
     if not revs:
         return {}
     encoded_path = path.encode("utf-8", "surrogateescape")
@@ -844,6 +863,7 @@ def commit_diffs(
     """Per-commit (sha, added, removed) bags for *path* over the last *window* commits."""
     args = (
         f"--attr-source={attr_source}" if attr_source is not None else None,
+        "--literal-pathspecs",
         "log",
         f"--max-count={window}",
         "--format=__commit__ %H",
@@ -1156,8 +1176,24 @@ def declared(title: str, body: str) -> str:
     return ""
 
 
+def require_git_version(repo: Repo) -> None:
+    """Fail clearly unless Git supports ``--attr-source`` and ``cat-file -Z``."""
+    proc = repo.run("--version", check=False)
+    if proc.returncode != 0:
+        raise GitError(f"cannot determine git version: {proc.stderr.strip()}")
+    match = re.match(r"git version (\d+)\.(\d+)", proc.stdout)
+    if match is None:
+        raise GitError(f"cannot parse git version: {proc.stdout.strip()!r}")
+    if (int(match.group(1)), int(match.group(2))) < (2, 42):
+        raise GitError(
+            f"git >= 2.42 is required (found {match.group(1)}.{match.group(2)}); "
+            "the gate uses --attr-source and NUL-delimited cat-file -Z"
+        )
+
+
 def analyse(repo: Repo, base: str, head: str, window: int) -> list[Finding]:
     """Run every detector against the merge of *head* into *base*."""
+    require_git_version(repo)
     merge_base = repo.run("merge-base", base, head, check=False)
     if merge_base.returncode != 0 or not merge_base.stdout.strip():
         raise GitError(
@@ -1201,8 +1237,9 @@ def analyse(repo: Repo, base: str, head: str, window: int) -> list[Finding]:
 
 
 def printable(text: str) -> str:
-    """Escape surrogate bytes so annotation output is always valid UTF-8."""
-    return text.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+    """Escape surrogate bytes and line breaks so annotations cannot be injected."""
+    escaped = text.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+    return escaped.replace("\r", "\\r").replace("\n", "\\n")
 
 
 def report(findings: list[Finding], note: str) -> None:
