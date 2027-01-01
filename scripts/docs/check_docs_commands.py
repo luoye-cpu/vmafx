@@ -220,20 +220,27 @@ def _marker_failures(page_rel: str, text: str) -> list[str]:
                     f"{page_rel}:{line_number}: run-check marker must be followed by a bash, shell, or sh fence"
                 )
             continue
-        if "run-check:" in line or MARKERISH_RE.match(line):
+        if (
+            "run-check:" in line
+            or MARKERISH_RE.match(line)
+            or (
+                re.match(r"^\s*<!--", line) is not None
+                and re.search(r"\bexec=(?:cli|ffmpeg)\b", line) is not None
+            )
+        ):
             failures.append(f"{page_rel}:{line_number}: malformed run-check marker")
     return failures
 
 
 def _recorded_source_failures(pages: list[tuple[str, str]]) -> list[str]:
     failures: list[str] = []
-    page_names: set[str] = set()
-    for page_rel, _ in pages:
-        page_names.add(page_rel)
-        page_names.add(Path(page_rel).name)
+    page_names = {page_rel for page_rel, _ in pages}
     for number, source in RECORDED.items():
         for page_name in sorted(page_names):
-            if page_name and page_name in source:
+            if not page_name:
+                continue
+            pattern = rf"(?<![A-Za-z0-9_./-]){re.escape(page_name)}(?![A-Za-z0-9_./-])"
+            if re.search(pattern, source):
                 failures.append(
                     f"RECORDED[{number!r}] names checked page {page_name} as its source; "
                     "record the number in a file outside docs/tutorials and docs/cookbook"
@@ -322,6 +329,46 @@ def _option_value(argv: list[str], options: tuple[str, ...]) -> str | None:
                 return argv[index + 1]
             if argument.startswith(option + "="):
                 return argument.split("=", 1)[1]
+    return None
+
+
+def _recorded_output_path(argv: list[str]) -> Path | None:
+    output = _option_value(argv, ("-o",))
+    if output is None:
+        return None
+    recorded = ROOT / "testdata" / f"scores_cpu_{Path(output).stem}.json"
+    return recorded if recorded.is_file() else None
+
+
+def _recorded_output_failure(block: Block, argv: list[str]) -> str | None:
+    recorded_path = _recorded_output_path(argv)
+    if recorded_path is None:
+        return None
+    output = _option_value(argv, ("-o",))
+    assert output is not None
+    output_path = Path(output)
+    if not output_path.is_absolute():
+        output_path = (EXECUTION_CWD.get() or ROOT) / output_path
+    try:
+        actual = json.loads(output_path.read_text(encoding="utf-8"))
+        recorded = json.loads(recorded_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return f"block {block.block_id} did not write readable JSON to {output}: {exc}"
+    actual_pooled = actual.get("pooled_metrics", {})
+    for metric, expected_values in recorded.get("pooled_metrics", {}).items():
+        actual_values = actual_pooled.get(metric, {})
+        for key, expected in expected_values.items():
+            actual_value = actual_values.get(key)
+            if actual_value is None:
+                return (
+                    f"block {block.block_id} output has no pooled_metrics.{metric}.{key}; "
+                    f"recorded {recorded_path.name} pins {expected!r}"
+                )
+            if float(actual_value) != float(expected):
+                return (
+                    f"block {block.block_id} pooled_metrics.{metric}.{key} is "
+                    f"{actual_value!r}, recorded {recorded_path.name} has {expected!r}"
+                )
     return None
 
 
@@ -421,10 +468,15 @@ def _run_block(block: Block, cli_binary: str | None) -> tuple[bool, str | None]:
         return True, f"block {block.block_id} failed to run: {exc}"
     if result.returncode != 0:
         return True, f"block {block.block_id} exited {result.returncode}"
+    failure_msg = None
     if expect_score:
         output = (result.stdout or "") + (result.stderr or "")
         if not re.search(r"VMAF score: |vmafx \S+ mean: ", output):
-            return True, f"block {block.block_id} printed no score line"
+            failure_msg = f"block {block.block_id} printed no score line"
+    if failure_msg is None:
+        failure_msg = _recorded_output_failure(block, argv)
+    if failure_msg:
+        return True, failure_msg
     print(f"OK {block.block_id}")
     return True, None
 

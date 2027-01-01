@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import types
 from pathlib import Path
@@ -371,6 +372,24 @@ def test_explicit_missing_bin_does_not_fall_back_to_env(
     assert any("--bin" in failure and "$VMAF_BIN" in failure for failure in failures)
 
 
+def test_recorded_source_allows_same_filename_in_other_directory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(checker.RECORDED, "93.129024", "docs/reference/index.md pooled min")
+    pages = [
+        ("docs/tutorials/index.md", ""),
+        ("docs/cookbook/index.md", ""),
+    ]
+    assert checker._recorded_source_failures(pages) == []
+
+
+def test_recorded_source_matches_repository_relative_page_path() -> None:
+    failures = checker._recorded_source_failures(
+        [("docs/tutorials/fake.md", ""), ("docs/cookbook/other.md", "")]
+    )
+    assert failures == []
+
+
 def test_recorded_source_naming_checked_page_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -394,6 +413,25 @@ def test_misspelt_run_check_marker_fails(
     page = tmp_path / "bad.md"
     page.write_text(
         "# Bad\n\n<!-- runcheck:bad exec=cli -->\n```bash\nvmaf -r a -d b\n```\n\n"
+        "<!-- run-check:good exec=cli -->\n```bash\nvmaf -r a -d b\n```\n",
+        encoding="utf-8",
+    )
+    assert main([]) == EXIT_FAILURE
+    assert "malformed run-check marker" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("typo", ["run-chek", "runchek"])
+def test_typoed_marker_with_exec_class_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    typo: str,
+) -> None:
+    monkeypatch.setattr(checker, "PAGES_DIRS", [tmp_path])
+    page = tmp_path / "bad.md"
+    page.write_text(
+        f"# Bad\n\n<!-- {typo}:bad exec=cli -->\n"
+        "```bash\nvmaf -r a -d b\n```\n\n"
         "<!-- run-check:good exec=cli -->\n```bash\nvmaf -r a -d b\n```\n",
         encoding="utf-8",
     )
@@ -456,6 +494,61 @@ def test_execute_uses_isolated_workspace(tmp_path: Path, monkeypatch: pytest.Mon
     assert main(["--execute", "--bin", str(stub)]) == EXIT_SUCCESS
     assert seen_cwds
     assert all(Path(cwd) != checker.ROOT for cwd in seen_cwds)
+
+
+def test_execute_compares_recorded_offset_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorded = tmp_path / "testdata" / "scores_cpu_offset0.json"
+    recorded.parent.mkdir(parents=True)
+    recorded.write_text(
+        json.dumps({"pooled_metrics": {"vmaf": {"min": 93.129024, "mean": 94.476188}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(checker, "ROOT", tmp_path)
+    block = checker.Block(
+        "offset-zero",
+        "cli",
+        "vmaf -r a -d b --json -o offset0.json\n",
+        "docs/cookbook/frame-offset.md",
+    )
+
+    def fake_run(cmd: list[str], allowed: list[str]) -> types.SimpleNamespace:
+        cwd = checker.EXECUTION_CWD.get()
+        assert cwd is not None
+        (cwd / "offset0.json").write_text(
+            json.dumps(
+                {"pooled_metrics": {"vmaf": {"min": 93.129024, "mean": 94.476188, "max": 100.0}}}
+            ),
+            encoding="utf-8",
+        )
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(checker, "_safe_run", fake_run)
+    captured = tmp_path / "workspace"
+    captured.mkdir()
+    token = checker.EXECUTION_CWD.set(captured)
+    try:
+        ran, failure = checker._run_block(block, "vmaf")
+        assert ran is True
+        assert failure is None
+
+        def fake_changed_run(cmd: list[str], allowed: list[str]) -> types.SimpleNamespace:
+            cwd = checker.EXECUTION_CWD.get()
+            assert cwd is not None
+            (cwd / "offset0.json").write_text(
+                json.dumps({"pooled_metrics": {"vmaf": {"min": 93.129024, "mean": 95.0}}}),
+                encoding="utf-8",
+            )
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        monkeypatch.setattr(checker, "_safe_run", fake_changed_run)
+        ran, failure = checker._run_block(block, "vmaf")
+        assert ran is True
+        assert failure is not None
+        assert "does not match" in failure or "is 95.0" in failure
+    finally:
+        checker.EXECUTION_CWD.reset(token)
 
 
 def test_invalid_utf8_page_is_reported_without_traceback(
