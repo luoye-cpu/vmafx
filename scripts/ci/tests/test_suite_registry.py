@@ -149,6 +149,22 @@ class SuiteRegistryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("pytest.workers must be an integer between 1 and 16", result.stderr)
 
+    def test_pytest_workers_true_is_a_usage_error(self) -> None:
+        data = manifest()
+        data["suites"][1]["pytest"] = {"workers": True}  # type: ignore[index]
+        self.build(PASSING_FILES, data)
+        result = self.registry("check")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("pytest.workers must be an integer between 1 and 16", result.stderr)
+
+    def test_pytest_workers_seventeen_is_a_usage_error(self) -> None:
+        data = manifest()
+        data["suites"][1]["pytest"] = {"workers": 17}  # type: ignore[index]
+        self.build(PASSING_FILES, data)
+        result = self.registry("check")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("pytest.workers must be an integer between 1 and 16", result.stderr)
+
     def test_pytest_dist_outside_the_modes_is_a_usage_error(self) -> None:
         data = manifest()
         data["suites"][1]["pytest"] = {"dist": "random"}  # type: ignore[index]

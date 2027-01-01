@@ -9,7 +9,7 @@ paths:
   - scripts/ci/tests/test_required_release_legs.py
   - scripts/ci/tests/test_aggregator_absent_fails.py
   - scripts/ci/tests/test_aggregator_event_scope.py
-invariant: `required` list = `# required-aggregator` markers; one reporter per name; contract suites share one harness.
+invariant: `required` list = `# required-aggregator` markers; one reporter per required name; contract suites share one harness.
 area: gates
 ---
 <!-- markdownlint-disable MD013 MD060 -->
