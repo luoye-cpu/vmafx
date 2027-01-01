@@ -303,9 +303,12 @@ For each affected suite the runner builds a virtual environment once in
 with `--require-hashes` and, with `uv`, byte-compiles the packages as pip does.
 A changed lock gives a new directory, so the next run rebuilds; delete the old
 ones by hand when disk matters (`ai` holds torch and is several GB). The
-editable packages are re-pointed at the checkout on every run, so one cache
-serves every worktree, and a per-venv file lock serialises two runs that share
-it. A suite with `venv_of` runs in another suite's venv, as in CI (no suite uses it
+editable packages are re-pointed at the checkout only when the checkout or a
+package's project metadata changes, so one cache serves every worktree. Runs
+that share a finished environment hold a shared lock and run at the same time;
+building the environment or re-pointing editable packages takes the exclusive
+lock, so that run waits for active tests of the other checkout to finish.
+A suite with `venv_of` runs in another suite's venv, as in CI (no suite uses it
 since the predictor trainer moved into `ai`, ADR-1886). The tests
 run with `pytest -p no:cacheprovider -rs` and a 300 s per-test timeout
 (`--per-test-timeout`), unless the suite specifies its own. If its interpreter

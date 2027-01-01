@@ -11,6 +11,7 @@ installer is involved.
 
 from __future__ import annotations
 
+import argparse
 import ast
 import contextlib
 import hashlib
@@ -22,6 +23,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from collections.abc import Callable, Sequence
@@ -44,6 +46,7 @@ MAX_LINE_LENGTH = 100
 LOCK = "pkg/requirements-dev-lock.txt"
 ROCM_SCRIPT = "scripts/ci/" + "install-rocm-" + "from-image.sh"
 ROCM_NAME = Path(ROCM_SCRIPT).name
+HAS_FCNTL = importlib.util.find_spec("fcntl") is not None
 
 
 def _python_complexity(target: Callable[..., object]) -> int:
@@ -476,6 +479,7 @@ class VenvKeyTests(unittest.TestCase):
         self.assertEqual(runner.venv_owner(self.registry, train).name, "ai")
 
 
+@unittest.skipUnless(HAS_FCNTL, "VenvLock uses POSIX fcntl locks")
 class VenvLockTests(unittest.TestCase):
     def test_a_held_lock_times_out_the_second_taker(self) -> None:
         with tempfile.TemporaryDirectory(prefix="affected-lock-") as tmp:
@@ -491,6 +495,151 @@ class VenvLockTests(unittest.TestCase):
                 pass
             with runner.VenvLock(path, 0.5):
                 pass
+
+    def test_shared_locks_do_not_exclude_each_other(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="affected-lock-") as tmp:
+            path = Path(tmp) / "ai.lock"
+            with runner.VenvLock(path, 5, shared=True):
+                with runner.VenvLock(path, 0.5, shared=True):
+                    pass
+                with self.assertRaises(runner.RunnerError), runner.VenvLock(path, 0.5):
+                    self.fail("an exclusive installer must wait for a shared test run")
+
+
+class SharedVenvTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="affected-shared-")
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name) / "checkout"
+        self.root.mkdir()
+        (self.root / ".github").mkdir()
+        (self.root / ".github" / "test-suites.json").write_text(
+            json.dumps(manifest()), encoding="utf-8"
+        )
+        (self.root / "ai").mkdir()
+        (self.root / "ai" / "lock.txt").write_text("torch==1 --hash=sha256:aa\n", encoding="utf-8")
+        (self.root / "ai" / "pyproject.toml").write_text(
+            "[project]\nname = 'ai'\n", encoding="utf-8"
+        )
+        self.cache = Path(self._tmp.name) / "cache"
+        self.registry = registry_lib.load_registry(self.root)
+        self.ai = next(s for s in self.registry.suites if s.name == "ai")
+        self.options = argparse.Namespace(
+            python_exe=None,
+            venv_root=str(self.cache),
+            install_cap=10.0,
+            vmaf_bin=None,
+            time_cap=10.0,
+            per_test_timeout=5.0,
+        )
+
+    def _prepare_finished_venv(self) -> tuple[Path, list[tuple[list[str], str]]]:
+        installed: list[tuple[list[str], str]] = []
+
+        def fake_create(venv: Path, python_spec: str, root: Path, cap: float) -> None:
+            del python_spec, root, cap
+            venv.mkdir(parents=True, exist_ok=True)
+
+        def fake_install(
+            venv: Path, spec: list[str] | tuple[str, ...], root: Path, cap: float, what: str
+        ) -> None:
+            del venv, root, cap
+            installed.append((list(spec), what))
+
+        with (
+            patch.object(runner, "_create_venv", fake_create),
+            patch.object(runner, "_install", fake_install),
+        ):
+            venv, built = runner.ensure_venv(self.root, self.ai, self.cache, 10.0)
+        self.assertIsNotNone(built)
+        self.assertTrue(any(what == "ai" for _spec, what in installed))
+        return venv, installed
+
+    def test_a_finished_venv_is_not_reinstalled_for_the_same_checkout(self) -> None:
+        venv, _installed = self._prepare_finished_venv()
+        with (
+            patch.object(runner, "_create_venv", side_effect=AssertionError("rebuild")),
+            patch.object(runner, "_install", side_effect=AssertionError("install")),
+        ):
+            reused, built = runner.ensure_venv(self.root, self.ai, self.cache, 10.0)
+        self.assertEqual(reused, venv)
+        self.assertIsNone(built)
+
+    def test_a_different_checkout_repoints_the_editable_package(self) -> None:
+        venv, _ = self._prepare_finished_venv()
+        other = Path(self._tmp.name) / "other"
+        other.mkdir()
+        (other / ".github").mkdir()
+        (other / ".github" / "test-suites.json").write_text(
+            json.dumps(manifest()), encoding="utf-8"
+        )
+        (other / "ai").mkdir()
+        (other / "ai" / "lock.txt").write_text("torch==1 --hash=sha256:aa\n", encoding="utf-8")
+        (other / "ai" / "pyproject.toml").write_text("[project]\nname = 'ai'\n", encoding="utf-8")
+        other_registry = registry_lib.load_registry(other)
+        other_ai = next(s for s in other_registry.suites if s.name == "ai")
+        installed: list[str] = []
+
+        def fake_install(
+            venv: Path, spec: Sequence[str], root: Path, cap: float, what: str
+        ) -> None:
+            del venv, spec, root, cap
+            installed.append(what)
+
+        with patch.object(runner, "_install", fake_install):
+            repointed, built = runner.ensure_venv(other, other_ai, self.cache, 10.0)
+        self.assertEqual(repointed, venv)
+        self.assertIsNone(built)
+        self.assertEqual(installed, ["ai"])
+
+    @unittest.skipUnless(HAS_FCNTL, "shared flock is POSIX-only")
+    def test_two_runs_in_a_finished_venv_do_not_wait_for_each_other(self) -> None:
+        self._prepare_finished_venv()
+        barrier = threading.Barrier(2, timeout=8)
+        entered: list[str] = []
+        results: list[runner.SuiteResult] = []
+        errors: list[BaseException] = []
+
+        def fake_run_in(
+            root: Path,
+            suite: registry_lib.Suite,
+            python: str,
+            files: Sequence[str],
+            options: argparse.Namespace,
+            env: dict[str, str],
+        ) -> tuple[runner.SuiteResult, list[str]]:
+            del root, suite, python, files, options, env
+            entered.append("run")
+            barrier.wait()
+            return runner.SuiteResult("ai", "passed", passed=1), []
+
+        def worker() -> None:
+            try:
+                results.append(
+                    runner.run_suite(
+                        self.root,
+                        self.registry,
+                        self.ai,
+                        self.options,
+                        ["ai/tests/test_ok.py"],
+                    )
+                )
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(2)]
+        with (
+            patch.object(runner, "_run_in", fake_run_in),
+            patch.object(runner, "find_vmaf_bin", return_value=None),
+        ):
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=30)
+        self.assertFalse([thread for thread in threads if thread.is_alive()])
+        self.assertEqual(errors, [])
+        self.assertEqual(len(entered), 2)
+        self.assertEqual([result.status for result in results], ["passed", "passed"])
 
 
 class LoadCapTests(unittest.TestCase):

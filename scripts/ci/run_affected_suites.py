@@ -15,8 +15,8 @@ one of its ``paths`` or ``source_paths``, or is a lock file or editable package
 of its install spec. Each affected suite runs in
 ``<cache>/<suite>-<sha256 of its lock files>`` (default cache
 ``~/.cache/vmafx-suite-venvs``): built once with ``--require-hashes``, rebuilt
-when a lock changes, with the editable packages re-pointed at this checkout on
-every run. A suite fails on a test failure, on a time-cap overrun, and on a
+when a lock changes, with the editable packages re-pointed when this checkout or
+its package metadata changes. A suite fails on a test failure, on a time-cap overrun, and on a
 skip whose reason is a missing dependency or a missing input the suite
 declares (``fail_on_skip``); skipping an input is how a Python regression
 slips through, so it is never a pass.
@@ -64,6 +64,7 @@ HEAD_BLOB_HEADER_FIELDS = 3
 MAX_OUTPUT_BYTES = 256 * 1_048_576
 LOCK_POLL_SECONDS = 2.0
 READY_MARKER = ".vmafx-ready"
+EDITABLE_MARKER = ".vmafx-editable"
 # Part of the venv key: bump it when the way a venv is built changes (a rebuild follows).
 VENV_FORMAT = "2-compile-bytecode"
 # A skip for a missing Python package fails in every suite; each suite adds the
@@ -291,10 +292,10 @@ def venv_python(venv: Path) -> Path:
 
 
 class VenvLock:
-    """An exclusive per-venv lock, so two worktrees never install into one venv at once."""
+    """A per-venv lock: shared by test runs, exclusive for installs."""
 
-    def __init__(self, path: Path, wait_seconds: float) -> None:
-        self.path, self.wait_seconds = path, wait_seconds
+    def __init__(self, path: Path, wait_seconds: float, *, shared: bool = False) -> None:
+        self.path, self.wait_seconds, self.shared = path, wait_seconds, shared
         self._handle: IO[str] | None = None
 
     def __enter__(self) -> VenvLock:
@@ -304,10 +305,11 @@ class VenvLock:
             return self
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._handle = self.path.open("a")
+        mode = fcntl.LOCK_SH if self.shared else fcntl.LOCK_EX
         deadline = time.monotonic() + self.wait_seconds
         while time.monotonic() <= deadline:
             try:
-                fcntl.flock(self._handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(self._handle, mode | fcntl.LOCK_NB)
                 return self
             except BlockingIOError:
                 time.sleep(LOCK_POLL_SECONDS)
@@ -381,19 +383,59 @@ def _install(venv: Path, spec: Sequence[str], root: Path, cap: float, what: str)
         raise RunnerError(f"installing {what} failed:\n{result.stdout[-3000:]}")
 
 
+def venv_path(root: Path, owner: registry_lib.Suite, cache: Path) -> Path:
+    if owner.install is None:
+        raise RunnerError(f"suite {owner.name} has no install spec")
+    return cache / f"{owner.name}-{venv_key(root, owner)[:16]}"
+
+
+def _editable_fingerprint(root: Path, owner: registry_lib.Suite) -> str:
+    """Identify the checkout and package metadata the editable installs point at."""
+    install = owner.install
+    if install is None:
+        raise RunnerError(f"suite {owner.name} has no install spec")
+    digest = hashlib.sha256()
+    if not install.editable:
+        digest.update(b"no-editable")
+        return digest.hexdigest()
+    digest.update(str(root.resolve()).encode())
+    for package in install.editable:
+        base = root / package
+        digest.update(b"\0" + package.encode() + b"\0")
+        for name in ("pyproject.toml", "setup.py", "setup.cfg"):
+            path = base / name
+            digest.update(name.encode() + b"\0")
+            if path.is_file():
+                digest.update(path.read_bytes())
+            digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def finished_venv(root: Path, owner: registry_lib.Suite, cache: Path) -> Path | None:
+    """The owner's venv when it is built and its editable marker matches this checkout."""
+    venv = venv_path(root, owner, cache)
+    if not (venv / READY_MARKER).exists():
+        return None
+    try:
+        recorded = (venv / EDITABLE_MARKER).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return venv if recorded == _editable_fingerprint(root, owner) else None
+
+
 def ensure_venv(
     root: Path, owner: registry_lib.Suite, cache: Path, install_cap: float
 ) -> tuple[Path, float | None]:
     """The owner's venv, built if absent; the build time, or None when it was cached.
 
-    The caller holds the venv lock. Editable packages are re-installed on every
-    run (``--no-deps``, a second or two) because the cached venv is shared by
-    every checkout and must point at this one.
+    The caller holds the venv lock exclusively. Editable packages are re-pointed
+    only when this checkout, or its package metadata, differs from the marker
+    written by the last install.
     """
     install = owner.install
     if install is None:
         raise RunnerError(f"suite {owner.name} has no install spec")
-    venv = cache / f"{owner.name}-{venv_key(root, owner)[:16]}"
+    venv = venv_path(root, owner, cache)
     built: float | None = None
     if not (venv / READY_MARKER).exists():
         started = time.monotonic()
@@ -404,10 +446,22 @@ def ensure_venv(
             _install(venv, spec, root, install_cap, lock)
         (venv / READY_MARKER).write_text("ok\n", encoding="utf-8")
         built = time.monotonic() - started
-    for package in install.editable:
-        _install(
-            venv, ["--no-deps", "--no-build-isolation", "-e", package], root, install_cap, package
-        )
+    fingerprint = _editable_fingerprint(root, owner)
+    marker = venv / EDITABLE_MARKER
+    try:
+        current = marker.read_text(encoding="utf-8").strip()
+    except OSError:
+        current = None
+    if current != fingerprint:
+        for package in install.editable:
+            _install(
+                venv,
+                ["--no-deps", "--no-build-isolation", "-e", package],
+                root,
+                install_cap,
+                package,
+            )
+        marker.write_text(f"{fingerprint}\n", encoding="utf-8")
     return venv, built
 
 
@@ -852,16 +906,27 @@ def run_suite(
         result, details = _run_in(root, suite, python, files, options, suite_env)
     else:
         cache = Path(options.venv_root)
-        lock = VenvLock(cache / f"{owner.name}.lock", options.install_cap)
-        with lock:
-            venv, built = ensure_venv(root, owner, cache, options.install_cap)
-            venv_note = "venv cached" if built is None else f"venv built in {built:.0f}s"
-            suite_env = dict(env)
-            suite_env["VIRTUAL_ENV"] = str(venv)
-            suite_env["PATH"] = f"{venv / 'bin'}{os.pathsep}{env.get('PATH', '')}"
-            result, details = _run_in(
-                root, suite, str(venv_python(venv)), files, options, suite_env
-            )
+        lock_path = cache / f"{owner.name}.lock"
+        built: float | None = None
+        while True:
+            finished = finished_venv(root, owner, cache)
+            if finished is not None:
+                with VenvLock(lock_path, options.install_cap, shared=True):
+                    if finished_venv(root, owner, cache) != finished:
+                        continue
+                    venv = finished
+                    suite_env = dict(env)
+                    suite_env["VIRTUAL_ENV"] = str(venv)
+                    suite_env["PATH"] = f"{venv / 'bin'}{os.pathsep}{env.get('PATH', '')}"
+                    result, details = _run_in(
+                        root, suite, str(venv_python(venv)), files, options, suite_env
+                    )
+                break
+            with VenvLock(lock_path, options.install_cap):
+                _, build_time = ensure_venv(root, owner, cache, options.install_cap)
+                if build_time is not None:
+                    built = build_time
+        venv_note = "venv cached" if built is None else f"venv built in {built:.0f}s"
     result.seconds = time.monotonic() - started
     result.venv = venv_note
     if result.status == "failed":

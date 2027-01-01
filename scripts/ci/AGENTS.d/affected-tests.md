@@ -17,6 +17,10 @@ area: gates
 # Affected push tests
 
 - Runner: `run_affected_suites.py`; suite registry, locks, venv cache reused.
+- Venv cache: `.vmafx-ready` + `.vmafx-editable` marker (checkout resolve +
+  editable `pyproject.toml`/`setup.py`/`setup.cfg` bytes, or `no-editable`);
+  matching finished venv runs under shared `VenvLock`; build/re-point under
+  exclusive lock; marker mismatch re-points editable packages once.
 - `--focused`: changed tests; exact path/module tokens; unique tracked basenames;
   unique Python stems in static/literal dynamic imports; package imports ->
   `__init__.py`, uniqueness over package directories. Base tree + index paths
