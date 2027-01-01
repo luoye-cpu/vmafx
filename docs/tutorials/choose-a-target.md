@@ -29,16 +29,38 @@ set -euo pipefail
 REF=$1; W=$2; H=$3; P=$4
 TARGET=${TARGET:-90}
 lo=14; hi=44
-while [ "$lo" -lt "$hi" ]; do
-    mid=$(( (lo + hi + 1) / 2 ))
+
+score_crf() {
+    local crf=$1
     ffmpeg -loglevel error -y -f rawvideo -pix_fmt yuv420p -s "${W}x${H}" -r 24 \
-        -i "$REF" -c:v libx264 -crf "$mid" -x264-params keyint=48 enc-t.mp4
-    score=$(ffmpeg -loglevel info -i enc-t.mp4 -f rawvideo -pix_fmt yuv420p \
+        -i "$REF" -c:v libx264 -crf "$crf" -x264-params keyint=48 enc-t.mp4
+    ffmpeg -loglevel info -i enc-t.mp4 -f rawvideo -pix_fmt yuv420p \
         -s "${W}x${H}" -r 24 -i "$REF" \
         -lavfi "[0:v][1:v]vmafx=model=version=vmaf_v0.6.1" -f null - 2>&1 \
-        | grep -oP 'vmafx \S+ mean: \K[0-9.]+')
+        | python3 -c 'import re, sys; m = re.search(r"vmafx \S+ mean: ([0-9.]+)", sys.stdin.read()); print(m.group(1) if m else "")'
+}
+
+meets_target() {
+    python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) >= float(sys.argv[2]) else 1)" \
+        "$1" "$TARGET"
+}
+
+score=$(score_crf "$lo")
+echo "crf $lo -> $score"
+if [ -z "$score" ] || ! meets_target "$score"; then
+    echo "no CRF in $lo..$hi reaches target $TARGET" >&2
+    exit 1
+fi
+
+while [ "$lo" -lt "$hi" ]; do
+    mid=$(( (lo + hi + 1) / 2 ))
+    score=$(score_crf "$mid")
     echo "crf $mid -> $score"
-    if python3 -c "exit(0 if float('$score') >= float('$TARGET') else 1)"; then
+    if [ -z "$score" ]; then
+        echo "no vmafx score line for crf $mid" >&2
+        exit 1
+    fi
+    if meets_target "$score"; then
         lo=$mid
     else
         hi=$(( mid - 1 ))
@@ -66,8 +88,8 @@ ffmpeg -loglevel info -i encoded-target.mkv -f rawvideo -pix_fmt yuv420p \
 
 ## Read the result
 
-- The bisection is score-ordered, so it converges in about five probes —
-  each probe is one encode plus one score, seconds on this fixture.
+- The bisection is score-ordered, so it converges in about five or six probes
+  — each probe is one encode plus one score, seconds on this fixture.
 - The chosen CRF is only valid for **this source at this viewing condition**.
   A different resolution or a different model shifts every score; re-run the
   loop ([viewing assumptions](../reference/concepts.md#viewing-assumptions)).

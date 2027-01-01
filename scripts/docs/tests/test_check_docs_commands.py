@@ -165,6 +165,38 @@ def test_one_block_contains_one_logical_command(
     assert main([]) == EXIT_FAILURE
 
 
+def test_unclosed_marked_block_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(checker, "PAGES_DIRS", [tmp_path])
+    page = tmp_path / "bad.md"
+    page.write_text(
+        "# Bad\n\n<!-- run-check:first exec=cli -->\n```bash\nvmaf -r a -d b\n```\n\n"
+        "<!-- run-check:second exec=cli -->\n```bash\nvmaf -r a -d b\n",
+        encoding="utf-8",
+    )
+    assert main([]) == EXIT_FAILURE
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "vmaf --version && false",
+        "vmaf -r a -d b | cat",
+        "vmaf -r a -d b > out.json",
+        "vmaf -r a -d b; true",
+    ],
+)
+def test_shell_operators_fail_structural_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    monkeypatch.setattr(checker, "PAGES_DIRS", [tmp_path])
+    page = tmp_path / "bad.md"
+    page.write_text(
+        f"# Bad\n\n<!-- run-check:op exec=cli -->\n```bash\n{command}\n```\n",
+        encoding="utf-8",
+    )
+    assert main([]) == EXIT_FAILURE
+
+
 def test_ffmpeg_probe_separates_conversion_from_the_filter_build(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -223,6 +255,24 @@ def test_ffmpeg_probe_uses_documented_encoder_name(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(checker, "_safe_run", fake_run)
     assert checker._ffmpeg_probe(["ffmpeg", "-c:v", "libx265"])[0] is True
     assert calls == [["ffmpeg", "-hide_banner", "-h", "encoder=libx265"]]
+
+
+def test_ffmpeg_probe_rejects_unrecognized_encoder(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str], allowed: list[str]) -> types.SimpleNamespace:
+        calls.append(cmd)
+        return types.SimpleNamespace(
+            returncode=0,
+            stdout="",
+            stderr="Codec 'libx264' is not recognized by FFmpeg.\n",
+        )
+
+    monkeypatch.setattr(checker, "_safe_run", fake_run)
+    available, text = checker._ffmpeg_probe(["ffmpeg", "-c:v", "libx264"])
+    assert available is False
+    assert "not recognized" in text
+    assert calls == [["ffmpeg", "-hide_banner", "-h", "encoder=libx264"]]
 
 
 def test_execute_runs_cli_and_skips_ffmpeg(
@@ -284,7 +334,7 @@ def test_execute_fails_when_cli_blocks_have_no_binary(
     monkeypatch.setattr(
         checker, "_run_block", lambda block, binary: (block.exec_class == "ffmpeg", None)
     )
-    failures = checker._execute_blocks(types.SimpleNamespace(), blocks, None)
+    failures = checker._execute_blocks(argparse.Namespace(), blocks, None)
     assert any("no vmaf binary resolved" in failure for failure in failures)
 
 

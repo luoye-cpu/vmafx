@@ -8,9 +8,11 @@ the fixture pair, and you know how to read it.
 
 A CPU build of the `vmaf` binary ([getting started](../getting-started/index.md))
 and the fixture pair in `testdata/` — `ref_576x324_48f.yuv` (the reference)
-and `dis_576x324_48f.yuv` (the distorted one). Raw `.yuv` files carry no
-header, so the geometry travels on the command line: 576x324, 48 frames,
-yuv420p, 8-bit.
+and `dis_576x324_48f.yuv` (the distorted one). If you built it in-tree as
+`build/tools/vmaf`, add `build/tools` to `PATH`
+(`export PATH="$PWD/build/tools:$PATH"`) or call `./build/tools/vmaf` in
+place of `vmaf` below. Raw `.yuv` files carry no header, so the geometry
+travels on the command line: 576x324, 48 frames, yuv420p, 8-bit.
 
 ## Score the pair
 
@@ -40,7 +42,9 @@ print(d['pooled_metrics']['vmaf'])"
 ```
 
 The unmarked Python read-back block above is illustrative; the docs checker
-executes the marked scoring command and validates these recorded output values.
+executes the marked scoring command for exit status and structurally checks
+that quoted numbers here match a recorded snapshot value, but it does not
+compare your local `score.json` against them.
 
 The **mean** (94.32301) is the number most tools quote — it is the pooled
 VMAF score of the pair, and this exact value is recorded in

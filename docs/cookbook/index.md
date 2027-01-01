@@ -1,10 +1,12 @@
 <!-- markdownlint-disable MD013 MD046 MD060 -->
 # Cookbook
 
-Short, tested recipes for specific situations. Every command block tagged
-`run-check` is executed by the docs check
-(`scripts/docs/check_docs_commands.py`) against the fixture pair wherever its
-toolchain exists; numbers are only quoted where a recorded source pins them.
+Short, tested recipes for specific situations. Every page carries at least
+one command block tagged `run-check` (index pages and the hardware-gated
+two-GPU recipe are exempt). `scripts/docs/check_docs_commands.py` validates
+their structure by default and CI runs them with `--execute` against the
+fixture pair wherever the toolchain exists; numbers are only quoted where a
+recorded source pins them.
 
 The fixture pair is `testdata/ref_576x324_48f.yuv` /
 `testdata/dis_576x324_48f.yuv` (576x324, 48 frames, yuv420p, 8-bit), scored

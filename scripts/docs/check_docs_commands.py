@@ -59,6 +59,7 @@ FENCE_OPEN_RE = re.compile(r"^```(?:bash|shell|sh)\s*$")
 FENCE_CLOSE_RE = re.compile(r"^```\s*$")
 NUMBER_RE = re.compile(r"\b\d+\.\d{3,}\b")
 FILTER_FLAGS = ("-lavfi", "-filter_complex", "-vf")
+SHELL_OPERATOR_CHARS = "();<>|&"
 EXECUTION_CWD: ContextVar[Path | None] = ContextVar("execution_cwd", default=None)
 
 # Pages that deliberately carry no executable block (index pages, and
@@ -116,13 +117,19 @@ def snapshot_numbers() -> set[str]:
     return numbers
 
 
-def parse_blocks(pages: list[tuple[str, str]]) -> list[Block]:
-    """Collect run-check blocks across the tutorial and cookbook pages."""
+def parse_blocks(pages: list[tuple[str, str]], failures: list[str] | None = None) -> list[Block]:
+    """Collect run-check blocks across the tutorial and cookbook pages.
+
+    When ``failures`` is supplied, an opened run-check fence that reaches the
+    end of its page without a closing fence is reported there instead of being
+    silently dropped.
+    """
     blocks: list[Block] = []
     for page_rel, text in pages:
         current: Block | None = None
         in_fence = False
         opening_line = -1
+        marker_line = -1
         lines = text.splitlines()
         for line_number, line in enumerate(lines):
             if not in_fence:
@@ -134,6 +141,7 @@ def parse_blocks(pages: list[tuple[str, str]]) -> list[Block]:
                     ):
                         current = Block(marker.group(1), marker.group(2), "", page_rel)
                         opening_line = line_number + 1
+                        marker_line = line_number + 1
                         in_fence = True
                     continue
             if current is None:
@@ -150,6 +158,11 @@ def parse_blocks(pages: list[tuple[str, str]]) -> list[Block]:
                     in_fence = False
                 elif line.strip():
                     current = current._replace(command=current.command + line + "\n")
+        if current is not None and failures is not None:
+            failures.append(
+                f"{page_rel}:{marker_line}: run-check block '{current.block_id}' "
+                "is not closed before end of page"
+            )
     return blocks
 
 
@@ -173,9 +186,22 @@ def _join_command(block: Block) -> list[str]:
             "put each command in its own block"
         )
     try:
-        return shlex.split(" ".join(logical_lines), comments=True, posix=True)
+        lexer = shlex.shlex(
+            " ".join(logical_lines), posix=True, punctuation_chars=SHELL_OPERATOR_CHARS
+        )
+        lexer.whitespace_split = True
+        lexer.commenters = "#"
+        argv = list(lexer)
     except ValueError as exc:
         raise ValueError(f"cannot parse run-check block {block.block_id}: {exc}") from exc
+    operators = [token for token in argv if token and set(token) <= set(SHELL_OPERATOR_CHARS)]
+    if operators:
+        raise ValueError(
+            f"run-check block {block.block_id} contains shell operator "
+            f"'{operators[0]}'; put each command in its own block without "
+            "separators, pipes, or redirections"
+        )
+    return argv
 
 
 def _number_scan_text(text: str) -> str:
@@ -202,7 +228,7 @@ def _marker_failures(page_rel: str, text: str) -> list[str]:
 
 def structural_failures(pages: list[tuple[str, str]], allowed_numbers: set[str]) -> list[str]:
     failures: list[str] = []
-    blocks = parse_blocks(pages)
+    blocks = parse_blocks(pages, failures)
     seen: dict[str, str] = {}
     page_block_counts: dict[str, int] = {}
     for block in blocks:
@@ -311,7 +337,10 @@ def _ffmpeg_probe(argv: list[str]) -> tuple[bool, str]:
     text = (result.stdout or "") + (result.stderr or "")
     if result.returncode != 0:
         return False, text
-    if filter_spec and "Unknown filter" in text:
+    lowered = text.lower()
+    if filter_spec and "unknown filter" in lowered:
+        return False, text
+    if encoder_name and ("is not recognized by ffmpeg" in lowered or "unknown encoder" in lowered):
         return False, text
     return True, text
 
@@ -320,6 +349,7 @@ def _prepare_block(
     block: Block, cli_binary: str | None
 ) -> tuple[list[str] | None, list[str], bool, str | None]:
     """Resolve the argv, allowed executables, score expectation and early failure."""
+    parse_failure: str | None
     try:
         argv = _join_command(block)
     except ValueError as exc:
@@ -401,7 +431,12 @@ def _execute_blocks(
             try:
                 (workspace / "testdata").symlink_to(ROOT / "testdata", target_is_directory=True)
             except OSError:
-                shutil.copytree(ROOT / "testdata", workspace / "testdata")
+                target = workspace / "testdata"
+                if target.is_symlink():
+                    target.unlink()
+                elif target.exists():
+                    shutil.rmtree(target)
+                shutil.copytree(ROOT / "testdata", target)
             execution_token = EXECUTION_CWD.set(workspace)
             for block in blocks:
                 ran, failure = _run_block(block, cli_binary)

@@ -17,10 +17,17 @@ exit non-zero on failure.
 # gate.sh DISTORTED REF W H P FLOOR — exit 1 when the score is under FLOOR
 set -euo pipefail
 DIS=$1; REF=$2; W=$3; H=$4; P=$5; FLOOR=$6
-ffmpeg -loglevel error -i "$DIS" -f rawvideo -pix_fmt yuv420p \
+rm -f gate.json gate.log
+ffmpeg -loglevel warning -i "$DIS" -f rawvideo -pix_fmt yuv420p \
     -s "${W}x${H}" -r 24 -i "$REF" \
     -lavfi "[0:v][1:v]vmafx=model=version=vmaf_v0.6.1:log_fmt=json:log_path=gate.json" \
-    -f null -
+    -f null - 2> gate.log || { cat gate.log >&2; echo "QUALITY GATE FAILED: scoring failed"; exit 1; }
+if grep -q 'no reference frame' gate.log; then
+    cat gate.log >&2
+    echo "QUALITY GATE FAILED: distorted frames were not all paired"
+    exit 1
+fi
+[ -s gate.json ] || { echo "QUALITY GATE FAILED: no report written"; exit 1; }
 score=$(python3 -c "import json; print(json.load(open('gate.json'))['pooled_metrics']['vmaf']['mean'])")
 echo "pooled vmaf: $score (floor $FLOOR)"
 python3 -c "exit(0 if float('$score') >= float('$FLOOR') else 1)" \

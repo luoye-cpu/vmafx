@@ -7,10 +7,13 @@ every frame with the wrong reference and the number drops for no reason.
 
 ## The flags
 
-`--frame_skip_ref N` and `--frame_skip_dist N` skip the first N frames of
-each input; `--frame_cnt N` caps how many frames are scored after the skip.
-Skip exactly the offset on the late stream and cap both to the common
-length.
+`--frame_skip_ref N` skips the first N reference frames, and
+`--frame_skip_dist N` the first N distorted frames; `--frame_cnt N` caps how
+many frames are scored after the skip. When the distorted stream starts N
+frames late (its frame 0 equals reference frame N), skip the reference's
+leading frames with `--frame_skip_ref N`. When the distorted stream has N
+extra leading frames (the reference starts late), use `--frame_skip_dist N`.
+Cap both inputs at the common length.
 
 ## Measure the offset first
 
@@ -45,9 +48,10 @@ print('skip 4:', json.load(open('offset4.json'))['pooled_metrics']['vmaf']['mean
   **89.597908** and min **84.807469**. `--frame_skip_dist` skips distorted
   frames only, so `offset-four` pairs reference frame *i* with distorted frame
   *i+4* and demonstrates the cost of a wrong skip.
-- On a real late stream, the correct skip produces the highest score; skipping
-  past the true offset misaligns in the other direction and the score falls
-  again. Look for that peak, not a plateau.
+- On a real late stream, `--frame_skip_ref` at the true offset produces the
+  highest score; `--frame_skip_dist` on that same stream moves the pairing
+  further out of phase. Skipping past the true offset misaligns in the other
+  direction and the score falls again. Look for that peak, not a plateau.
 - In FFmpeg, alignment is timestamps, not frame counts: `setpts=PTS-STARTPTS`
   and `trim` do this job inside a filter graph
   ([frame alignment](../reference/glossary.md#frame-alignment),

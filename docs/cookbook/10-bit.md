@@ -5,10 +5,10 @@
 10-bit, which the v1 models prefer for banding accuracy).
 
 The flag pair is `--pixel_format 420 --bitdepth 10` (short forms `-p 420 -b
-10`); the `-b` value is what changes against the 8-bit tutorial. The engine
-reads each sample as 10 little-endian bits, so the file must really be
-10-bit — scoring 8-bit bytes as 10-bit halves the frame and corrupts every
-number.
+10`); the `-b` value is what changes against the 8-bit tutorial. Each sample
+is stored in a little-endian 16-bit word (two bytes, low 10 bits significant)
+as in `yuv420p10le`, so the file must really carry 10-bit samples — scoring
+8-bit bytes as 10-bit halves the frame and corrupts every number.
 
 ## Convert the fixture pair to 10-bit
 

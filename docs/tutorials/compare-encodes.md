@@ -6,8 +6,10 @@ two ways, and a one-line rule for reading the comparison.
 
 ## What you need
 
-Tutorial 1's setup, plus FFmpeg with `libx264` (any distribution build has
-it) to produce the two encodes. The reference is raw YUV, so the encode
+Tutorial 1's setup, plus an FFmpeg that carries the `vmafx` filter for
+scoring (see the [patched FFmpeg build instructions](../usage/ffmpeg.md)) and
+`libx264` for the encodes; a stock FFmpeg with `libx264` can encode but
+cannot run the `vmafx` filter. The reference is raw YUV, so the encode
 commands carry its geometry too.
 
 ## Encode the reference twice

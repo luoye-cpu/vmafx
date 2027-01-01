@@ -20,28 +20,29 @@ cp testdata/dis_576x324_48f.yuv pairs/r576.dis.yuv
 
 ```bash
 #!/usr/bin/env bash
-# batch.sh PAIRS_DIR W H P — one JSON report per pair under reports/
+# batch.sh PAIRS_DIR W H P OUT — one JSON report per pair under OUT/
 set -euo pipefail
-DIR=$1; W=$2; H=$3; P=$4
-mkdir -p reports
+DIR=$1; W=$2; H=$3; P=$4; OUT=$5
+mkdir -p "$OUT"
 for ref in "$DIR"/*.ref.yuv; do
     case=$(basename "$ref" .ref.yuv)
     vmaf -r "$ref" -d "$DIR/$case.dis.yuv" \
         -w "$W" -h "$H" -p "$P" -b 8 \
         -m version=vmaf_v0.6.1 --backend cpu \
-        --json -o "reports/$case.json"
+        --json -o "$OUT/$case.json"
 done
-python3 - <<'EOF'
-import json, glob
-for path in sorted(glob.glob("reports/*.json")):
+python3 - "$OUT" <<'EOF'
+import json, glob, sys
+for path in sorted(glob.glob(sys.argv[1] + "/*.json")):
     mean = json.load(open(path))["pooled_metrics"]["vmaf"]["mean"]
     print(f"{path}: {mean:.6f}")
 EOF
 ```
 
-`bash batch.sh pairs 576 324 420` prints one mean per case. For a second
-geometry, build a second `pairs` tree and pass its `W H P` — do not mix
-resolutions in one invocation.
+`bash batch.sh pairs 576 324 420 reports-r576` prints one mean per case
+under `reports-r576/`. For a second geometry, build a second `pairs` tree and
+pass a different output directory — do not mix resolutions in one invocation
+or reuse a report directory across batches.
 
 Score one pair directly to confirm the toolchain before the loop:
 
