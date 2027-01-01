@@ -75,7 +75,7 @@ YAML and requires exactly one top-level declaration (duplicates counted
 through `yaml.compose`). It rejects any job or step `COSIGN_VERSION` override,
 flow mappings and quoted keys included. Each installer step's input must match
 the exact expression. The repository has 23 steps across ten workflows.
-Fixture: `tests/test_cosign_version_single_source.py` (16 tests).
+Fixture: `tests/test_cosign_version_single_source.py` (19 tests).
 Renovate: one `custom.regex` manager reads `build-config.env` plus every
 workflow mirror, so one bump moves both. New workflow or input -> widen both,
 same commit.

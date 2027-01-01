@@ -544,7 +544,8 @@ def check_rust_pins(root: Path, rust_want: str | None) -> list[str]:
 
 NODE_VERSION_RE = re.compile(r"node-version:[ \t]*['\"]?([0-9][0-9.]*)['\"]?")
 COSIGN_RELEASE_EXPRESSION_RE = re.compile(r"v\$\{\{\s*env\.COSIGN_VERSION\s*\}\}")
-COSIGN_ENV_WRITE_RE = re.compile(r"\bCOSIGN_VERSION=")
+# GITHUB_ENV takes NAME=value and the multi-line NAME<<DELIMITER form.
+COSIGN_ENV_WRITE_RE = re.compile(r"\bCOSIGN_VERSION(?:=|<<)")
 NODE_PRECOMMIT_RE = re.compile(
     r"^default_language_version:[ \t]*\n(?:[ \t]+.*\n)*?[ \t]+node:[ \t]*['\"]?([^'\"\s]+)['\"]?",
     re.MULTILINE,
@@ -685,7 +686,8 @@ def check_cosign_pins(root: Path, cosign_want: str | None) -> list[str]:
     `cosign-release:` input must be `v${{ env.COSIGN_VERSION }}`. The workflow
     is parsed as YAML so flow mappings, quoted keys and a trailing comment on a
     literal input resolve the way GitHub reads them. Duplicate top-level keys
-    are actionlint's job; this scan covers `.github/workflows/*.yml` only.
+    are actionlint's job; this scan covers `.yml` and `.yaml` in
+    `.github/workflows`, the two extensions GitHub loads.
     """
     if not cosign_want:
         return ["build-config.env defines no COSIGN_VERSION"]
@@ -693,7 +695,7 @@ def check_cosign_pins(root: Path, cosign_want: str | None) -> list[str]:
     if not workflows.is_dir():
         return []
     problems: list[str] = []
-    for path in sorted(workflows.glob("*.yml")):
+    for path in sorted(workflows.glob("*.y*ml")):
         text = path.read_text(encoding="utf-8")
         rel = path.relative_to(root)
         try:
