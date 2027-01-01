@@ -165,6 +165,27 @@ def parse_blocks(pages: list[tuple[str, str]], failures: list[str] | None = None
     return blocks
 
 
+def _first_unquoted_operator(command: str) -> str | None:
+    """Return the first shell operator character outside quotes, or None."""
+    quote: str | None = None
+    escaped = False
+    for char in command:
+        if escaped:
+            escaped = False
+        elif char == "\\" and quote != "'":
+            escaped = True
+        elif quote is not None:
+            if char == quote:
+                quote = None
+        elif char in ("'", '"'):
+            quote = char
+        elif char == "#":
+            break
+        elif char in SHELL_OPERATOR_CHARS:
+            return char
+    return None
+
+
 def _join_command(block: Block) -> list[str]:
     """Split a documented block as a shell would: quotes group one argument,
     backslash-newline continues the line, and an unquoted `#` starts a comment."""
@@ -184,23 +205,21 @@ def _join_command(block: Block) -> list[str]:
             f"run-check block {block.block_id} contains more than one logical line; "
             "put each command in its own block"
         )
-    try:
-        lexer = shlex.shlex(
-            " ".join(logical_lines), posix=True, punctuation_chars=SHELL_OPERATOR_CHARS
-        )
-        lexer.whitespace_split = True
-        lexer.commenters = "#"
-        argv = list(lexer)
-    except ValueError as exc:
-        raise ValueError(f"cannot parse run-check block {block.block_id}: {exc}") from exc
-    operators = [token for token in argv if token and set(token) <= set(SHELL_OPERATOR_CHARS)]
-    if operators:
+    command_text = " ".join(logical_lines)
+    operator = _first_unquoted_operator(command_text)
+    if operator is not None:
         raise ValueError(
             f"run-check block {block.block_id} contains shell operator "
-            f"'{operators[0]}'; put each command in its own block without "
+            f"'{operator}'; put each command in its own block without "
             "separators, pipes, or redirections"
         )
-    return argv
+    try:
+        lexer = shlex.shlex(command_text, posix=True, punctuation_chars=SHELL_OPERATOR_CHARS)
+        lexer.whitespace_split = True
+        lexer.commenters = "#"
+        return list(lexer)
+    except ValueError as exc:
+        raise ValueError(f"cannot parse run-check block {block.block_id}: {exc}") from exc
 
 
 def _number_scan_text(text: str) -> str:

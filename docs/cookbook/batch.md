@@ -32,8 +32,9 @@ for ref in "$DIR"/*.ref.yuv; do
         --json -o "$OUT/$case.json"
 done
 python3 - "$OUT" <<'EOF'
-import json, glob, sys
-for path in sorted(glob.glob(sys.argv[1] + "/*.json")):
+import json, sys
+from pathlib import Path
+for path in sorted(Path(sys.argv[1]).glob("*.json")):
     mean = json.load(open(path))["pooled_metrics"]["vmaf"]["mean"]
     print(f"{path}: {mean:.6f}")
 EOF

@@ -198,6 +198,18 @@ def test_shell_operators_fail_structural_validation(
     assert main([]) == EXIT_FAILURE
 
 
+def test_quoted_operator_character_is_a_literal_argument(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(checker, "PAGES_DIRS", [tmp_path])
+    page = tmp_path / "quoted.md"
+    page.write_text(
+        '# Quoted\n\n<!-- run-check:op exec=cli -->\n```bash\nvmaf -r a -d b -o "&"\n```\n',
+        encoding="utf-8",
+    )
+    assert main([]) == EXIT_SUCCESS
+
+
 def test_ffmpeg_probe_separates_conversion_from_the_filter_build(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

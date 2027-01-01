@@ -19,9 +19,9 @@ Produce CRF 18…30 in steps and score each as it lands:
 set -euo pipefail
 REF=$1; W=$2; H=$3; P=$4
 for crf in 18 22 26 30; do
-    ffmpeg -loglevel error -y -f rawvideo -pix_fmt yuv420p -s "${W}x${H}" -r 24 \
+    ffmpeg -loglevel error -y -f rawvideo -pix_fmt "yuv${P}p" -s "${W}x${H}" -r 24 \
         -i "$REF" -c:v libx264 -crf "$crf" -x264-params keyint=48 "live-$crf.mkv"
-    score=$(ffmpeg -loglevel info -i "live-$crf.mkv" -f rawvideo -pix_fmt yuv420p \
+    score=$(ffmpeg -loglevel info -i "live-$crf.mkv" -f rawvideo -pix_fmt "yuv${P}p" \
         -s "${W}x${H}" -r 24 -i "$REF" \
         -lavfi "[0:v][1:v]vmafx=model=version=vmaf_v0.6.1" -f null - 2>&1 \
         | python3 -c 'import re, sys; m = re.search(r"vmafx \S+ mean: ([0-9.]+)", sys.stdin.read()); print(m.group(1) if m else "")')

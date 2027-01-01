@@ -33,9 +33,9 @@ lo=14; hi=44
 score_crf() {
     local crf=$1
     rm -f enc-t.mp4
-    ffmpeg -loglevel error -y -f rawvideo -pix_fmt yuv420p -s "${W}x${H}" -r 24 \
+    ffmpeg -loglevel error -y -f rawvideo -pix_fmt "yuv${P}p" -s "${W}x${H}" -r 24 \
         -i "$REF" -c:v libx264 -crf "$crf" -x264-params keyint=48 enc-t.mp4 || return 1
-    ffmpeg -loglevel info -i enc-t.mp4 -f rawvideo -pix_fmt yuv420p \
+    ffmpeg -loglevel info -i enc-t.mp4 -f rawvideo -pix_fmt "yuv${P}p" \
         -s "${W}x${H}" -r 24 -i "$REF" \
         -lavfi "[0:v][1:v]vmafx=model=version=vmaf_v0.6.1" -f null - 2>&1 \
         | python3 -c 'import re, sys; m = re.search(r"vmafx \S+ mean: ([0-9.]+)", sys.stdin.read()); print(m.group(1) if m else "")'

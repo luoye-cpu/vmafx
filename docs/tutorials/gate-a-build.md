@@ -14,17 +14,17 @@ exit non-zero on failure.
 
 ```bash
 #!/usr/bin/env bash
-# gate.sh DISTORTED REF W H P FLOOR — exit 1 when the score is under FLOOR
+# gate.sh DISTORTED REF W H P FLOOR [FPS] — exit 1 when the score is under FLOOR
 set -euo pipefail
-DIS=$1; REF=$2; W=$3; H=$4; P=$5; FLOOR=$6
+DIS=$1; REF=$2; W=$3; H=$4; P=$5; FLOOR=$6; FPS=${7:-24}
 rm -f gate.json gate.log
 ffmpeg -loglevel warning -i "$DIS" -f rawvideo -pix_fmt "yuv${P}p" \
-    -s "${W}x${H}" -r 24 -i "$REF" \
+    -s "${W}x${H}" -r "$FPS" -i "$REF" \
     -lavfi "[0:v][1:v]vmafx=model=version=vmaf_v0.6.1:log_fmt=json:log_path=gate.json" \
     -f null - 2> gate.log || { cat gate.log >&2; echo "QUALITY GATE FAILED: scoring failed"; exit 1; }
-if grep -q 'no reference frame' gate.log; then
+if grep -q -e 'no reference frame' -e 'half a frame apart' gate.log; then
     cat gate.log >&2
-    echo "QUALITY GATE FAILED: distorted frames were not all paired"
+    echo "QUALITY GATE FAILED: distorted frames were not all paired (missing or mistimed)"
     exit 1
 fi
 [ -s gate.json ] || { echo "QUALITY GATE FAILED: no report written"; exit 1; }
@@ -44,15 +44,18 @@ python3 -c "exit(0 if float('$score') >= float('$FLOOR') else 1)" \
 echo "QUALITY GATE PASSED"
 ```
 
-`bash gate.sh encoded-hi.mkv testdata/ref_576x324_48f.yuv 576 324 420 90`
+`bash gate.sh encoded-hi.mkv testdata/ref_576x324_48f.yuv 576 324 420 90 24`
 prints the score and the verdict. Tutorial 2's `encoded-hi.mkv` passes a 90
 floor; `encoded-lo.mkv` is the interesting case — lower the floor or expect
 the gate to refuse it.
 
 The script also compares the number of frames recorded in `gate.json` with the
-reference frame count and exits 1 on a mismatch. A truncated encode would
-otherwise score only the frames it still has and pass the floor without a
-warning from the filter.
+reference frame count and exits 1 on a mismatch, and it refuses frames the
+filter could not pair because their timestamps differ by more than half a
+frame. The optional seventh argument is the encode frame rate (default 24);
+pass the same rate you encoded at so the raw reference is read at that pace.
+A truncated encode would otherwise score only the frames it still has and pass
+the floor without a warning from the filter.
 
 ## Gate the fixture pair itself
 
@@ -65,6 +68,12 @@ snapshot, every number from this machine is suspect:
 vmaf -r testdata/ref_576x324_48f.yuv -d testdata/dis_576x324_48f.yuv \
     -w 576 -h 324 -p 420 -b 8 -m version=vmaf_v0.6.1 --backend cpu \
     --json -o t4-score.json
+```
+
+Read the pooled mean from the report:
+
+```bash
+python3 -c "import json; print(json.load(open('t4-score.json'))['pooled_metrics']['vmaf']['mean'])"
 ```
 
 ```text
