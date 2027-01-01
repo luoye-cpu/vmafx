@@ -171,13 +171,22 @@ class GitError(RuntimeError):
     """A git invocation the analysis cannot proceed without has failed."""
 
 
+class GitOutput(NamedTuple):
+    """Decoded result of one git invocation."""
+
+    args: Any
+    returncode: int
+    stdout: str
+    stderr: str
+
+
 class Repo:
     """Read-only git accessor rooted at one working tree."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
 
-    def run(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    def run(self, *args: str, check: bool = True) -> GitOutput:
         """Invoke git with a fixed argv (never a shell) and return the result."""
         try:
             proc = subprocess.run(  # noqa: S603 -- fixed argv list, no shell, no user string splicing
@@ -198,7 +207,7 @@ class Repo:
         stderr = proc.stderr.decode("utf-8", errors="surrogateescape")
         if check and proc.returncode != 0:
             raise GitError(f"git {' '.join(args)} failed ({proc.returncode}): {stderr.strip()}")
-        return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
+        return GitOutput(proc.args, proc.returncode, stdout, stderr)
 
     def out(self, *args: str) -> str:
         return self.run(*args).stdout
@@ -233,6 +242,19 @@ def is_evidence(line: str) -> bool:
     return len(stripped) >= MIN_EVIDENCE_LEN and any(ch.isalnum() for ch in stripped)
 
 
+def is_marker_line(line: str, path: str) -> bool:
+    """True when *line* is a generator marker rather than handwritten prose."""
+    spec = GENERATED_BLOCKS.get(path)
+    if spec is None:
+        return False
+    return bool(spec.start.search(line) or spec.end in line or END_MARKER_LINE.match(line.strip()))
+
+
+def is_prose_evidence(line: str, path: str) -> bool:
+    """True for handwritten-prose evidence, excluding generator marker lines."""
+    return is_evidence(line) and not is_marker_line(line, path)
+
+
 def block_markers(lines: list[str], spec: BlockSpec) -> list[tuple[int, str]]:
     """Return the 1-based marker lines of a page as ``(line, kind)``.
 
@@ -243,12 +265,16 @@ def block_markers(lines: list[str], spec: BlockSpec) -> list[tuple[int, str]]:
     """
     markers: list[tuple[int, str]] = []
     started = False
+    opened = False
     for number, line in enumerate(lines, start=1):
-        if spec.start.search(line) and not (spec.single and started):
+        if spec.start.search(line) and not (spec.single and started and not opened):
             started = True
+            opened = True
             markers.append((number, "start"))
         elif spec.end in line:
             markers.append((number, "end" if line.strip() == spec.end else "inline-end"))
+            if opened:
+                opened = False
         elif other := END_MARKER_LINE.match(line.strip()):
             own = other.group(1) == spec.family
             markers.append((number, "loose-end" if own else "foreign-end"))
@@ -660,7 +686,9 @@ def _rewind_costs(
     the lines it takes may all be generated rows; the reset is still a loss when
     it brings back prose the target had deleted.
     """
-    added, removed = (any(is_evidence(line) for line in side.get(path, ())) for side in effect)
+    added, removed = (
+        any(is_prose_evidence(line, path) for line in side.get(path, ())) for side in effect
+    )
     if removed or not added or path not in GENERATED_BLOCK_PATHS:
         return removed
     _added, whole_removed = diff_pair(repo, base, merged)
@@ -761,15 +789,19 @@ def undone_prose(
         return found
     known = {sha for sha, _live, _deleted in found}
     prose = {
-        sha: {line for line in (*added, *removed) if is_evidence(line)}
+        sha: {line for line in (*added, *removed) if is_prose_evidence(line, path)}
         for sha, added, removed in commit_diffs(repo, base, path, window)
     }
+    base_prose = prose_lines_at(repo, base, path)
+    merged_prose = prose_lines_at(repo, merged, path)
     whole_page = diff_pair(repo, base, merged)
     for sha, live, deleted in undone_commits(
         repo, base, path, whole_page, window, skip_generated=False
     ):
-        if sha not in known and prose[sha] & (live | deleted):
-            found.append((sha, live & prose[sha], deleted & prose[sha]))
+        live_prose = live & base_prose & prose[sha]
+        deleted_prose = deleted & merged_prose & prose[sha]
+        if sha not in known and (live_prose or deleted_prose):
+            found.append((sha, live_prose, deleted_prose))
     return found
 
 
