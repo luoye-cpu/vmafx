@@ -169,17 +169,18 @@ class Measurement:
         def counts(key: str) -> dict[str, int]:
             return {str(path): int(count) for path, count in data.get(key, {}).items()}
 
-        sources = [str(path) for path in data.get("measured_sources", [])]
-        if "measured_sources" in data:
-            stored_tus = data.get("tus")
-            if (
-                not isinstance(stored_tus, int)
-                or isinstance(stored_tus, bool)
-                or stored_tus != len(sources)
-            ):
-                raise ValueError(
-                    f"baseline tus {stored_tus!r} does not match {len(sources)} measured_sources"
-                )
+        if "measured_sources" not in data:
+            raise ValueError("baseline is missing measured_sources")
+        sources = [str(path) for path in data["measured_sources"]]
+        stored_tus = data.get("tus")
+        if (
+            not isinstance(stored_tus, int)
+            or isinstance(stored_tus, bool)
+            or stored_tus != len(sources)
+        ):
+            raise ValueError(
+                f"baseline tus {stored_tus!r} does not match {len(sources)} measured_sources"
+            )
         return cls(
             lane=str(data.get("lane", "")),
             sources=sources,
@@ -670,8 +671,6 @@ def record_measured_sources(
     enters it, so the coverage check (follow-up pull request) sees
     it without a full rewrite.
     """
-    if "measured_sources" not in original:
-        return
     known = set(original["measured_sources"])
     added = sorted(wanted - known)
     if added:

@@ -416,6 +416,8 @@ class Compare(unittest.TestCase):
             ratchet.Measurement.from_json(
                 {"schema": 1, "lane": "cpu", "tus": 2, "measured_sources": ["a.c"]}
             )
+        with self.assertRaisesRegex(ValueError, "measured_sources"):
+            ratchet.Measurement.from_json({"schema": 1, "lane": "cpu", "tus": 2})
 
     def test_every_checked_in_baseline_counts_its_measured_sources(self) -> None:
         baselines = sorted((HERE.parent).glob("tidy-baseline-*.json"))
