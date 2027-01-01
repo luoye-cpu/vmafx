@@ -684,6 +684,14 @@ class SilentRevertGateTest(unittest.TestCase):
     def test_quote_in_filename_is_reported_by_all_shapes(self) -> None:
         self.assert_all_shapes_report('qu"ote.c')
 
+    @unittest.skipIf(os.name == "nt", "Windows forbids newlines in file names")
+    def test_newline_filename_rewind_is_reported(self) -> None:
+        filename = "line\nbreak.c"
+        result = self.reverse_hunk_fixture(filename)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Silent revert (rewind)::line\\nbreak.c:", result.stdout)
+        self.assertIn("Silent revert (reverse-hunk)::line\\nbreak.c:", result.stdout)
+
     def rename_fixture(self, steps: str, names: tuple[str, str] = ("old.c", "new.c")) -> None:
         """Play *steps* on two branches: upper case on the target, lower case on the branch.
 
@@ -849,6 +857,58 @@ class DiffHeaderParsingTest(unittest.TestCase):
             with self.subTest(message=message):
                 with self.assertRaisesRegex(self.gate.DiffHeaderError, message):
                     self.gate.parse_diff(diff)
+
+    def test_parse_diff_counts_removed_marker_looking_lines_as_content(self) -> None:
+        diff = (
+            "diff --git a/foo.c b/foo.c\n"
+            "--- a/foo.c\n"
+            "+++ b/foo.c\n"
+            "@@ -1 +1 @@\n"
+            "--- removed line long enough\n"
+            "+++ added line long enough\n"
+        )
+        added, removed = self.gate.parse_diff(diff)
+        self.assertEqual(added["foo.c"]["++ added line long enough"], 1)
+        self.assertEqual(removed["foo.c"]["-- removed line long enough"], 1)
+
+    def test_printable_escapes_line_breaks_in_annotations(self) -> None:
+        self.assertEqual(self.gate.printable("a\r\nb\rc\nd\udcff"), "a\\r\\nb\\rc\\nd\\xff")
+
+    def test_history_blobs_queries_newline_paths_with_nul_framing(self) -> None:
+        rev = "a" * 40
+        blob = "b" * 40
+        repo = mock.Mock(root=Path())
+        repo.out.return_value = rev + "\n"
+        proc = subprocess.CompletedProcess(
+            args=["git", "cat-file"], returncode=0, stdout=blob.encode() + b"\0", stderr=b""
+        )
+        with mock.patch.object(self.gate.subprocess, "run", return_value=proc) as run:
+            seen = self.gate.history_blobs(repo, "master", "line\nbreak.c", 40)
+        self.assertEqual(seen, {blob: rev})
+        command = run.call_args.args[0]
+        self.assertIn("-Z", command)
+        self.assertEqual(run.call_args.kwargs["input"], rev.encode() + b":line\nbreak.c\0")
+        self.assertFalse(run.call_args.kwargs["text"])
+        self.assertIn("--literal-pathspecs", repo.out.call_args.args)
+
+    def test_history_queries_use_literal_pathspecs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            git(repo, "init", "-q", "-b", "master")
+            (repo / "x[1].c").write_text(STALE, encoding="utf-8")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-q", "-m", "feat(core): add root file")
+            (repo / "x1.c").write_text("int sibling_only(void) { return 1; }\n", encoding="utf-8")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-q", "-m", "feat(core): add sibling file")
+            sibling = git(repo, "rev-parse", "HEAD").stdout.strip()
+            self.assertTrue(sibling)
+            gate_repo = self.gate.Repo(repo)
+            blobs = self.gate.history_blobs(gate_repo, "HEAD", "x[1].c", 40)
+            self.assertNotIn(sibling, blobs.values())
+            diffs = self.gate.commit_diffs(gate_repo, "HEAD", "x[1].c", 40)
+            added = {line for _sha, lines, _removed in diffs for line in lines}
+            self.assertNotIn("int sibling_only(void) { return 1; }", added)
 
     def test_unreadable_diff_header_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
