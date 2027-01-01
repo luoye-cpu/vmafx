@@ -56,4 +56,4 @@ side only: unequal sides hide real reverts. `undone_prose()` reads both pages
 twice, without and with rows; second read keeps what filter alone hides (repair
 plus undo, one prose line plus rows). Rows alone never a finding.
 
-Regression: `python3 scripts/ci/tests/test_check_silent_revert.py` (60 tests).
+Regression: `python3 scripts/ci/tests/test_check_silent_revert.py` (61 tests).

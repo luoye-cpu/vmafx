@@ -963,6 +963,33 @@ Hand-written prose.
         self.assertIn("Remaining handwritten sentence.", result.stdout)
         self.assertNotIn("Moved generated sentence.", result.stdout)
 
+    def test_prose_mentioning_an_end_marker_is_still_evidence(self) -> None:
+        """A handwritten line quoting an end marker remains prose evidence."""
+        marker_line = "Use `<!-- credits:end -->` to close the block."
+        old = credits_page(
+            "1 entries. By kind: code 1.",
+            "| row-zero |",
+            "Original prose.\n",
+        )
+        self.write("docs/credits.md", old)
+        self.commit("docs: seed the credits page")
+        self.write(
+            "docs/credits.md",
+            credits_page(
+                "1 entries. By kind: code 1.",
+                "| row-zero |",
+                f"Original prose.\n{marker_line}\n",
+            ),
+        )
+        base = self.commit("docs: add prose that quotes the end marker")
+        git(self.repo, "checkout", "-q", "-b", "feature", base)
+        self.write("docs/credits.md", old)
+        head = self.commit("docs: restore the page without the quote")
+
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("rewind", result.stdout)
+
     def test_nested_hardware_marker_while_open_fails_closed(self) -> None:
         """A second start inside the hardware page's open first block is malformed."""
         self.write("README.md", "# fixture\n")

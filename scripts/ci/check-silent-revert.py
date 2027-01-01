@@ -247,7 +247,10 @@ def is_marker_line(line: str, path: str) -> bool:
     spec = GENERATED_BLOCKS.get(path)
     if spec is None:
         return False
-    return bool(spec.start.search(line) or spec.end in line or END_MARKER_LINE.match(line.strip()))
+    stripped = line.strip()
+    return bool(
+        stripped == spec.end or spec.start.fullmatch(stripped) or END_MARKER_LINE.match(stripped)
+    )
 
 
 def is_prose_evidence(line: str, path: str) -> bool:
