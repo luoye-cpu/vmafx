@@ -567,29 +567,16 @@ def _diff_blobs(
     return added, removed
 
 
-def _resolve_rename_target(path: str, renames: dict[str, str]) -> str:
-    """Follow a rename chain to its final path, stopping when a cycle repeats."""
-    current = path
-    seen = {path}
-    while current in renames:
-        nxt = renames[current]
-        if not nxt or nxt in seen:
-            break
-        seen.add(nxt)
-        current = nxt
-    return current
-
-
 def _map_tree_paths(
     base_blobs: dict[str, str],
     merged_blobs: dict[str, str],
     path_renames: dict[str, str],
 ) -> tuple[dict[str, str], set[str]]:
-    """Map each base path to its merged path through chained renames."""
+    """Map each base path to its merged path through composed renames."""
     mapping: dict[str, str] = {}
     claimed: set[str] = set()
     for path in base_blobs:
-        mapped = _resolve_rename_target(path, path_renames)
+        mapped = path_renames.get(path, path)
         if mapped not in merged_blobs:
             mapped = "" if path in path_renames else (path if path in merged_blobs else "")
         mapping[path] = mapped
@@ -654,13 +641,14 @@ def _add_unmapped_removed(
     repo: Repo,
     removed: FileLines,
     base_blobs: dict[str, str],
+    merged_blobs: dict[str, str],
     mapping: dict[str, str],
     active_renames: dict[str, str],
     binary: set[str],
     forced_text: set[str],
 ) -> None:
     for path in sorted(base_blobs):
-        destination = _resolve_rename_target(path, active_renames)
+        destination = active_renames.get(path, path)
         if (
             mapping[path]
             or is_generated(path)
@@ -669,7 +657,13 @@ def _add_unmapped_removed(
         ):
             continue
         lines = _blob_content_lines(repo, base_blobs[path], force_text=destination in forced_text)
-        if lines is not None:
+        if lines is not None and path in merged_blobs:
+            surviving = _blob_content_lines(
+                repo, merged_blobs[path], force_text=path in forced_text
+            )
+            if surviving is not None:
+                lines -= surviving
+        if lines:
             removed[destination] += lines
 
 
@@ -722,7 +716,9 @@ def diff_mapped_trees(
                 force_text=destination in forced_text,
             )
     _add_unclaimed_merged(repo, added, merged_blobs, claimed, binary, forced_text)
-    _add_unmapped_removed(repo, removed, base_blobs, mapping, active_renames, binary, forced_text)
+    _add_unmapped_removed(
+        repo, removed, base_blobs, merged_blobs, mapping, active_renames, binary, forced_text
+    )
     return dict(added), dict(removed), sources
 
 

@@ -821,6 +821,42 @@ class SilentRevertGateTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("clean", result.stdout)
 
+    def test_independent_rename_destinations_stay_distinct(self) -> None:
+        """Renaming b to c then a to b does not fold a into c and report dropped lines."""
+        self.write("notes/a.txt", RENAME_BASE)
+        self.write("notes/b.txt", SWAP_OTHER)
+        start = self.commit("feat(notes): add two notes")
+        git(self.repo, "checkout", "-q", "-b", "feature", start)
+        git(self.repo, "mv", "notes/b.txt", "notes/c.txt")
+        self.commit("refactor(notes): move the second note")
+        git(self.repo, "mv", "notes/a.txt", "notes/b.txt")
+        head = self.commit("refactor(notes): move the first note")
+
+        result = run_gate(self.repo, start, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("clean", result.stdout)
+
+    def test_surviving_source_lines_are_not_reported_dropped(self) -> None:
+        """Lines kept at a copied-back source path are not losses from the deleted rename."""
+        self.seed_rename_fixture()
+        git(self.repo, "checkout", "-q", "-b", "feature", "master")
+        git(self.repo, "mv", "core/src/scale.c", "core/src/scale_renamed.c")
+        self.commit("refactor(core): rename the scaler")
+        self.write("core/src/scale.c", RENAME_BASE)
+        self.commit("refactor(core): copy the scaler back")
+        git(self.repo, "rm", "-q", "core/src/scale_renamed.c")
+        self.commit("refactor(core): remove the renamed copy")
+        self.write("core/src/scale.c", RENAME_BRANCH_EDIT)
+        head = self.commit("fix(core): edit the surviving scaler")
+
+        git(self.repo, "checkout", "-q", "master")
+        self.write("core/src/scale.c", RENAME_TARGET_EDIT)
+        base = self.commit("fix(core): raise the scaler offset")
+
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("clean", result.stdout)
+
     def test_target_added_files_swap_after_merge_is_clean(self) -> None:
         """Files added by the target after divergence can be swapped by the branch."""
         self.write("README.md", "# fixture\n")
@@ -1780,15 +1816,26 @@ class DiffHeaderParsingTest(unittest.TestCase):
         self.gate._record_renames(pairs, path_renames, {"a.c", "b.c"})
         self.assertEqual(path_renames, {"a.c": "b.c", "b.c": "a.c"})
 
-    def test_map_tree_paths_follows_chained_renames(self) -> None:
-        """A base path mapped through an intermediate rename reaches its final path."""
+    def test_map_tree_paths_uses_composed_rename_destinations(self) -> None:
+        """A chained rename is composed once; independent files keep distinct destinations."""
+        chained: dict[str, str] = {}
+        self.gate._record_renames([("a.c", "b.c")], chained, {"a.c"})
+        self.gate._record_renames([("b.c", "c.c")], chained, {"a.c"})
+        self.assertEqual(chained, {"a.c": "c.c"})
+        mapping, claimed = self.gate._map_tree_paths({"a.c": "blob-a"}, {"c.c": "blob-a"}, chained)
+        self.assertEqual(mapping, {"a.c": "c.c"})
+        self.assertEqual(claimed, {"c.c"})
+        independent: dict[str, str] = {}
+        self.gate._record_renames([("b.c", "c.c")], independent, {"b.c"})
+        self.gate._record_renames([("a.c", "b.c")], independent, {"a.c"})
+        self.assertEqual(independent, {"b.c": "c.c", "a.c": "b.c"})
         mapping, claimed = self.gate._map_tree_paths(
             {"a.c": "blob-a", "b.c": "blob-b"},
-            {"c.c": "blob-a", "a.c": "blob-b"},
-            {"a.c": "b.c", "b.c": "c.c"},
+            {"b.c": "blob-a", "c.c": "blob-b"},
+            independent,
         )
-        self.assertEqual(mapping, {"a.c": "c.c", "b.c": "c.c"})
-        self.assertEqual(claimed, {"c.c"})
+        self.assertEqual(mapping, {"a.c": "b.c", "b.c": "c.c"})
+        self.assertEqual(claimed, {"b.c", "c.c"})
 
     def test_printable_escapes_annotation_control_characters(self) -> None:
         """Untrusted file names and report lines cannot forge workflow annotations."""

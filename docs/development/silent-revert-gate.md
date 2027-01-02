@@ -65,6 +65,11 @@ of branch intent. A merged path that came from a target path passes that source
 path to the history detectors, so renaming a file cannot hide an older target
 blob or a target commit the merge undid.
 
+The history detectors query the target at that current source path only; they do
+not follow an earlier rename made on the target itself. If the target fixes a
+file and later renames it, a branch that restores the pre-fix content and
+renames the file again can therefore read as clean.
+
 `dropped` and `resurrected` check the surviving tree before reporting: a line
 still present in the merged file (or already present in the target) was
 relocated, not lost. Without that check they fire on a diff-alignment

@@ -35,7 +35,10 @@ Four load-bearing properties. Drop one, gate becomes decoration.
    its own path only when that blob is in the target's `history_blobs()` (so a
    compatibility shim is not mistaken for a stale copy). The merged-path-to-
    base-path source map is passed to `detect_rewind()`, `detect_reverse_hunk()`
-   and `resurrected`, so renaming a target file cannot hide its target history.
+   and `resurrected`, so a branch-side rename cannot hide target history at that
+   source path. Target-side renames are not followed by `history_blobs()` or
+   `commit_diffs()`: a target file that was fixed and later renamed there can
+   still be restored under another name without a finding.
    Binary paths (Git `binary`/`-diff` attributes from the target tree via
    `--attr-source`, or NUL bytes) are skipped so raw `.yuv` fixtures do not
    appear as dropped text; only a bare `diff` attribute forces `--text` (named
