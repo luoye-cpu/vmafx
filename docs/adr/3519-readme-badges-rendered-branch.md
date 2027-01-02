@@ -34,9 +34,7 @@ the SVGs and `state.json` to the `badges` branch through the GitHub API, and
 the README links `https://raw.githubusercontent.com/VMAFx/vmafx/badges/<slug>.svg`.
 Both jobs run only on the default branch and check out the commit the run
 started from. A source that fails turns the run red at once; its badge keeps
-the last value after the first failed read, reads `stale` after two consecutive
-failed reads, and clears the streak on the next successful read (#4054). Every
-other README badge,
+the last value for six hours, then reads `stale`. Every other README badge,
 the backends row included, uses `for-the-badge`; the one exception is the
 Praetor governance badge, which Praetor writes. The full rules are in
 [docs/development/readme-badges.md](../development/readme-badges.md).
@@ -62,13 +60,12 @@ Praetor governance badge, which Praetor writes. The full rules are in
   limit to one branch. The script writes only `refs/heads/badges` and never
   forces, and the master ruleset requires a pull request, so the token cannot
   move `master`. An SVG cannot age by itself: if the workflow stops, the
-  badges keep their last values until someone sees the missing run. A source
-  that fails keeps its last value on the first missed read and reads `stale`
-  on the second consecutive missed read; a successful read clears the streak
-  (#4054). A run with unchanged SVGs commits once a badge's new read time is
-  an hour or more newer than the recorded one, or when a missed-read streak
-  changes; the recorded time trails the last successful read by less than an
-  hour. Committing on every run would quadruple the branch's growth.
+  badges keep their last values until someone sees the missing run. The six
+  hours count from the read time `state.json` records. A run with unchanged
+  SVGs commits once a badge's new read time is an hour or more newer than the
+  recorded one, so the recorded time trails the last successful read by less
+  than an hour and `stale` can come up to an hour early; committing on every
+  run would quadruple the branch's growth.
 - **Neutral / follow-ups**: issue 3394 tracks publishing with a dedicated
   GitHub App token instead of the workflow token, plus a second ruleset on
   `refs/heads/badges`, managed by `scripts/dev/check_repository_security.py`,
@@ -90,8 +87,7 @@ Praetor governance badge, which Praetor writes. The full rules are in
 - Controller answer `vmafx-readme-badge-style-r1` (2026-11-10, option b,
   paraphrased): one `for-the-badge` design everywhere, a workflow rendering the
   dynamic badges with a pinned `badge-maker` onto a `badges` branch with the
-  least rights, a stale marker after six hours (the threshold was later
-  replaced by two consecutive missed reads in #4054); it answers the operator order
+  least rights, a stale marker after six hours; it answers the operator order
   `vmafx-readme-badges-and-lint-red-20261110` (paraphrased: the README badge
   row mixes designs).
 - Operator answer `vmafx-badges-app-token-ruleset` (2026-11-10, option a,
@@ -105,3 +101,8 @@ Praetor governance badge, which Praetor writes. The full rules are in
 - `badge-maker` package: <https://www.npmjs.com/package/badge-maker>.
 - GitHub Actions `workflow_run` event:
   <https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run>.
+
+### Status update 2027-01-02
+
+Two missed reads in a row now make a badge stale, and a successful read clears
+the streak. This replaces the six-hour carry described above (#4054).

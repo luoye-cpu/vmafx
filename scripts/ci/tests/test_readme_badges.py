@@ -281,7 +281,10 @@ class Usable(unittest.TestCase):
         )
         legacy = {"message": "passing", "color": rb.GREEN, "fetched_at": rb.stamp(NOW)}
         self.assertEqual(rb.usable(legacy), {**legacy, "misses": 0})
-        self.assertEqual(rb.usable({**entry(), "misses": 9})["misses"], rb.STALE_MISSES)
+        capped = rb.usable({**entry(), "misses": 9})
+        self.assertIsNotNone(capped)
+        assert capped is not None
+        self.assertEqual(capped["misses"], rb.STALE_MISSES)
 
     def test_a_malformed_entry_is_not(self) -> None:
         """Bad text, colour, time, missed-read count or shape gives None."""
@@ -846,6 +849,14 @@ class Publish(unittest.TestCase):
         self.assertEqual(entries["go"]["message"], "passing")
         self.assertEqual(entries["go"]["fetched_at"], rb.stamp(NOW))
         self.assertEqual(entries["go"]["misses"], 1)
+
+    def test_a_changed_message_or_color_inside_the_quiet_window_is_committed(self) -> None:
+        """A recorded entry differing only in message or colour is committed, not skipped."""
+        for key, value in (("message", "failing"), ("color", rb.RED)):
+            with self.subTest(key=key):
+                recorded = json.loads(state_file(rb.stamp(NOW)))
+                recorded["badges"]["go"][key] = value
+                self.assertEqual(self.young_publish(json.dumps(recorded).encode()), "c1")
 
     def test_a_first_failed_read_commits_its_streak_inside_the_quiet_window(self) -> None:
         """A first failure publishes its streak even when SVGs and read time look unchanged."""

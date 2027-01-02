@@ -3,4 +3,4 @@
   read was; the next good read clears the streak. The state records each badge's missed-read streak, and a changed
   value or streak is committed even inside the quiet window so the second failure sees the first
   ([`readme_badges.py`](scripts/ci/readme_badges.py), [`test_readme_badges.py`](scripts/ci/tests/test_readme_badges.py),
-  [VMAFx/vmafx#4054](https://github.com/vidiko/vmafx/issues/4054)).
+  [vidiko/vmafx#4054](https://github.com/vidiko/vmafx/issues/4054)).

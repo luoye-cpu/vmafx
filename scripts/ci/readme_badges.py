@@ -292,7 +292,7 @@ def refresh(
 
 
 def render_list(
-    badges: tuple[Badge, ...], entries: Mapping[str, Mapping[str, str | None]]
+    badges: tuple[Badge, ...], entries: Mapping[str, Mapping[str, int | str | None]]
 ) -> list[dict[str, str]]:
     """The list tools/badges/render.mjs takes, in README order."""
     return [
@@ -411,11 +411,11 @@ def branch_head(call: Call, repository: str) -> dict[str, str] | None:
 def read_lag(recorded: object, fresh: object) -> timedelta | None:
     """How far a recorded state entry's read time trails a fresh one's; ``None`` if incomparable.
 
-    Two entries that differ in something other than their read time, or that
-    both lack a read time, cannot be skipped: the first returns ``None`` so the
-    changed value or missed-read streak is committed; the second trails by
-    nothing. An entry this script would not write, or a read time on one side
-    only or unreadable, cannot be compared.
+    Two entries that differ in message, colour or missed-read count return
+    ``None`` so the changed value or streak is committed rather than skipped.
+    Two matching entries that both lack a read time trail by nothing. An entry
+    this script would not write, or a read time on one side only or unreadable,
+    cannot be compared.
     """
     old, new = usable(recorded), usable(fresh)
     if old is None or new is None:
