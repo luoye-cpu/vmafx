@@ -305,9 +305,17 @@ A changed lock gives a new directory, so the next run rebuilds; delete the old
 ones by hand when disk matters (`ai` holds torch and is several GB). The
 editable packages are re-pointed at the checkout only when the checkout or a
 package's project metadata changes, so one cache serves every worktree. Runs
-that share a finished environment hold a shared lock and run at the same time;
-building the environment or re-pointing editable packages takes the exclusive
-lock, so that run waits for active tests of the other checkout to finish.
+that share a finished environment take a brief writer-gate lock and then hold a
+shared lock, so they run at the same time. Building the environment or
+re-pointing editable packages takes the exclusive lock while holding the
+writer-gate lock; a queued writer makes new readers wait at the gate, and
+active tests in that environment still finish before the re-point starts.
+The marker is removed before an editable install begins and written again only
+after every install succeeds, so a failed install cannot leave a stale marker
+that another checkout trusts. A run whose marker changes while it waits
+re-checks the environment and is bounded to a fixed number of attempts and one
+overall lock deadline; exhausting either reports an error rather than waiting
+forever.
 A suite with `venv_of` runs in another suite's venv, as in CI (no suite uses it
 since the predictor trainer moved into `ai`, ADR-1886). The tests
 run with `pytest -p no:cacheprovider -rs` and a 300 s per-test timeout

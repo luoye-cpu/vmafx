@@ -17,10 +17,17 @@ area: gates
 # Affected push tests
 
 - Runner: `run_affected_suites.py`; suite registry, locks, venv cache reused.
-- Venv cache: `.vmafx-ready` + `.vmafx-editable` marker (checkout resolve +
-  editable `pyproject.toml`/`setup.py`/`setup.cfg` bytes, or `no-editable`);
-  matching finished venv runs under shared `VenvLock`; build/re-point under
-  exclusive lock; marker mismatch re-points editable packages once.
+- Venv cache: `VENV_FORMAT = "3-shared-editable-venv"` separates the
+  marker/shared-lock layout from older runners; `.vmafx-ready` +
+  `.vmafx-editable` marker (checkout resolve + editable
+  `pyproject.toml`/`setup.py`/`setup.cfg` bytes, or `no-editable`);
+  matching finished venv runs under shared `VenvLock` after a brief writer-gate
+  lock; build/re-point holds the writer-gate lock while waiting for and holding
+  the exclusive main lock; readers take/release the gate before the shared
+  lock. Marker is removed before a re-point install and written only after all
+  installs succeed. Run loop uses `MAX_VENV_LOCK_ATTEMPTS` and one overall
+  lock deadline, raising `RunnerError` when exhausted; a waiting writer
+  re-checks `finished_venv` before queuing for the exclusive lock.
 - `--focused`: changed tests; exact path/module tokens; unique tracked basenames;
   unique Python stems in static/literal dynamic imports; package imports ->
   `__init__.py`, uniqueness over package directories. Base tree + index paths

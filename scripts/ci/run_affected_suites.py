@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
 import hashlib
 import math
 import os
@@ -66,7 +67,8 @@ LOCK_POLL_SECONDS = 2.0
 READY_MARKER = ".vmafx-ready"
 EDITABLE_MARKER = ".vmafx-editable"
 # Part of the venv key: bump it when the way a venv is built changes (a rebuild follows).
-VENV_FORMAT = "2-compile-bytecode"
+VENV_FORMAT = "3-shared-editable-venv"
+MAX_VENV_LOCK_ATTEMPTS = 3
 # A skip for a missing Python package fails in every suite; each suite adds the
 # inputs CI provides (fail_on_skip in the registry).
 MISSING_DEPENDENCY_SKIP = r"could not import|No module named|[Nn]ot installed"
@@ -453,6 +455,8 @@ def ensure_venv(
     except OSError:
         current = None
     if current != fingerprint:
+        with contextlib.suppress(FileNotFoundError):
+            marker.unlink()
         for package in install.editable:
             _install(
                 venv,
@@ -871,6 +875,56 @@ def verify_clean_paths(root: Path, paths: Iterable[str]) -> None:
         raise RunnerError("working tree/index differs from HEAD: " + ", ".join(sorted(dirty)))
 
 
+def _remaining_lock_time(deadline: float, path: Path) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise RunnerError(f"timed out waiting for {path}")
+    return remaining
+
+
+def _run_with_venv(
+    root: Path,
+    suite: registry_lib.Suite,
+    owner: registry_lib.Suite,
+    cache: Path,
+    env: dict[str, str],
+    files: Sequence[str],
+    options: argparse.Namespace,
+) -> tuple[SuiteResult, list[str], str]:
+    """Run under shared locks, or build/re-point under the writer gate and locks."""
+    lock_path = cache / f"{owner.name}.lock"
+    gate_path = cache / f"{owner.name}.writer.lock"
+    deadline = time.monotonic() + options.install_cap
+    built: float | None = None
+    for _attempt in range(MAX_VENV_LOCK_ATTEMPTS):
+        finished = finished_venv(root, owner, cache)
+        if finished is not None:
+            with VenvLock(gate_path, _remaining_lock_time(deadline, gate_path)):
+                pass
+            with VenvLock(lock_path, _remaining_lock_time(deadline, lock_path), shared=True):
+                if finished_venv(root, owner, cache) != finished:
+                    continue
+                venv = finished
+                suite_env = dict(env)
+                suite_env["VIRTUAL_ENV"] = str(venv)
+                suite_env["PATH"] = f"{venv / 'bin'}{os.pathsep}{env.get('PATH', '')}"
+                result, details = _run_in(
+                    root, suite, str(venv_python(venv)), files, options, suite_env
+                )
+            note = "venv cached" if built is None else f"venv built in {built:.0f}s"
+            return result, details, note
+        with VenvLock(gate_path, _remaining_lock_time(deadline, gate_path)):
+            if finished_venv(root, owner, cache) is not None:
+                continue
+            with VenvLock(lock_path, _remaining_lock_time(deadline, lock_path)):
+                _, build_time = ensure_venv(root, owner, cache, options.install_cap)
+                if build_time is not None:
+                    built = build_time
+    raise RunnerError(
+        f"{owner.name}: no stable test environment after {MAX_VENV_LOCK_ATTEMPTS} attempts"
+    )
+
+
 def run_suite(
     root: Path,
     registry: registry_lib.Registry,
@@ -905,28 +959,9 @@ def run_suite(
         suite_env["PATH"] = f"{Path(python).parent}{os.pathsep}{env.get('PATH', '')}"
         result, details = _run_in(root, suite, python, files, options, suite_env)
     else:
-        cache = Path(options.venv_root)
-        lock_path = cache / f"{owner.name}.lock"
-        built: float | None = None
-        while True:
-            finished = finished_venv(root, owner, cache)
-            if finished is not None:
-                with VenvLock(lock_path, options.install_cap, shared=True):
-                    if finished_venv(root, owner, cache) != finished:
-                        continue
-                    venv = finished
-                    suite_env = dict(env)
-                    suite_env["VIRTUAL_ENV"] = str(venv)
-                    suite_env["PATH"] = f"{venv / 'bin'}{os.pathsep}{env.get('PATH', '')}"
-                    result, details = _run_in(
-                        root, suite, str(venv_python(venv)), files, options, suite_env
-                    )
-                break
-            with VenvLock(lock_path, options.install_cap):
-                _, build_time = ensure_venv(root, owner, cache, options.install_cap)
-                if build_time is not None:
-                    built = build_time
-        venv_note = "venv cached" if built is None else f"venv built in {built:.0f}s"
+        result, details, venv_note = _run_with_venv(
+            root, suite, owner, Path(options.venv_root), env, files, options
+        )
     result.seconds = time.monotonic() - started
     result.venv = venv_note
     if result.status == "failed":

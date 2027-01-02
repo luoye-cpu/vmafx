@@ -555,6 +555,24 @@ class SharedVenvTests(unittest.TestCase):
         self.assertTrue(any(what == "ai" for _spec, what in installed))
         return venv, installed
 
+    def _other_checkout(self, name: str = "other") -> tuple[Path, registry_lib.Suite]:
+        other = Path(self._tmp.name) / name
+        other.mkdir()
+        (other / ".github").mkdir()
+        (other / ".github" / "test-suites.json").write_text(
+            json.dumps(manifest()), encoding="utf-8"
+        )
+        (other / "ai").mkdir()
+        (other / "ai" / "lock.txt").write_text("torch==1 --hash=sha256:aa\n", encoding="utf-8")
+        (other / "ai" / "pyproject.toml").write_text("[project]\nname = 'ai'\n", encoding="utf-8")
+        other_registry = registry_lib.load_registry(other)
+        other_ai = next(s for s in other_registry.suites if s.name == "ai")
+        return other, other_ai
+
+    def test_venv_format_separates_new_runners_from_older_shared_directories(self) -> None:
+        """The shared-lock/marker layout has its own venv format key."""
+        self.assertEqual(runner.VENV_FORMAT, "3-shared-editable-venv")
+
     def test_a_finished_venv_is_not_reinstalled_for_the_same_checkout(self) -> None:
         venv, _installed = self._prepare_finished_venv()
         with (
@@ -591,6 +609,183 @@ class SharedVenvTests(unittest.TestCase):
         self.assertEqual(repointed, venv)
         self.assertIsNone(built)
         self.assertEqual(installed, ["ai"])
+
+    def test_a_failed_repoint_removes_the_old_marker_before_installing(self) -> None:
+        """A half-finished editable install cannot leave a stale marker trusted."""
+        venv, _ = self._prepare_finished_venv()
+        other, other_ai = self._other_checkout()
+
+        def failing_install(
+            venv_arg: Path, spec: Sequence[str], root: Path, cap: float, what: str
+        ) -> None:
+            del venv_arg, spec, root, cap, what
+            raise runner.RunnerError("boom")
+
+        with patch.object(runner, "_install", failing_install):
+            with self.assertRaises(runner.RunnerError):
+                runner.ensure_venv(other, other_ai, self.cache, 10.0)
+        self.assertFalse((venv / runner.EDITABLE_MARKER).exists())
+        self.assertIsNone(runner.finished_venv(other, other_ai, self.cache))
+        self.assertIsNone(runner.finished_venv(self.root, self.ai, self.cache))
+        installed: list[str] = []
+
+        def recording_install(
+            venv_arg: Path, spec: Sequence[str], root: Path, cap: float, what: str
+        ) -> None:
+            del venv_arg, spec, root, cap
+            installed.append(what)
+
+        with patch.object(runner, "_install", recording_install):
+            retried, built = runner.ensure_venv(other, other_ai, self.cache, 10.0)
+        self.assertEqual(retried, venv)
+        self.assertIsNone(built)
+        self.assertEqual(installed, ["ai"])
+        self.assertEqual(runner.finished_venv(other, other_ai, self.cache), venv)
+
+    def test_repeated_marker_changes_stop_after_the_attempt_bound(self) -> None:
+        """Repeated marker mismatches raise RunnerError instead of retrying forever."""
+        counter = iter(range(100))
+
+        def changing_finished(root: Path, owner: registry_lib.Suite, cache: Path) -> Path:
+            del root, owner, cache
+            return Path(f"/fake/venv-{next(counter)}")
+
+        with patch.object(runner, "finished_venv", changing_finished):
+            with self.assertRaisesRegex(runner.RunnerError, "no stable test environment"):
+                runner._run_with_venv(
+                    self.root,
+                    self.ai,
+                    self.ai,
+                    self.cache,
+                    {},
+                    ["ai/tests/test_ok.py"],
+                    self.options,
+                )
+        self.assertEqual(next(counter), 2 * runner.MAX_VENV_LOCK_ATTEMPTS)
+
+    @unittest.skipUnless(HAS_FCNTL, "shared flock is POSIX-only")
+    def test_two_fresh_runs_do_not_serialize_on_the_first_build(self) -> None:
+        """A second run checks finished_venv after waiting and joins the shared run."""
+        barrier = threading.Barrier(2, timeout=8)
+        errors: list[BaseException] = []
+        results: list[runner.SuiteResult] = []
+
+        def fake_create(venv: Path, python_spec: str, root: Path, cap: float) -> None:
+            del python_spec, root, cap
+            venv.mkdir(parents=True, exist_ok=True)
+
+        def fake_install(
+            venv: Path, spec: Sequence[str], root: Path, cap: float, what: str
+        ) -> None:
+            del venv, spec, root, cap, what
+
+        def fake_run_in(
+            root: Path,
+            suite: registry_lib.Suite,
+            python: str,
+            files: Sequence[str],
+            options: argparse.Namespace,
+            env: dict[str, str],
+        ) -> tuple[runner.SuiteResult, list[str]]:
+            del root, suite, python, files, options, env
+            barrier.wait()
+            return runner.SuiteResult("ai", "passed", passed=1), []
+
+        def worker() -> None:
+            try:
+                results.append(
+                    runner.run_suite(
+                        self.root,
+                        self.registry,
+                        self.ai,
+                        self.options,
+                        ["ai/tests/test_ok.py"],
+                    )
+                )
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(2)]
+        with (
+            patch.object(runner, "LOCK_POLL_SECONDS", 0.02),
+            patch.object(runner, "_create_venv", fake_create),
+            patch.object(runner, "_install", fake_install),
+            patch.object(runner, "_run_in", fake_run_in),
+            patch.object(runner, "find_vmaf_bin", return_value=None),
+        ):
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=30)
+        self.assertFalse([thread for thread in threads if thread.is_alive()])
+        self.assertEqual(errors, [])
+        self.assertEqual([result.status for result in results], ["passed", "passed"])
+
+    @unittest.skipUnless(HAS_FCNTL, "shared flock is POSIX-only")
+    def test_a_waiting_writer_blocks_new_readers_until_it_repoints(self) -> None:
+        """The writer gate keeps new readers out while a writer waits for the main lock."""
+        self._prepare_finished_venv()
+        other, other_ai = self._other_checkout()
+        order: list[str] = []
+        errors: list[BaseException] = []
+        first_entered = threading.Event()
+        release_first = threading.Event()
+
+        def fake_run_in(
+            root: Path,
+            suite: registry_lib.Suite,
+            python: str,
+            files: Sequence[str],
+            options: argparse.Namespace,
+            env: dict[str, str],
+        ) -> tuple[runner.SuiteResult, list[str]]:
+            del root, suite, python, files, options, env
+            name = threading.current_thread().name
+            order.append(name)
+            if name == "reader":
+                first_entered.set()
+                self.assertTrue(release_first.wait(5))
+            return runner.SuiteResult("ai", "passed", passed=1), []
+
+        def run(root: Path, suite: registry_lib.Suite) -> None:
+            try:
+                result = runner.run_suite(
+                    root, self.registry, suite, self.options, ["ai/tests/test_ok.py"]
+                )
+                self.assertEqual(result.status, "passed")
+            except BaseException as exc:
+                errors.append(exc)
+
+        def writer() -> None:
+            self.assertTrue(first_entered.wait(5))
+            run(other, other_ai)
+
+        def second_reader() -> None:
+            self.assertTrue(first_entered.wait(5))
+            run(self.root, self.ai)
+
+        reader_thread = threading.Thread(target=run, args=(self.root, self.ai), name="reader")
+        writer_thread = threading.Thread(target=writer, name="writer")
+        second_thread = threading.Thread(target=second_reader, name="second")
+        with (
+            patch.object(runner, "LOCK_POLL_SECONDS", 0.02),
+            patch.object(runner, "_install", lambda *args: None),
+            patch.object(runner, "_run_in", fake_run_in),
+            patch.object(runner, "find_vmaf_bin", return_value=None),
+        ):
+            reader_thread.start()
+            self.assertTrue(first_entered.wait(5))
+            writer_thread.start()
+            time.sleep(0.2)
+            second_thread.start()
+            time.sleep(0.2)
+            self.assertEqual(order, ["reader"])
+            release_first.set()
+            for thread in (reader_thread, writer_thread, second_thread):
+                thread.join(timeout=30)
+        self.assertFalse([t for t in (reader_thread, writer_thread, second_thread) if t.is_alive()])
+        self.assertEqual(errors, [])
+        self.assertEqual(order, ["reader", "writer", "second"])
 
     @unittest.skipUnless(HAS_FCNTL, "shared flock is POSIX-only")
     def test_two_runs_in_a_finished_venv_do_not_wait_for_each_other(self) -> None:
