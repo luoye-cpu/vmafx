@@ -4,7 +4,7 @@ paths:
   - scripts/ci/tests/test_reuse_compliance.py
   - scripts/docs/tests/test_credits.py
   - .github/workflows/reuse.yml
-invariant: `reuse lint` green is not provenance: keep exact overrides for inherited, ported, no-CLA, FFmpeg-patch files.
+invariant: `reuse lint` green is not provenance: keep exact overrides for inherited, ported, no-CLA and FFmpeg-patch files.
 area: gates
 ---
 <!-- markdownlint-disable MD013 MD060 -->

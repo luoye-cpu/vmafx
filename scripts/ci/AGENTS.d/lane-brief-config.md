@@ -2,7 +2,7 @@
 paths:
   - .config/lane-brief.yaml
   - scripts/ci/tests/test_lane_brief_config.py
-invariant: `.config/lane-brief.yaml` within ADR-3553 reader limits; new line needs incident comment + replay test.
+invariant: `.config/lane-brief.yaml` stays in ADR-3553 reader limits; new line needs incident comment + replay test.
 area: gates
 ---
 <!-- markdownlint-disable MD013 MD060 -->

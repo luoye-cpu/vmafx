@@ -7,7 +7,7 @@ paths:
   - scripts/ci/tests/test_zimg_in_ci_jobs.py
   - scripts/ci/tests/test_ci_impact.py
   - docs/development/ci.md
-invariant: vcpkg attempt bounded; kill errors final; settle on exit on Windows; CI action caches binary+assets, bundle not.
+invariant: vcpkg attempt bounded; kill errors final; settle on exit on Windows; CI action caches binary+assets, bundle uncached.
 area: gates
 ---
 # Windows zimg vcpkg attempt limit
