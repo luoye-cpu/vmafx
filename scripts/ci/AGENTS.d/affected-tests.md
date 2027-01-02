@@ -25,8 +25,9 @@ area: gates
   lock; build/re-point holds the writer-gate lock while waiting for and holding
   the exclusive main lock; readers take/release the gate before the shared
   lock. Marker is removed before a re-point install and written only after all
-  installs succeed. Run loop uses `MAX_VENV_LOCK_ATTEMPTS` and one overall
-  lock deadline, raising `RunnerError` when exhausted; a waiting writer
+  installs succeed. Run loop uses `MAX_VENV_LOCK_ATTEMPTS` and one cumulative
+  budget for actual lock waits (installation time is not charged), raising
+  `RunnerError` when exhausted; a waiting writer
   re-checks `finished_venv` before queuing for the exclusive lock.
 - `--focused`: changed tests; exact path/module tokens; unique tracked basenames;
   unique Python stems in static/literal dynamic imports; package imports ->

@@ -28,6 +28,7 @@ import time
 import unittest
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -47,6 +48,24 @@ LOCK = "pkg/requirements-dev-lock.txt"
 ROCM_SCRIPT = "scripts/ci/" + "install-rocm-" + "from-image.sh"
 ROCM_NAME = Path(ROCM_SCRIPT).name
 HAS_FCNTL = importlib.util.find_spec("fcntl") is not None
+
+
+def _record_writer_flock(
+    real_flock: Callable[[int, int], None],
+    writer_gate: threading.Event,
+    second_blocked: threading.Event,
+) -> Callable[[int, int], None]:
+    def record(fd: int, operation: int) -> None:
+        try:
+            real_flock(fd, operation)
+        except BlockingIOError:
+            if threading.current_thread().name == "second":
+                second_blocked.set()
+            raise
+        if threading.current_thread().name == "writer":
+            writer_gate.set()
+
+    return record
 
 
 def _python_complexity(target: Callable[..., object]) -> int:
@@ -663,6 +682,43 @@ class SharedVenvTests(unittest.TestCase):
                 )
         self.assertEqual(next(counter), 2 * runner.MAX_VENV_LOCK_ATTEMPTS)
 
+    def test_install_time_does_not_consume_the_lock_wait_budget(self) -> None:
+        """A slow but successful install must not make the next lock look late."""
+        clock = [100.0]
+        built = Path("/fake/built-venv")
+        installed = False
+
+        def fake_finished(*_args: object) -> Path | None:
+            return built if installed else None
+
+        def fake_ensure(*_args: object) -> tuple[Path, float]:
+            nonlocal installed
+            installed = True
+            clock[0] += 16.0
+            return built, 16.0
+
+        def fake_run_in(*_args: object, **_kwargs: object) -> tuple[runner.SuiteResult, list[str]]:
+            return runner.SuiteResult("ai", "passed", passed=1), []
+
+        with (
+            patch.object(runner, "time", SimpleNamespace(monotonic=lambda: clock[0])),
+            patch.object(runner, "finished_venv", fake_finished),
+            patch.object(runner, "ensure_venv", fake_ensure),
+            patch.object(runner, "_run_in", fake_run_in),
+        ):
+            result, details, note = runner._run_with_venv(
+                self.root,
+                self.ai,
+                self.ai,
+                self.cache,
+                {},
+                ["ai/tests/test_ok.py"],
+                self.options,
+            )
+        self.assertEqual(result.status, "passed")
+        self.assertEqual(details, [])
+        self.assertEqual(note, "venv built in 16s")
+
     @unittest.skipUnless(HAS_FCNTL, "shared flock is POSIX-only")
     def test_two_fresh_runs_do_not_serialize_on_the_first_build(self) -> None:
         """A second run checks finished_venv after waiting and joins the shared run."""
@@ -721,71 +777,72 @@ class SharedVenvTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual([result.status for result in results], ["passed", "passed"])
 
+    def _run_collect(
+        self, root: Path, suite: registry_lib.Suite, errors: list[BaseException]
+    ) -> None:
+        try:
+            result = runner.run_suite(
+                root, self.registry, suite, self.options, ["ai/tests/test_ok.py"]
+            )
+            self.assertEqual(result.status, "passed")
+        except BaseException as exc:
+            errors.append(exc)
+
     @unittest.skipUnless(HAS_FCNTL, "shared flock is POSIX-only")
     def test_a_waiting_writer_blocks_new_readers_until_it_repoints(self) -> None:
-        """The writer gate keeps new readers out while a writer waits for the main lock."""
+        """A waiting writer blocks new readers until its install completes."""
+        import fcntl  # noqa: PLC0415 - POSIX-only test
+
         self._prepare_finished_venv()
         other, other_ai = self._other_checkout()
-        order: list[str] = []
+        events: list[str] = []
         errors: list[BaseException] = []
-        first_entered = threading.Event()
-        release_first = threading.Event()
+        first_entered, release_first = threading.Event(), threading.Event()
+        writer_gate, second_blocked = threading.Event(), threading.Event()
+        installed = threading.Event()
+        recording_flock = _record_writer_flock(fcntl.flock, writer_gate, second_blocked)
 
-        def fake_run_in(
-            root: Path,
-            suite: registry_lib.Suite,
-            python: str,
-            files: Sequence[str],
-            options: argparse.Namespace,
-            env: dict[str, str],
-        ) -> tuple[runner.SuiteResult, list[str]]:
-            del root, suite, python, files, options, env
+        def fake_install(*_args: object) -> None:
+            events.append("install:" + threading.current_thread().name)
+            installed.set()
+
+        def fake_run_in(*_args: object, **_kwargs: object) -> tuple[runner.SuiteResult, list[str]]:
             name = threading.current_thread().name
-            order.append(name)
+            events.append("run:" + name)
             if name == "reader":
                 first_entered.set()
                 self.assertTrue(release_first.wait(5))
             return runner.SuiteResult("ai", "passed", passed=1), []
 
-        def run(root: Path, suite: registry_lib.Suite) -> None:
-            try:
-                result = runner.run_suite(
-                    root, self.registry, suite, self.options, ["ai/tests/test_ok.py"]
-                )
-                self.assertEqual(result.status, "passed")
-            except BaseException as exc:
-                errors.append(exc)
-
-        def writer() -> None:
-            self.assertTrue(first_entered.wait(5))
-            run(other, other_ai)
-
-        def second_reader() -> None:
-            self.assertTrue(first_entered.wait(5))
-            run(self.root, self.ai)
-
-        reader_thread = threading.Thread(target=run, args=(self.root, self.ai), name="reader")
-        writer_thread = threading.Thread(target=writer, name="writer")
-        second_thread = threading.Thread(target=second_reader, name="second")
+        specs = (
+            ("reader", self.root, self.ai),
+            ("writer", other, other_ai),
+            ("second", self.root, self.ai),
+        )
+        threads = [
+            threading.Thread(target=self._run_collect, args=(root, suite, errors), name=name)
+            for name, root, suite in specs
+        ]
         with (
             patch.object(runner, "LOCK_POLL_SECONDS", 0.02),
-            patch.object(runner, "_install", lambda *args: None),
+            patch.object(runner, "_install", fake_install),
             patch.object(runner, "_run_in", fake_run_in),
             patch.object(runner, "find_vmaf_bin", return_value=None),
+            patch.object(fcntl, "flock", recording_flock),
         ):
-            reader_thread.start()
+            threads[0].start()
             self.assertTrue(first_entered.wait(5))
-            writer_thread.start()
-            time.sleep(0.2)
-            second_thread.start()
-            time.sleep(0.2)
-            self.assertEqual(order, ["reader"])
+            threads[1].start()
+            self.assertTrue(writer_gate.wait(5))
+            threads[2].start()
+            self.assertTrue(second_blocked.wait(5))
             release_first.set()
-            for thread in (reader_thread, writer_thread, second_thread):
+            for thread in threads:
                 thread.join(timeout=30)
-        self.assertFalse([t for t in (reader_thread, writer_thread, second_thread) if t.is_alive()])
+        self.assertFalse([thread for thread in threads if thread.is_alive()])
+        self.assertTrue(installed.is_set())
         self.assertEqual(errors, [])
-        self.assertEqual(order, ["reader", "writer", "second"])
+        self.assertLess(events.index("install:writer"), events.index("run:second"))
 
     @unittest.skipUnless(HAS_FCNTL, "shared flock is POSIX-only")
     def test_two_runs_in_a_finished_venv_do_not_wait_for_each_other(self) -> None:

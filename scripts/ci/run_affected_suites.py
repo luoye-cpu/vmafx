@@ -299,6 +299,7 @@ class VenvLock:
     def __init__(self, path: Path, wait_seconds: float, *, shared: bool = False) -> None:
         self.path, self.wait_seconds, self.shared = path, wait_seconds, shared
         self._handle: IO[str] | None = None
+        self.waited = 0.0
 
     def __enter__(self) -> VenvLock:
         try:
@@ -308,13 +309,16 @@ class VenvLock:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._handle = self.path.open("a")
         mode = fcntl.LOCK_SH if self.shared else fcntl.LOCK_EX
-        deadline = time.monotonic() + self.wait_seconds
+        started = time.monotonic()
+        deadline = started + self.wait_seconds
         while time.monotonic() <= deadline:
             try:
                 fcntl.flock(self._handle, mode | fcntl.LOCK_NB)
+                self.waited = time.monotonic() - started
                 return self
             except BlockingIOError:
                 time.sleep(LOCK_POLL_SECONDS)
+        self.waited = time.monotonic() - started
         self._handle.close()
         raise RunnerError(f"timed out waiting for {self.path}")
 
@@ -875,11 +879,19 @@ def verify_clean_paths(root: Path, paths: Iterable[str]) -> None:
         raise RunnerError("working tree/index differs from HEAD: " + ", ".join(sorted(dirty)))
 
 
-def _remaining_lock_time(deadline: float, path: Path) -> float:
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise RunnerError(f"timed out waiting for {path}")
-    return remaining
+class _LockBudget:
+    """Cumulative budget for actual lock waits; successful installs do not spend it."""
+
+    def __init__(self, seconds: float) -> None:
+        self.remaining = seconds
+
+    def wait_seconds(self, path: Path) -> float:
+        if self.remaining <= 0:
+            raise RunnerError(f"timed out waiting for {path}")
+        return self.remaining
+
+    def spend(self, waited: float) -> None:
+        self.remaining = max(0.0, self.remaining - waited)
 
 
 def _run_with_venv(
@@ -894,14 +906,15 @@ def _run_with_venv(
     """Run under shared locks, or build/re-point under the writer gate and locks."""
     lock_path = cache / f"{owner.name}.lock"
     gate_path = cache / f"{owner.name}.writer.lock"
-    deadline = time.monotonic() + options.install_cap
+    budget = _LockBudget(options.install_cap)
     built: float | None = None
     for _attempt in range(MAX_VENV_LOCK_ATTEMPTS):
         finished = finished_venv(root, owner, cache)
         if finished is not None:
-            with VenvLock(gate_path, _remaining_lock_time(deadline, gate_path)):
-                pass
-            with VenvLock(lock_path, _remaining_lock_time(deadline, lock_path), shared=True):
+            with VenvLock(gate_path, budget.wait_seconds(gate_path)) as gate:
+                budget.spend(gate.waited)
+            with VenvLock(lock_path, budget.wait_seconds(lock_path), shared=True) as lock:
+                budget.spend(lock.waited)
                 if finished_venv(root, owner, cache) != finished:
                     continue
                 venv = finished
@@ -913,10 +926,12 @@ def _run_with_venv(
                 )
             note = "venv cached" if built is None else f"venv built in {built:.0f}s"
             return result, details, note
-        with VenvLock(gate_path, _remaining_lock_time(deadline, gate_path)):
+        with VenvLock(gate_path, budget.wait_seconds(gate_path)) as gate:
+            budget.spend(gate.waited)
             if finished_venv(root, owner, cache) is not None:
                 continue
-            with VenvLock(lock_path, _remaining_lock_time(deadline, lock_path)):
+            with VenvLock(lock_path, budget.wait_seconds(lock_path)) as lock:
+                budget.spend(lock.waited)
                 _, build_time = ensure_venv(root, owner, cache, options.install_cap)
                 if build_time is not None:
                     built = build_time
