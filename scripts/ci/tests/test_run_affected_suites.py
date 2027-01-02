@@ -723,6 +723,79 @@ class SharedVenvTests(unittest.TestCase):
         self.assertEqual(ensured, [self.root, self.root])
         self.assertEqual(runs, [self.root])
 
+    def test_a_marker_that_never_lasts_ends_the_run(self) -> None:
+        """Preparations are bounded too, and the error names both counts."""
+        ensured: list[Path] = []
+
+        def fake_ensure(root: Path, *_args: object) -> tuple[Path, float]:
+            ensured.append(root)
+            if len(ensured) > 3 * runner.MAX_VENV_LOCK_ATTEMPTS:
+                self.fail("the run never gives up")
+            return Path("/fake/venv"), 1.0
+
+        with (
+            patch.object(runner, "finished_venv", return_value=None),
+            patch.object(runner, "ensure_venv", fake_ensure),
+            self.assertRaisesRegex(runner.RunnerError, "after 7 rounds, 0 of them changed"),
+        ):
+            files = ["ai/tests/test_ok.py"]
+            runner._run_with_venv(self.root, self.ai, self.ai, self.cache, {}, files, self.options)
+        self.assertEqual(len(ensured), 2 * runner.MAX_VENV_LOCK_ATTEMPTS + 1)
+
+    def test_changed_package_inputs_ask_for_a_new_install(self) -> None:
+        """Metadata, the hatch version file and forced includes all reach the marker."""
+        package = self.root / "ai"
+        (package / "pyproject.toml").write_text(
+            "[project]\nname = 'ai'\n[tool.hatch.version]\npath = 'version.py'\n"
+            "[tool.hatch.build.targets.wheel.force-include]\nconfigs = 'ai/configs'\n",
+            encoding="utf-8",
+        )
+        (package / "configs").mkdir()
+        (package / "version.py").write_text("1\n", encoding="utf-8")
+        (package / "configs" / "a.yaml").write_text("1\n", encoding="utf-8")
+        names = ("setup.cfg", "setup.cfg", "version.py", "configs/a.yaml", "configs/b.yaml")
+        for number, name in enumerate(names, start=2):
+            with self.subTest(name=name, number=number):
+                before = runner._editable_fingerprint(self.root, self.ai)
+                self.assertEqual(runner._editable_fingerprint(self.root, self.ai), before)
+                (package / name).write_text(f"{number}\n", encoding="utf-8")
+                self.assertNotEqual(runner._editable_fingerprint(self.root, self.ai), before)
+
+    def test_unreadable_package_metadata_is_an_error(self) -> None:
+        (self.root / "ai" / "pyproject.toml").write_text("[project", encoding="utf-8")
+        with self.assertRaisesRegex(runner.RunnerError, "cannot read .*pyproject.toml"):
+            runner._editable_fingerprint(self.root, self.ai)
+
+    @unittest.skipUnless(HAS_FCNTL, "VenvLock uses POSIX fcntl locks")
+    def test_both_lock_waits_share_one_budget(self) -> None:
+        """Time spent at the gate is taken off the wait for the main lock."""
+        self._prepare_finished_venv()
+        self.options.install_cap = 1.0
+        stem = f"ai-{runner.VENV_FORMAT}"
+
+        def run() -> runner.SuiteResult:
+            files = ["ai/tests/test_ok.py"]
+            return runner.run_suite(self.root, self.registry, self.ai, self.options, files)
+
+        with (
+            patch.object(runner, "LOCK_POLL_SECONDS", 0.02),
+            patch.object(runner, "find_vmaf_bin", return_value=None),
+        ):
+            for name in (f"{stem}.writer.lock", f"{stem}.lock"):
+                with self.subTest(name=name), runner.VenvLock(self.cache / name, 5):
+                    with self.assertRaisesRegex(runner.RunnerError, f"waiting for .*{name}"):
+                        run()
+            gate = runner.VenvLock(self.cache / f"{stem}.writer.lock", 5)
+            with runner.VenvLock(self.cache / f"{stem}.lock", 5), gate:
+                timer = threading.Timer(0.6, gate.__exit__, (None, None, None))
+                timer.start()
+                started = time.monotonic()
+                with self.assertRaisesRegex(runner.RunnerError, f"waiting for .*{stem}.lock"):
+                    run()
+                waited = time.monotonic() - started
+                timer.join()
+        self.assertLess(waited, 1.5)
+
     def test_install_time_does_not_consume_the_lock_wait_budget(self) -> None:
         """A slow but successful install must not make the next lock look late."""
         clock = [100.0]

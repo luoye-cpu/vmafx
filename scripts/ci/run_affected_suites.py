@@ -41,6 +41,7 @@ import signal
 import sys
 import tempfile
 import time
+import tomllib
 import xml.etree.ElementTree as ET
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
@@ -395,8 +396,26 @@ def venv_path(root: Path, owner: registry_lib.Suite, cache: Path) -> Path:
     return cache / f"{owner.name}-{venv_key(root, owner)[:16]}"
 
 
+def _hatch_install_inputs(base: Path) -> list[Path]:
+    """Files an editable install copies or reads once: the version file, forced includes."""
+    try:
+        project = tomllib.loads((base / "pyproject.toml").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as exc:
+        raise RunnerError(f"cannot read {base / 'pyproject.toml'}: {exc}") from exc
+    hatch = project.get("tool", {}).get("hatch", {})
+    wheel = hatch.get("build", {}).get("targets", {}).get("wheel", {})
+    named = [hatch.get("version", {}).get("path"), *wheel.get("force-include", {})]
+    inputs: list[Path] = []
+    for name in filter(None, named):
+        path = base / name
+        inputs += sorted(path.rglob("*")) if path.is_dir() else [path]
+    return inputs
+
+
 def _editable_fingerprint(root: Path, owner: registry_lib.Suite) -> str:
-    """Identify the checkout and package metadata the editable installs point at."""
+    """Identify the checkout and the package inputs the editable installs depend on."""
     install = owner.install
     if install is None:
         raise RunnerError(f"suite {owner.name} has no install spec")
@@ -408,9 +427,9 @@ def _editable_fingerprint(root: Path, owner: registry_lib.Suite) -> str:
     for package in install.editable:
         base = root / package
         digest.update(b"\0" + package.encode() + b"\0")
-        for name in ("pyproject.toml", "setup.py", "setup.cfg"):
-            path = base / name
-            digest.update(name.encode() + b"\0")
+        metadata = [base / name for name in ("pyproject.toml", "setup.py", "setup.cfg")]
+        for path in metadata + _hatch_install_inputs(base):
+            digest.update(str(path.relative_to(base)).encode() + b"\0")
             if path.is_file():
                 digest.update(path.read_bytes())
             digest.update(b"\0")
@@ -904,8 +923,8 @@ def _run_with_venv(
     options: argparse.Namespace,
 ) -> tuple[SuiteResult, list[str], str]:
     """Run under shared locks, or build/re-point under the writer gate and locks."""
-    lock_path = cache / f"{owner.name}.lock"
-    gate_path = cache / f"{owner.name}.writer.lock"
+    lock_path = cache / f"{owner.name}-{VENV_FORMAT}.lock"
+    gate_path = cache / f"{owner.name}-{VENV_FORMAT}.writer.lock"
     budget = _LockBudget(options.install_cap)
     built: float | None = None
     failures = 0
@@ -943,7 +962,8 @@ def _run_with_venv(
         note = "venv cached" if built is None else f"venv built in {built:.0f}s"
         return result, details, note
     raise RunnerError(
-        f"{owner.name}: no stable test environment after {MAX_VENV_LOCK_ATTEMPTS} attempts"
+        f"{owner.name}: no stable test environment after {rounds} rounds, "
+        f"{failures} of them changed by another run before the tests started"
     )
 
 
