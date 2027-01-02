@@ -127,8 +127,12 @@ first hook of the stage and ends the stage when it fails, so a missing sign-off
 shows before the test suites start:
 
 ```bash
-python3 scripts/ci/check-dco.py --merge-base origin/master
+python3 scripts/ci/check-dco.py --merge-base "$(python3 scripts/git-hooks/push-base.py)"
 ```
+
+The hook resolves its comparison base with `scripts/git-hooks/push-base.py`:
+a maintenance branch tracking a release branch compares with that release
+branch; an unknown or ambiguous target keeps `origin/master` and logs why.
 
 `--merge-base REF` checks the commits the push adds on top of `REF`: those
 reachable from the pushed commit but not from `REF`, so commits a branch took

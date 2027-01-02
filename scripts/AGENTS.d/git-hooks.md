@@ -101,8 +101,16 @@ Two invariants:
   standard-library types remain checked. Hosted CI installs hash-locked
   mypy toolchain and intentionally does not install training stack.
 
-local default base remains `origin/master`. Hosted pull requests use that
-same authority; hosted master pushes set `VMAFX_MYPY_BASE_REF` to event's
+local default base is resolved by `git-hooks/push-base.py` /
+`scripts/lib/push_base.py`: use the current branch's configured upstream target
+when it is unambiguous, resolves locally and has a merge base with `HEAD` (a
+maintenance branch tracking `origin/release-0.1.x` compares with that release
+branch); an unknown or ambiguous target keeps `origin/master` and writes the
+reason to stderr. Explicit `VMAFX_MYPY_BASE_REF` still wins. Hook entries that
+pass a base (`dco-sign-off`, `affected-tests`, `check-exit-code-only-tests`)
+resolve it through the same helper, as do the scanner push hooks, PR-body lint
+and direct mkdocs-strict invocations. Hosted pull requests still use
+`origin/master`; hosted master pushes set `VMAFX_MYPY_BASE_REF` to event's
 exact previous commit so post-merge job checks pushed range. Resolve
 explicit base through `rev-parse --verify --end-of-options` before merge-base
 selection; empty or invalid override must fail closed.

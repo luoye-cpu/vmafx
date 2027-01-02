@@ -16,6 +16,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from scripts.lib.push_base import resolve_push_base
 from scripts.lib.safe_subprocess import run as run_command
 
 Finding = tuple[int, str, str]
@@ -70,9 +71,9 @@ def git_output(git: str, args: list[str], cwd: Path) -> tuple[int, str]:
 
 
 def default_branch(git: str, root: Path) -> str:
-    """Return the origin HEAD target, falling back to origin/master if unresolved."""
-    status, output = git_output(git, ["symbolic-ref", "refs/remotes/origin/HEAD"], root)
-    return output.strip() if status == 0 else "origin/master"
+    """Return the selected push comparison base, falling back to origin/master."""
+    del git
+    return resolve_push_base(root)
 
 
 def merge_base(git: str, root: Path, branch: str, ref: str) -> str:

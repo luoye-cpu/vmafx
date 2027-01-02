@@ -50,6 +50,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from scripts.lib.push_base import resolve_push_base
 from scripts.lib.push_head import outgoing_head
 from scripts.lib.safe_subprocess import CommandFailed
 from scripts.lib.safe_subprocess import run as run_command
@@ -313,9 +314,12 @@ def main() -> int:
         root = Path(git("rev-parse", "--show-toplevel").strip()).resolve()
         head = git("rev-parse", "--verify", "HEAD^{commit}").strip()
         outgoing_head(head, root)
-        base_ref = os.environ.get(BASE_REF_ENV, "origin/master").strip()
-        if not base_ref:
-            raise RuntimeError(f"{BASE_REF_ENV} must name a commit when set")
+        if BASE_REF_ENV in os.environ:
+            base_ref = os.environ[BASE_REF_ENV].strip()
+            if not base_ref:
+                raise RuntimeError(f"{BASE_REF_ENV} must name a commit when set")
+        else:
+            base_ref = resolve_push_base(root)
         base_tip = git(
             "rev-parse", "--verify", "--end-of-options", f"{base_ref}^{{commit}}"
         ).strip()

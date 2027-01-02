@@ -23,7 +23,8 @@
 #     CI's deep-dive-checklist does. Only `gh` metadata carries the author
 #     identity both need; the public-page fallback never exempts.
 #   - Otherwise: fetches the PR body via `gh pr view`, computes the diff
-#     via `git diff --name-only origin/master..HEAD`, and runs
+#     via `git diff --name-only <base>..HEAD` where `<base>` is the selected
+#     push comparison base (the branch upstream target or origin/master), and runs
 #     scripts/ci/validate-pr-body.sh. Non-zero exit blocks the push.
 #   - Fails closed if neither metadata path can determine PR state.
 #
@@ -286,6 +287,11 @@ if [ -z "${repo_root}" ]; then
 fi
 
 validator="${repo_root}/scripts/ci/validate-pr-body.sh"
+if [ -f "${repo_root}/scripts/git-hooks/push-base.py" ]; then
+  base_ref="$(python3 "${repo_root}/scripts/git-hooks/push-base.py")" || base_ref="origin/master"
+else
+  base_ref="origin/master"
+fi
 if [ ! -x "${validator}" ]; then
   # Validator missing — skip silently. Older branches that pre-date
   # this hook should not be blocked from pushing.
@@ -358,8 +364,8 @@ if [ "${is_draft}" = "true" ]; then
 fi
 
 tmp_diff="${temporary_directory}/changed-files.txt"
-if git rev-parse --verify origin/master >/dev/null 2>&1; then
-  base="$(git merge-base origin/master HEAD 2>/dev/null)" || base=""
+if git rev-parse --verify --quiet "${base_ref}^{commit}" >/dev/null 2>&1; then
+  base="$(git merge-base "${base_ref}" HEAD 2>/dev/null)" || base=""
   if [ -n "${base}" ]; then
     git diff --name-only "${base}..HEAD" >"${tmp_diff}" 2>/dev/null || : >"${tmp_diff}"
   else
@@ -405,8 +411,8 @@ if [ -z "${body}" ]; then
   exit 0
 fi
 
-if ! git rev-parse --verify origin/master >/dev/null 2>&1; then
-  echo "pre-push-pr-body-lint: origin/master missing locally — run 'git fetch origin master'. Skipping." >&2
+if ! git rev-parse --verify --quiet "${base_ref}^{commit}" >/dev/null 2>&1; then
+  echo "pre-push-pr-body-lint: ${base_ref} missing locally — run 'git fetch origin master'. Skipping." >&2
   exit 0
 fi
 

@@ -109,7 +109,10 @@ Three parts make up the wiring:
 - **Selection.** The check is selected by changed `docs/` or `mkdocs.yml`
   paths in Git's pushed-ref range. A direct invocation of
   `pre-push-mkdocs-strict.sh` selects documentation changes relative to
-  `origin/master`, and runs conservatively when that base is unavailable.
+  the selected push comparison base (`scripts/git-hooks/push-base.py`: the
+  branch's configured upstream target when unambiguous, otherwise
+  `origin/master` with a stderr note), and runs conservatively when that base
+  is unavailable.
   The build validates the active working tree, as other local source checks
   do; CI validates the submitted commit in a clean checkout.
 - **Migration.** Installations predating

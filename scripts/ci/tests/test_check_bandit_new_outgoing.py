@@ -133,10 +133,11 @@ class CheckBanditNew(BanditNewTestCase):
         with mock.patch.dict(os.environ, {"PRE_COMMIT_TO_REF": "outgoing"}):
             self.assertEqual(self.invoke("harness.py")[0], 0)
 
-    def test_default_branch_symbolic_ref_and_override(self) -> None:
-        """The origin HEAD target succeeds; an explicit missing base overrides it and exits 2."""
-        self.git("branch", "origin/main", "master")
-        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/origin/main")
+    def test_default_branch_upstream_target_and_override(self) -> None:
+        """A configured upstream target succeeds; an explicit missing base overrides it and exits 2."""
+        self.git("update-ref", "refs/remotes/origin/main", "master")
+        self.git("config", "branch.change.remote", "origin")
+        self.git("config", "branch.change.merge", "refs/heads/main")
         self.assertEqual(self.invoke("harness.py", base=None)[0], 0)
         self.assertEqual(self.invoke("harness.py", base="missing")[0], 2)
 

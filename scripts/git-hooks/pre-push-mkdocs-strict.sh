@@ -45,30 +45,41 @@ fi
 
 # ── Detect whether the push touches docs/ or mkdocs.yml ──────────────────────
 # The framework selects this hook from Git's pushed-file range. For a direct
-# invocation, fall back to the local branch diff against origin/master.
+# invocation, fall back to the local branch diff against the selected push base.
 touched_docs=0
+
+resolve_push_base() {
+  if [ -f "${repo_root}/scripts/git-hooks/push-base.py" ]; then
+    python3 "${repo_root}/scripts/git-hooks/push-base.py" || printf '%s\n' origin/master
+  else
+    printf '%s\n' origin/master
+  fi
+}
 
 if [ "${PRE_COMMIT_REMOTE_NAME+x}" = x ]; then
   # Selection already used the pushed ref, which may differ from HEAD.
   touched_docs=1
-elif ! git rev-parse --verify origin/master >/dev/null 2>&1; then
-  # No remote reference yet (first push) — run the check conservatively.
-  touched_docs=1
 else
-  if ! base="$(git merge-base origin/master HEAD 2>/dev/null)"; then
+  base_ref="$(resolve_push_base)" || base_ref="origin/master"
+  if ! git rev-parse --verify --quiet "${base_ref}^{commit}" >/dev/null 2>&1; then
+    # No remote reference yet (first push) — run the check conservatively.
+    touched_docs=1
+  elif ! base="$(git merge-base "${base_ref}" HEAD 2>/dev/null)"; then
     base=""
   fi
-  if [ -n "${base}" ]; then
-    # Consume the full diff before matching: grep -q can close a large pipe
-    # early, making Git fail with SIGPIPE under pipefail and skipping docs.
-    if ! changed_files="$(git diff --name-only "${base}..HEAD" 2>/dev/null)"; then
-      touched_docs=1
-    elif grep -qE '^(docs/|mkdocs\.yml)' <<<"${changed_files}"; then
+  if [ "${touched_docs}" -eq 0 ]; then
+    if [ -n "${base}" ]; then
+      # Consume the full diff before matching: grep -q can close a large pipe
+      # early, making Git fail with SIGPIPE under pipefail and skipping docs.
+      if ! changed_files="$(git diff --name-only "${base}..HEAD" 2>/dev/null)"; then
+        touched_docs=1
+      elif grep -qE '^(docs/|mkdocs\.yml)' <<<"${changed_files}"; then
+        touched_docs=1
+      fi
+    else
+      # Cannot compute merge-base — run conservatively.
       touched_docs=1
     fi
-  else
-    # Cannot compute merge-base — run conservatively.
-    touched_docs=1
   fi
 fi
 

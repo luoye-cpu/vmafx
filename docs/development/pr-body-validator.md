@@ -127,7 +127,7 @@ the dispatcher reaches it through the pre-commit framework.
 For one-off checks without installing the hook:
 
 ```bash
-# Body via stdin, diff auto-computed from origin/master..HEAD
+# Body via stdin, diff auto-computed from the selected push base..HEAD
 gh pr view 260 --json body -q .body \
   | scripts/ci/validate-pr-body.sh
 
@@ -263,11 +263,15 @@ re-regression is reported as a hang instead of becoming one.
      with the author, head ref and changed files CI passes it; needs `gh`
      metadata, the public-page fallback never exempts),
    - the PR body is empty (CI will catch it),
-   - `origin/master` is missing locally (run
+   - the selected comparison base is missing locally (the hook prints the
+     base name and the fetch command to run; for `origin/master` that is
      `git fetch origin master:refs/remotes/origin/master`).
 5. Otherwise computes
-   `git diff --name-only $(git merge-base origin/master HEAD)..HEAD` and
-   feeds body and diff into `scripts/ci/validate-pr-body.sh`.
+   `git diff --name-only $(git merge-base <selected-base> HEAD)..HEAD` and
+   feeds body and diff into `scripts/ci/validate-pr-body.sh`. The selected
+   base comes from `scripts/git-hooks/push-base.py`: the branch's configured
+   upstream target when unambiguous, otherwise `origin/master` with a stderr
+   note.
 6. A non-zero exit blocks the push and prints the same `::error` lines the CI
    gate would emit.
 
@@ -292,9 +296,9 @@ will pass. CI is authoritative for two reasons:
 
 - **Diff source differs.** CI uses
   `git diff --name-only ${BASE_SHA}..${HEAD_SHA}` from the PR object;
-  the hook uses `git diff --name-only $(git merge-base origin/master
+  the hook uses `git diff --name-only $(git merge-base <selected-base>
   HEAD)..HEAD`. These usually agree but can diverge on stale local
-  `origin/master` refs. Run `git fetch origin master` before relying
+  base refs. Run `git fetch` for the selected base before relying
   on the hook.
 - **Body source differs.** The hook fetches the body via `gh pr view`
   *as last saved on GitHub*. If you have unsaved edits in a local

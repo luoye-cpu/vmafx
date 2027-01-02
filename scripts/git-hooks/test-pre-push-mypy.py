@@ -15,12 +15,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from scripts.lib.push_base import resolve_push_base
 from scripts.lib.safe_subprocess import TextCommandResult
 from scripts.lib.safe_subprocess import run as run_command
 
 SCRIPT = Path(__file__).with_name("pre-push-mypy.py").resolve()
 HELPER = SCRIPT.parents[1] / "lib/safe_subprocess.py"
 PUSH_HEAD = SCRIPT.parents[1] / "lib/push_head.py"
+PUSH_BASE = SCRIPT.parents[1] / "lib/push_base.py"
 CONFIG = SCRIPT.parents[2] / ".pre-commit-config.yaml"
 ROOT = SCRIPT.parents[2]
 GIT = shutil.which("git") or "/usr/bin/git"
@@ -173,6 +175,8 @@ class MypyScope(unittest.TestCase):
         self.commit("base")
         self.git("update-ref", "refs/remotes/origin/master", "HEAD")
         self.git("switch", "-qc", "feature")
+        self.git("config", "branch.feature.remote", "origin")
+        self.git("config", "branch.feature.merge", "refs/heads/master")
         binary = self.directory / "bin"
         binary.mkdir()
         self.checker = binary / "mypy"
@@ -297,6 +301,7 @@ class MypyScope(unittest.TestCase):
         self.write("scripts/git-hooks/pre-push-mypy.py", SCRIPT.read_text())
         self.write("scripts/lib/safe_subprocess.py", HELPER.read_text())
         self.write("scripts/lib/push_head.py", PUSH_HEAD.read_text())
+        self.write("scripts/lib/push_base.py", PUSH_BASE.read_text())
         self.write(
             ".pre-commit-config.yaml",
             "repos:\n  - repo: local\n    hooks:\n      - id: mypy-local\n" + hook,
@@ -420,6 +425,46 @@ class MypyScope(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("no ai/, scripts/ or bindings/python/vmafx/ Python files", result.stdout)
         self.assertFalse(self.receipt.exists())
+
+    def test_maintenance_branch_compares_with_release_upstream(self) -> None:
+        """A maintenance branch tracking a release branch does not inherit its debt from master."""
+        self.git("switch", "-qc", "release-0.1.x")
+        self.write("scripts/release_only.py", 'release_debt: int = "debt"  # BAD\n')
+        self.commit("release branch owns a finding")
+        self.git("update-ref", "refs/remotes/origin/release-0.1.x", "HEAD")
+        self.git("switch", "-qc", "maintenance/release-0.1.x")
+        self.git("config", "branch.maintenance/release-0.1.x.remote", "origin")
+        self.git(
+            "config",
+            "branch.maintenance/release-0.1.x.merge",
+            "refs/heads/release-0.1.x",
+        )
+        self.write("scripts/owned.py", "owned: int = 1\n")
+        self.commit("clean maintenance change")
+        messages: list[str] = []
+        self.assertEqual(
+            resolve_push_base(self.root, env=self.environment, log=messages.append),
+            "origin/release-0.1.x",
+            messages,
+        )
+        self.assertEqual(
+            self.git("diff", "--name-only", "origin/release-0.1.x", "HEAD"),
+            "scripts/owned.py",
+        )
+        # Windows PATH lookup ignores extensionless scripts; give the POSIX
+        # fixture checker a .cmd shim there so this integration test still runs.
+        if os.name == "nt":
+            self.checker.with_name("mypy.cmd").write_text(
+                f'@echo off\r\n"{sys.executable}" "{self.checker}" %*\r\n',
+                encoding="utf-8",
+            )
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertTrue(
+            self.receipt.exists(), f"{result!r}\n{self.git('status', '--short', '--branch')}"
+        )
+        self.assertEqual(json.loads(self.receipt.read_text()), ["scripts/owned.py"])
 
     def test_explicit_ci_base_preserves_push_delta_inheritance(self) -> None:
         """Hosted push checks may compare with event.before without changing local defaults."""
@@ -748,6 +793,7 @@ class MypyModuleIdentity(unittest.TestCase):
                 MYPY,
                 *MYPY_ISOLATION_ARGS,
                 str(HELPER.relative_to(ROOT)),
+                str(PUSH_BASE.relative_to(ROOT)),
                 str(SCRIPT.relative_to(ROOT)),
             ],
             allowed_executables=(MYPY,),

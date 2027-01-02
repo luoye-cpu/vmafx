@@ -139,6 +139,7 @@ FIXTURE_REPO_FILES = (
     "scripts/__init__.py",
     "scripts/lib/__init__.py",
     "scripts/lib/safe_subprocess.py",
+    "scripts/lib/push_base.py",
     "scripts/lib/new_scanner_findings.py",
     "scripts/ci/extract_tree_blobs.py",
     "scripts/ci/pr-body-input.sh",

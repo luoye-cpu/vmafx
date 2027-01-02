@@ -27,7 +27,11 @@ from scripts.ci.tests import check_dco_fixture as fx  # noqa: E402
 from scripts.lib.safe_subprocess import TextCommandResult, run  # noqa: E402
 
 REVIEW_BOT = ("coderabbitai[bot]", "136622811+coderabbitai[bot]@users.noreply.github.com")
-HOOK_ENTRY = ["python3", "scripts/ci/check-dco.py", "--merge-base", "origin/master"]
+HOOK_ENTRY = [
+    "bash",
+    "-c",
+    'python3 scripts/ci/check-dco.py --merge-base "$(python3 scripts/git-hooks/push-base.py)"',
+]
 
 
 def push_gate(

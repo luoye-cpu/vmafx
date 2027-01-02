@@ -385,10 +385,16 @@ scripts/githooks/state-sync.sh
 
 The `mypy-local` hook implements the touched-file rule in
 [agent hard rule 10](agent-hard-rules.md): every added, copied, modified,
-renamed or type-changed `*.py` path under `ai/` and `scripts/` in
-`git diff origin/master...HEAD` is checked. Deleted paths are omitted.
-The strict settings in `pyproject.toml` still apply. Fetch `origin/master`
-before validating a rebased branch; a missing merge base blocks the push.
+renamed or type-changed `*.py` path under `ai/` and `scripts/` in the push
+comparison range is checked. The range starts at the merge base with the
+current branch's configured upstream target (for example
+`origin/release-0.1.x` for a maintenance branch tracking that release branch);
+when that target is unknown, ambiguous, missing locally or has no merge base
+with `HEAD`, the hook keeps `origin/master` and prints the reason to its log.
+Hosted pull requests still compare with the fetched `origin/master`. Deleted
+paths are omitted. The strict settings in `pyproject.toml` still apply. Fetch
+the selected base before validating a rebased branch; a missing base blocks
+the push.
 
 The hook runs once on every push and derives this complete set itself.
 Pre-commit's old-remote-tip/new-tip file list can include unrelated changes
@@ -417,10 +423,13 @@ Two consequences worth knowing:
 
 The delta keeps inherited debt from blocking unrelated changes. The required
 hosted `Python Lint` job and the local hook both run this same gate; neither
-uses a separate whole-tree exception list. Pull requests compare with the
+uses a separate whole-tree exception list. Hosted pull requests compare with the
 fetched `origin/master`, while a master push supplies the event's exact prior
 commit through `VMAFX_MYPY_BASE_REF`, so post-merge CI checks the Python paths
-that actually landed rather than comparing `HEAD` with itself.
+that actually landed rather than comparing `HEAD` with itself. Locally the hook
+uses the selected push comparison base (`scripts/git-hooks/push-base.py`); a
+maintenance branch tracking a release branch compares with that release branch,
+and an unknown or ambiguous target keeps `origin/master` with a logged reason.
 
 Both blocking callers pass `--no-site-packages` and
 `--disable-error-code=import-not-found`. Its result therefore does not depend
@@ -773,10 +782,12 @@ bash scripts/ci/tests/test-native-pre-commit.sh
 ## Merge-base delta checks (`flawfinder-new`, `bandit-new`, `windows-c-syntax-new`)
 
 Three hook trios compare changed sources against their merge-base copy through
-`scripts/lib/new_scanner_findings.py`. Flawfinder and Bandit block on new
-findings. The Windows C hooks only report them. All three push hooks run
-`--outgoing` unconditionally at `pre-push` (`pass_filenames: false`,
-`always_run: true`).
+`scripts/lib/new_scanner_findings.py`. Their push and commit comparisons use
+`scripts/lib/push_base.py`: the branch's configured upstream target when it is
+unambiguous and resolves locally, otherwise `origin/master` with a stderr note.
+Flawfinder and Bandit block on new findings. The Windows C hooks only report
+them. All three push hooks run `--outgoing` unconditionally at `pre-push`
+(`pass_filenames: false`, `always_run: true`).
 
 - `flawfinder-new`, `flawfinder-new-push` and `test-flawfinder-new` run
   `scripts/ci/check_flawfinder_new.py` on changed C/C++ sources.

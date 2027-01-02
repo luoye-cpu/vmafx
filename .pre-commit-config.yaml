@@ -34,7 +34,7 @@ repos:
       # branch-creation race ADR-3661 accepts.
       - id: dco-sign-off
         name: DCO sign-off on outgoing commits (ADR-2462, ADR-3661)
-        entry: python3 scripts/ci/check-dco.py --merge-base origin/master
+        entry: bash -c 'python3 scripts/ci/check-dco.py --merge-base "$(python3 scripts/git-hooks/push-base.py)"'
         language: system
         always_run: true
         pass_filenames: false
@@ -1154,7 +1154,7 @@ repos:
       # First run builds the suite venv; ai needs about 6 GB.
       - id: affected-tests
         name: tests naming changed files
-        entry: python3 scripts/ci/run_affected_suites.py --focused --merge-base origin/master
+        entry: bash -c 'python3 scripts/ci/run_affected_suites.py --focused --merge-base "$(python3 scripts/git-hooks/push-base.py)"'
         language: system
         always_run: true
         pass_filenames: false
@@ -1164,7 +1164,7 @@ repos:
 
       - id: check-exit-code-only-tests
         name: New or modified scripts/ci/tests functions assert more than exit code 0
-        entry: python3 -B scripts/ci/check_exit_code_only_tests.py --changed-against origin/master
+        entry: bash -c 'python3 -B scripts/ci/check_exit_code_only_tests.py --changed-against "$(python3 scripts/git-hooks/push-base.py)"'
         language: system
         always_run: true
         pass_filenames: false

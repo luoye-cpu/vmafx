@@ -151,7 +151,10 @@ has one canonical identity.
 
 Pull requests compare with `origin/master`. A master push compares with the
 event's previous commit, so hosted post-merge validation covers the pushed
-range. See [ADR-1310](../adr/1310-mypy-ci-fail-closed.md) and the detailed
+range. Locally, `scripts/git-hooks/push-base.py` lets a branch tracking a
+release branch compare with that release branch; unknown or ambiguous targets
+keep `origin/master` and print the reason to the log. See
+[ADR-1310](../adr/1310-mypy-ci-fail-closed.md) and the detailed
 [hook contract](pre-commit-hooks.md#python-push-scope).
 
 ## Draft pull requests defer heavy CI
