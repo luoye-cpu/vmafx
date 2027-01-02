@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -143,14 +144,29 @@ class CheckCopyrightTests(unittest.TestCase):
         self.assertEqual(usable_bash(None, True, ""), "bash")
 
     @unittest.skipIf(os.name == "nt", "Windows file names hold no carriage return")
-    def test_a_carriage_return_in_a_path_is_kept(self) -> None:
-        for name in ("mid\rdle.c", "trailing.c\r"):
-            with self.subTest(name=repr(name)):
-                file = self.work_dir / name
-                file.write_text("int x = 0;\n", encoding="utf-8")
-                res = self.run_check(file)
-                self.assertEqual(res.returncode, 1, res.stderr)
-                self.assertIn("missing Copyright header", res.stderr)
+    def test_a_carriage_return_inside_a_path_is_kept(self) -> None:
+        file = self.work_dir / "mid\rdle.c"
+        file.write_text("int x = 0;\n", encoding="utf-8")
+        res = self.run_check(file)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("missing Copyright header", res.stderr)
+
+    def test_a_trailing_carriage_return_reaches_the_filter_output(self) -> None:
+        # The filter, not the shell, owns line endings: a final CR belongs to the path.
+        result = subprocess.run(  # noqa: S603 -- fixed interpreter and script argv
+            [
+                sys.executable,
+                str(ROOT / "scripts/ci/lint_exceptions.py"),
+                "filter",
+                "spdx",
+                "--",
+                "trailing.c\r",
+            ],
+            capture_output=True,
+            check=False,
+            timeout=SCRIPT_TIMEOUT_S,
+        )
+        self.assertEqual((result.returncode, result.stdout), (0, b"trailing.c\r\n"), result.stderr)
 
     def test_valid_c_file_passes(self) -> None:
         file = self.work_dir / "sample.c"
