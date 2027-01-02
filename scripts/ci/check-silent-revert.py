@@ -385,6 +385,8 @@ def parse_diff_details(
     rename_to: str | None = None
     renames: list[tuple[str, str]] = []
     in_hunk = False
+    old_seen = False
+    new_seen = False
 
     def flush_rename() -> None:
         if rename_from is not None and rename_to is not None:
@@ -395,20 +397,24 @@ def parse_diff_details(
             flush_rename()
             old_path = new_path = path = None
             rename_from = rename_to = None
-            in_hunk = False
+            in_hunk = old_seen = new_seen = False
         elif not in_hunk and line.startswith("rename from "):
             rename_from = _parse_rename_path(line, "rename from ")
         elif not in_hunk and line.startswith("rename to "):
             rename_to = _parse_rename_path(line, "rename to ")
         elif not in_hunk and line.startswith("--- "):
+            old_seen = True
             old_path = _parse_header_path(line, "--- ")
             path = _merge_header_paths(old_path, new_path, rename_from, rename_to)
         elif not in_hunk and line.startswith("+++ "):
+            new_seen = True
             new_path = _parse_header_path(line, "+++ ")
             path = _merge_header_paths(old_path, new_path, rename_from, rename_to)
         elif line.startswith("@@"):
             if path is None:
                 raise DiffHeaderError(f"diff hunk has no readable file header: {line!r}")
+            if not (old_seen and new_seen):
+                raise DiffHeaderError(f"diff hunk requires both file headers: {line!r}")
             in_hunk = True
         elif not in_hunk and line.startswith(("---", "+++")):
             raise DiffHeaderError(f"unreadable diff header: {line!r}")
@@ -980,14 +986,20 @@ def commit_diffs(
     sha = ""
     added: Lines = Lines()
     removed: Lines = Lines()
+    in_hunk = False
     for line in text.split("\n"):
         if line.startswith("__commit__ "):
             if sha:
                 out.append((sha, added, removed))
             sha, added, removed = line.split(" ", 1)[1].strip(), Lines(), Lines()
-        elif line.startswith("+") and not line.startswith("+++"):
+            in_hunk = False
+        elif line.startswith("diff --git "):
+            in_hunk = False
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and line.startswith("+"):
             added[line[1:].rstrip()] += 1
-        elif line.startswith("-") and not line.startswith("---"):
+        elif in_hunk and line.startswith("-"):
             removed[line[1:].rstrip()] += 1
     if sha:
         out.append((sha, added, removed))

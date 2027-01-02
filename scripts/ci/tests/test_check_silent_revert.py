@@ -1512,6 +1512,50 @@ class SilentRevertGateTest(unittest.TestCase):
     def test_quote_in_filename_is_reported_by_all_shapes(self) -> None:
         self.assert_all_shapes_report('qu"ote.c')
 
+    def test_commit_diffs_keeps_marker_like_hunk_content(self) -> None:
+        """History bags must not mistake ``---``/``+++`` hunk content for headers."""
+        self.write("core/src/query.sql", "-- old comment\nSELECT 1;\n")
+        self.commit("feat(core): add the query")
+        self.write("core/src/query.sql", "++ new marker\nSELECT 2;\n")
+        second = self.commit("refactor(core): rewrite the query")
+        spec = importlib.util.spec_from_file_location("check_silent_revert_gate_history", GATE)
+        assert spec is not None and spec.loader is not None
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        diffs = {
+            sha: (added, removed)
+            for sha, added, removed in gate.commit_diffs(
+                gate.Repo(self.repo), second, "core/src/query.sql", 10
+            )
+        }
+        added, removed = diffs[second]
+        self.assertEqual(added.get("++ new marker"), 1)
+        self.assertEqual(removed.get("-- old comment"), 1)
+        self.assertNotIn("a/core/src/query.sql", added)
+        self.assertNotIn("b/core/src/query.sql", removed)
+
+    def test_deleted_sql_comment_is_in_resurrection_history(self) -> None:
+        """Restoring a deleted ``--`` line is a resurrection, not new authorship."""
+        self.write("core/src/query.sql", "-- keep note\nSELECT 1;\n")
+        self.write("README.md", "# fixture\n")
+        start = self.commit("feat(core): add the query")
+        git(self.repo, "checkout", "-q", "-b", "feature", start)
+        self.write("README.md", "# fixture\n\nbranch note\n")
+        self.commit("docs: note the fixture")
+        git(self.repo, "checkout", "-q", "master")
+        self.write("core/src/query.sql", "SELECT 1;\n")
+        base = self.commit("refactor(core): drop the old comment")
+        git(self.repo, "checkout", "-q", "feature")
+        git(self.repo, "merge", "--no-commit", "--no-ff", base, check=False)
+        self.write("core/src/query.sql", "-- keep note\nSELECT 1;\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "merge master into feature")
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("resurrected", result.stdout)
+        self.assertIn("-- keep note", result.stdout)
+
 
 class DiffHeaderParsingTest(unittest.TestCase):
     """Direct parsing and fail-closed checks for diff headers (#4030)."""
@@ -1604,11 +1648,29 @@ class DiffHeaderParsingTest(unittest.TestCase):
             ),
             ("@@ -1 +1 @@\n-x\n+y\n", "no readable file header"),
             ("diff --git a/foo b/foo\n--- a/foo\n+++ b/\n@@ -1 +1 @@\n", "unreadable diff header"),
+            ("diff --git a/foo b/foo\n--- a/foo\n@@ -1 +1 @@\n-x\n+y\n", "both file headers"),
+            ("diff --git a/foo b/foo\n+++ b/foo\n@@ -1 +1 @@\n-x\n+y\n", "both file headers"),
         )
         for diff, message in cases:
             with self.subTest(message=message):
                 with self.assertRaisesRegex(self.gate.DiffHeaderError, message):
                     self.gate.parse_diff(diff)
+
+    def test_parse_diff_accepts_headerless_sections_without_hunks(self) -> None:
+        """Mode-only changes and pure renames have no file headers and no hunk."""
+        diff = (
+            "diff --git a/core/src/old.c b/core/src/new.c\n"
+            "similarity index 100%\n"
+            "rename from core/src/old.c\n"
+            "rename to core/src/new.c\n"
+            "diff --git a/core/src/mode.c b/core/src/mode.c\n"
+            "old mode 100644\n"
+            "new mode 100755\n"
+        )
+        added, removed, renames = self.gate.parse_diff_details(diff)
+        self.assertEqual(renames, [("core/src/old.c", "core/src/new.c")])
+        self.assertEqual(added, {})
+        self.assertEqual(removed, {})
 
     def test_malformed_ls_tree_record_raises_git_error(self) -> None:
         fake = mock.Mock()
