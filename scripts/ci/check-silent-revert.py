@@ -67,7 +67,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 # Resolved once: an absolute path keeps the invocation independent of whatever
 # PATH the caller (a CI step, a Makefile recipe, a hook) happens to export.
@@ -126,35 +126,47 @@ class DiffHeaderError(RuntimeError):
     """A file header in ``git diff`` output cannot be read unambiguously."""
 
 
+class GitOutput(NamedTuple):
+    """Exit status and decoded streams of one finished git call."""
+
+    returncode: int
+    stdout: str
+    stderr: str
+
+
 class Repo:
     """Read-only git accessor rooted at one working tree."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
 
-    def run(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    def run(self, *args: str, check: bool = True) -> GitOutput:
         """Invoke git with a fixed argv (never a shell) and return the result."""
         try:
             proc = subprocess.run(  # noqa: S603 -- fixed argv list, no shell, no user string splicing
                 [GIT, "-C", str(self.root), *args],
+                # Bytes, not text: decoded below so a lone carriage return survives.
                 capture_output=True,
-                text=True,
-                # git content is bytes: a file auto-detected as text may hold any
-                # byte (a flat-grey raw frame is all 0x80). Strict UTF-8 decoding
-                # crashed the gate; surrogateescape keeps every byte and compares
-                # removed and added lines exactly.
-                encoding="utf-8",
-                errors="surrogateescape",
                 check=False,
                 timeout=GIT_TIMEOUT_S,
             )
         except subprocess.TimeoutExpired as exc:
             raise GitError(f"git {' '.join(args)} timed out after {GIT_TIMEOUT_S}s") from exc
-        if check and proc.returncode != 0:
+        # git content is bytes: a file auto-detected as text may hold any byte (a
+        # flat-grey raw frame is all 0x80). Strict UTF-8 decoding crashed the gate;
+        # surrogateescape keeps every byte and compares removed and added lines
+        # exactly. subprocess's text mode would also turn a carriage return inside a
+        # line into a line break and split that line in two.
+        result = GitOutput(
+            proc.returncode,
+            proc.stdout.decode("utf-8", "surrogateescape"),
+            proc.stderr.decode("utf-8", "surrogateescape"),
+        )
+        if check and result.returncode != 0:
             raise GitError(
-                f"git {' '.join(args)} failed ({proc.returncode}): {proc.stderr.strip()}"
+                f"git {' '.join(args)} failed ({result.returncode}): {result.stderr.strip()}"
             )
-        return proc
+        return result
 
     def out(self, *args: str) -> str:
         return self.run(*args).stdout
@@ -395,7 +407,7 @@ def merge_result_tree(repo: Repo, base: str, head: str) -> str:
             "  git reported:\n    " + "\n    ".join(conflicts[:12])
         )
     raise GitError(
-        "`git merge-tree --write-tree` is unavailable (git >= 2.38 required): "
+        "`git merge-tree --write-tree` failed: "
         + (proc.stderr.strip() or f"exit {proc.returncode}")
     )
 
@@ -916,7 +928,9 @@ def main(argv: list[str] | None = None) -> int:
         base, head = resolve_endpoints(repo, args)
         findings = analyse(repo, base, head, max(1, args.history_window))
     except (GitError, AllowlistError, DiffHeaderError) as err:
-        print(f"::error title=Silent-revert gate could not run::{printable(str(err))}")
+        # %0A is the line break of a workflow annotation; the rest stays escaped.
+        message = "%0A".join(printable(line) for line in str(err).split("\n"))
+        print(f"::error title=Silent-revert gate could not run::{message}")
         return 2
 
     if args.json_out:

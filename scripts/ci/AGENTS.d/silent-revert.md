@@ -39,6 +39,8 @@ Four load-bearing properties. Drop one, gate becomes decoration.
    commands. Query history with NUL-delimited `cat-file -Z` and
    `--literal-pathspecs` so newline paths and pathspec glob characters select
    only the reported file.
+   Read git output as bytes, decode `surrogateescape`; never `text=True`: it
+   turns lone CR inside line into line break, tail then parses as diff header.
    Keep `--find-renames` in `DIFF_FLAGS`, renamed file keyed by new name. With
    `--no-renames` branch's own rename counts as intent to remove every line, so
    loss in later merge commit reads `clean`, and sound rename pulls are refused.
@@ -57,4 +59,4 @@ covers rendered files only; never widen it to source trees.
 `core/src/feature/cuda/integer_vif_cuda.c`, and PR deleting them reset file to
 pre-marker blob.
 
-Regression: `python3 scripts/ci/tests/test_check_silent_revert.py` (43 tests).
+Regression: `python3 scripts/ci/tests/test_check_silent_revert.py` (48 tests).

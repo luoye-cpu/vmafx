@@ -267,6 +267,24 @@ class SilentRevertGateTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
+    def test_carriage_return_inside_a_line_does_not_split_it(self) -> None:
+        """Text after a lone CR belongs to its line and is never read as a diff header."""
+        lines = [f"int keep_line_{index}(void);\n" for index in range(40)]
+        target = self.repo / "scaler.c"
+        target.write_bytes("".join(lines).encode())
+        self.commit("feat(core): add the declarations")
+        git(self.repo, "branch", "feature")
+        self.write("notes.txt", "a note on the target\n")
+        base = self.commit("docs: add a note")
+        git(self.repo, "checkout", "-q", "feature")
+        lines[2] = "int first_change(void);\rdiff --git in a comment\n"
+        lines[30] = "int second_change(void);\n"
+        target.write_bytes("".join(lines).encode())
+        head = self.commit("refactor(core): change two declarations")
+        result = run_gate(self.repo, base, head)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("removes no target work.", result.stdout)
+
     def test_stale_branch_that_does_not_touch_the_file_is_clean(self) -> None:
         """Being behind the target is not by itself a revert."""
         start = self.seed()
@@ -890,6 +908,73 @@ class DiffHeaderParsingTest(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["input"], rev.encode() + b":line\nbreak.c\0")
         self.assertFalse(run.call_args.kwargs["text"])
         self.assertIn("--literal-pathspecs", repo.out.call_args.args)
+
+    def history_response(self, stdout: bytes, returncode: int = 0) -> dict[str, str]:
+        """Feed ``history_blobs`` one raw cat-file response for a two-commit history."""
+        repo = mock.Mock(root=Path())
+        repo.out.return_value = "a" * 40 + "\n" + "c" * 40 + "\n"
+        proc = subprocess.CompletedProcess(["git"], returncode, stdout, b"fatal: broken pack")
+        with mock.patch.object(self.gate.subprocess, "run", return_value=proc):
+            seen: dict[str, str] = self.gate.history_blobs(repo, "master", "x.c", 40)
+        return seen
+
+    def test_history_blobs_reads_missing_and_submodule_rows(self) -> None:
+        missing = b"a" * 40 + b":x.c missing\0"
+        blob = b"b" * 40
+        for row in (blob, blob + b" submodule"):
+            with self.subTest(row=row):
+                seen = self.history_response(missing + row + b"\0")
+                self.assertEqual(seen, {"b" * 40: "c" * 40})
+
+    def test_history_blobs_rejects_a_response_it_cannot_trust(self) -> None:
+        row = b"b" * 40
+        cases = (
+            (row + b"\0" + row + b"\0", 128, r"failed \(128\): fatal: broken pack"),
+            (row + b"\0" + row, 0, "unterminated history response"),
+            (b"", 0, "returned 0 rows for 2 history queries"),
+            (row + b"\0", 0, "returned 1 rows for 2 history queries"),
+            (row + b"\0" + row + b"\0" + row + b"\0", 0, "returned 3 rows for 2"),
+            (row + b"\0" + b"a1b2 ambiguous\0", 0, "unexpected response"),
+            (row + b"\0" + b"c" * 40 + b":other.c missing\0", 0, "unexpected response"),
+        )
+        for stdout, code, message in cases:
+            with self.subTest(message=message, rows=stdout.count(b"\0")):
+                with self.assertRaisesRegex(self.gate.GitError, message):
+                    self.history_response(stdout, code)
+
+    def version_repo(self, stdout: str, returncode: int = 0) -> mock.Mock:
+        repo = mock.Mock()
+        repo.run.return_value = subprocess.CompletedProcess(["git"], returncode, stdout, "no git")
+        return repo
+
+    def test_git_version_floor(self) -> None:
+        for text in ("git version 2.42.0\n", "git version 2.43.1.windows.1\n", "git version 3.0\n"):
+            with self.subTest(accepted=text):
+                self.gate.require_git_version(self.version_repo(text))
+        cases = (
+            ("git version 2.41.9\n", 0, r"git >= 2\.42 is required \(found 2\.41\)"),
+            ("git version 1.99\n", 0, r"found 1\.99"),
+            ("something else\n", 0, "cannot parse git version"),
+            ("", 127, "cannot determine git version: no git"),
+        )
+        for text, code, message in cases:
+            with self.subTest(refused=text):
+                with self.assertRaisesRegex(self.gate.GitError, message):
+                    self.gate.require_git_version(self.version_repo(text, code))
+
+    def test_old_git_stops_the_gate(self) -> None:
+        old = self.gate.GitError("git >= 2.42 is required (found 2.41)\nsecond line")
+        with tempfile.TemporaryDirectory() as tmp:
+            git(Path(tmp), "init", "-q", "-b", "master")
+            git(Path(tmp), "commit", "-q", "--allow-empty", "-m", "chore: start")
+            output = io.StringIO()
+            with (
+                mock.patch.object(self.gate, "require_git_version", side_effect=old),
+                contextlib.redirect_stdout(output),
+            ):
+                code = self.gate.main(["--repo", tmp, "--base", "HEAD", "--head", "HEAD"])
+        self.assertEqual(code, 2)
+        self.assertIn("(found 2.41)%0Asecond line\n", output.getvalue())
 
     def test_history_queries_use_literal_pathspecs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
