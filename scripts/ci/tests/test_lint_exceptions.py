@@ -256,6 +256,22 @@ class RootExceptionsTests(unittest.TestCase):
                 code = bare.main(["lint_exceptions.py", "filter", "spdx", "--", "README.md"])
         self.assertEqual((code, out.getvalue()), (0, "README.md\n"))
 
+    def test_filter_output_uses_lf_on_every_platform(self) -> None:
+        result = subprocess.run(  # noqa: S603 -- fixed interpreter and script argv
+            [
+                sys.executable,
+                str(ROOT / "scripts/ci/lint_exceptions.py"),
+                "filter",
+                "spdx",
+                "--",
+                "README.md",
+            ],
+            capture_output=True,
+            check=False,
+            timeout=60,
+        )
+        self.assertEqual((result.returncode, result.stdout), (0, b"README.md\n"), result.stderr)
+
     def test_repeated_keys_and_deep_nesting_are_refused(self) -> None:
         entry = "exceptions:\n  - rule: A\n    expires: 2026-01-01\n    expires: 2027-01-01\n"
         cases = {

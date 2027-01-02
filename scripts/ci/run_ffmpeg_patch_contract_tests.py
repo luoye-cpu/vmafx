@@ -239,8 +239,8 @@ def libdrm_off(root: Path) -> list[str]:
             vaapi = "--enable-vaapi" in block or "libva-dev" in LINE_COMMENT.sub("", text)
             if "--enable-libvmafx" in block and vaapi and "--enable-libdrm" not in block:
                 found.append(
-                    f"{rel}:{number}: configures libvmafx with VA-API but no --enable-libdrm; "
-                    "the vmafx DRM import compiles out"
+                    f"{rel.as_posix()}:{number}: configures libvmafx with VA-API but no "
+                    "--enable-libdrm; the vmafx DRM import compiles out"
                 )
     return found
 
