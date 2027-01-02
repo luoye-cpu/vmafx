@@ -313,9 +313,11 @@ active tests in that environment still finish before the re-point starts.
 The marker is removed before an editable install begins and written again only
 after every install succeeds, so a failed install cannot leave a stale marker
 that another checkout trusts. A run whose marker changes while it waits
-re-checks the environment and is bounded to a fixed number of attempts and one
-cumulative budget for actual lock waits, which installation time does not
-consume; exhausting either reports an error rather than waiting forever.
+re-checks the environment and is bounded to a fixed number of failed stability
+checks and one cumulative budget for actual lock waits, which installation time
+does not consume; a successful preparation is rechecked under the shared lock
+and runs, while exhausting either bound reports an error rather than waiting
+forever.
 A suite with `venv_of` runs in another suite's venv, as in CI (no suite uses it
 since the predictor trainer moved into `ai`, ADR-1886). The tests
 run with `pytest -p no:cacheprovider -rs` and a 300 s per-test timeout

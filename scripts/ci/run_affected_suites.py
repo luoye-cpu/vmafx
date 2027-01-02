@@ -908,33 +908,40 @@ def _run_with_venv(
     gate_path = cache / f"{owner.name}.writer.lock"
     budget = _LockBudget(options.install_cap)
     built: float | None = None
-    for _attempt in range(MAX_VENV_LOCK_ATTEMPTS):
+    failures = 0
+    rounds = 0
+    while failures < MAX_VENV_LOCK_ATTEMPTS and rounds < 2 * MAX_VENV_LOCK_ATTEMPTS + 1:
+        rounds += 1
         finished = finished_venv(root, owner, cache)
-        if finished is not None:
+        if finished is None:
             with VenvLock(gate_path, budget.wait_seconds(gate_path)) as gate:
                 budget.spend(gate.waited)
-            with VenvLock(lock_path, budget.wait_seconds(lock_path), shared=True) as lock:
-                budget.spend(lock.waited)
-                if finished_venv(root, owner, cache) != finished:
+                if finished_venv(root, owner, cache) is None:
+                    with VenvLock(lock_path, budget.wait_seconds(lock_path)) as lock:
+                        budget.spend(lock.waited)
+                        _, build_time = ensure_venv(root, owner, cache, options.install_cap)
+                        if build_time is not None:
+                            built = build_time
                     continue
-                venv = finished
-                suite_env = dict(env)
-                suite_env["VIRTUAL_ENV"] = str(venv)
-                suite_env["PATH"] = f"{venv / 'bin'}{os.pathsep}{env.get('PATH', '')}"
-                result, details = _run_in(
-                    root, suite, str(venv_python(venv)), files, options, suite_env
-                )
-            note = "venv cached" if built is None else f"venv built in {built:.0f}s"
-            return result, details, note
+            finished = finished_venv(root, owner, cache)
+            if finished is None:
+                continue
         with VenvLock(gate_path, budget.wait_seconds(gate_path)) as gate:
             budget.spend(gate.waited)
-            if finished_venv(root, owner, cache) is not None:
+        with VenvLock(lock_path, budget.wait_seconds(lock_path), shared=True) as lock:
+            budget.spend(lock.waited)
+            if finished_venv(root, owner, cache) != finished:
+                failures += 1
                 continue
-            with VenvLock(lock_path, budget.wait_seconds(lock_path)) as lock:
-                budget.spend(lock.waited)
-                _, build_time = ensure_venv(root, owner, cache, options.install_cap)
-                if build_time is not None:
-                    built = build_time
+            venv = finished
+            suite_env = dict(env)
+            suite_env["VIRTUAL_ENV"] = str(venv)
+            suite_env["PATH"] = f"{venv / 'bin'}{os.pathsep}{env.get('PATH', '')}"
+            result, details = _run_in(
+                root, suite, str(venv_python(venv)), files, options, suite_env
+            )
+        note = "venv cached" if built is None else f"venv built in {built:.0f}s"
+        return result, details, note
     raise RunnerError(
         f"{owner.name}: no stable test environment after {MAX_VENV_LOCK_ATTEMPTS} attempts"
     )

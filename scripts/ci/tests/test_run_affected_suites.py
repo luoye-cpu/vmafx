@@ -682,6 +682,47 @@ class SharedVenvTests(unittest.TestCase):
                 )
         self.assertEqual(next(counter), 2 * runner.MAX_VENV_LOCK_ATTEMPTS)
 
+    def test_final_preparation_is_rechecked_after_an_intervening_repoint(self) -> None:
+        """A successful final build still reaches the shared-lock check and runs."""
+        built = Path("/fake/venv-a")
+        other = Path("/fake/venv-b")
+        finished_calls = iter([None, None, built, other, None, None, built, built])
+        ensured: list[Path] = []
+        runs: list[Path] = []
+
+        def fake_finished(*_args: object) -> Path | None:
+            return next(finished_calls)
+
+        def fake_ensure(root: Path, *_args: object) -> tuple[Path, float]:
+            ensured.append(root)
+            return built, 1.0
+
+        def fake_run_in(
+            root: Path, *_args: object, **_kwargs: object
+        ) -> tuple[runner.SuiteResult, list[str]]:
+            runs.append(root)
+            return runner.SuiteResult("ai", "passed", passed=1), []
+
+        with (
+            patch.object(runner, "finished_venv", fake_finished),
+            patch.object(runner, "ensure_venv", fake_ensure),
+            patch.object(runner, "_run_in", fake_run_in),
+        ):
+            result, details, note = runner._run_with_venv(
+                self.root,
+                self.ai,
+                self.ai,
+                self.cache,
+                {},
+                ["ai/tests/test_ok.py"],
+                self.options,
+            )
+        self.assertEqual(result.status, "passed")
+        self.assertEqual(details, [])
+        self.assertEqual(note, "venv built in 1s")
+        self.assertEqual(ensured, [self.root, self.root])
+        self.assertEqual(runs, [self.root])
+
     def test_install_time_does_not_consume_the_lock_wait_budget(self) -> None:
         """A slow but successful install must not make the next lock look late."""
         clock = [100.0]

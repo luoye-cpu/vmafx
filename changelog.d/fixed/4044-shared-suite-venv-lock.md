@@ -4,6 +4,8 @@
   lock, while building or re-pointing takes the exclusive lock behind a writer gate that holds back new readers.
   Building a missing environment still waits for its own installs, re-pointing another checkout still waits for active
   tests in that environment to finish, and the marker is cleared before installs so a failed re-point is retried
-  rather than trusted. Lock waits share one cumulative budget that successful
-  installation time does not consume. The venv format key is bumped so older
-  runners use a separate directory (#4044).
+  rather than trusted. Failed stability checks are bounded, a successful final
+  preparation is still rechecked under the shared lock, and lock waits share
+  one cumulative budget that successful installation time does not consume.
+  The venv format key is bumped so older runners use a separate directory
+  (#4044).
