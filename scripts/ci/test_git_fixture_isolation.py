@@ -1298,19 +1298,30 @@ def hook_scripts(scripts: list[str]) -> list[str]:
 FULL_HOOK = __name__ == "__main__" and len(sys.argv) == 1
 
 
-def run_sentinels(scripts: list[str]) -> dict[str, list[str]]:
+class SkippedSentinel:
+    """A script whose run skipped (for example, no usable Bash on Windows)."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+
+
+SentinelResult = list[str] | SkippedSentinel
+
+
+def run_sentinels(scripts: list[str]) -> dict[str, SentinelResult]:
     """Run independent scripts with one disposable repository per invocation.
 
     A script that times out or cannot run is a finding of that script alone: raising
-    here would discard the results of every other script.
+    here would discard the results of every other script. A SkipTest is kept with its
+    script too, so one shell skip cannot discard a Python script's finding.
     """
 
-    def damage(script: str) -> list[str]:
+    def damage(script: str) -> SentinelResult:
         try:
             with tempfile.TemporaryDirectory(prefix="git-identity-sentinel-") as directory:
                 return sentinel_damage(script, Path(directory))
-        except unittest.SkipTest:
-            raise
+        except unittest.SkipTest as skip:
+            return SkippedSentinel(str(skip))
         except Exception as error:
             return [f"did not finish: {type(error).__name__}: {str(error)[:200]}"]
 
@@ -1319,7 +1330,7 @@ def run_sentinels(scripts: list[str]) -> dict[str, list[str]]:
 
 
 class GitFixtureIsolation(unittest.TestCase):
-    _hook_results: dict[str, list[str]] | None = None
+    _hook_results: dict[str, SentinelResult] | None = None
 
     def exercise(self, helper: str, variables: tuple[str, ...]) -> None:
         with tempfile.TemporaryDirectory(prefix="git-fixture-isolation-") as directory:
@@ -1374,16 +1385,28 @@ class GitFixtureIsolation(unittest.TestCase):
                 self.exercise(helper, variables)
 
     def test_python_helper_runs_without_a_bash_probe(self) -> None:
+        module = sys.modules[__name__]
+        executed: list[list[str]] = []
+
+        def record_run(argv: list[str], **_kwargs: object) -> CommandResult:
+            executed.append(argv)
+            return CommandResult(tuple(argv), 0, "", "")
+
         with (
             patch.object(
                 shells,
                 "usable_bash_or_skip",
                 side_effect=AssertionError("Python helper probed bash"),
             ),
-            patch.object(self, "exercise") as exercise,
+            patch.object(module, "commit_caller_baseline"),
+            patch.object(module, "run_git"),
+            patch.object(module, "run_command", side_effect=record_run),
         ):
             self.check_helper("scripts/ci/test_ffmpeg_patch_stack.py")
-        self.assertEqual(exercise.call_count, len(VARIABLES) + 1)
+        self.assertEqual(len(executed), len(VARIABLES) + 1)
+        self.assertTrue(all(argv[0] == sys.executable for argv in executed))
+        helper = module.ROOT / "scripts/ci/test_ffmpeg_patch_stack.py"
+        self.assertTrue(all(Path(argv[1]) == helper for argv in executed))
 
     def test_replay_fixture(self) -> None:
         self.check_helper("scripts/ci/test_ffmpeg_patch_stack.py")
@@ -2393,15 +2416,38 @@ class GitFixtureIsolation(unittest.TestCase):
             self.sentinel_run("b")
             self.assertEqual([c.args[0] for c in inspect.call_args_list], ["two"])
 
-    def test_sentinel_skip_is_not_recorded_as_a_failure(self) -> None:
+    def test_sentinel_skip_stays_local_to_its_script(self) -> None:
         module = sys.modules[__name__]
-        with patch.object(
-            module,
-            "sentinel_damage",
-            side_effect=unittest.SkipTest("no usable bash"),
+        shards = {"rest_0": ["shell.sh", "python.py"], "rest_1": ["other.py"]}
+
+        def inspect(script: str, _directory: Path) -> list[str]:
+            if script.endswith(".sh"):
+                raise unittest.SkipTest("no usable bash")
+            return [f"finding of {script}"]
+
+        with (
+            patch.object(module, "scratch_scripts", return_value=[]),
+            patch.object(module, "sentinel_shards", return_value=shards),
+            patch.object(module, "FULL_HOOK", True),
+            patch.object(GitFixtureIsolation, "_hook_results", None),
+            patch.object(module, "sentinel_damage", side_effect=inspect) as run,
         ):
-            with self.assertRaises(unittest.SkipTest):
-                run_sentinels(["one.sh"])
+            first = unittest.TestResult()
+            GitFixtureIsolation("test_sentinel_shard_rest_0").run(first)
+            second = unittest.TestResult()
+            GitFixtureIsolation("test_sentinel_shard_rest_1").run(second)
+        self.assertEqual(first.errors, [])
+        self.assertEqual(len(first.failures), 1)
+        self.assertIn("python.py changed", first.failures[0][1])
+        self.assertEqual([reason for _, reason in first.skipped], ["no usable bash"])
+        self.assertIn("shell.sh", str(first.skipped[0][0]))
+        self.assertEqual(second.errors, [])
+        self.assertEqual(len(second.failures), 1)
+        self.assertIn("other.py changed", second.failures[0][1])
+        self.assertEqual(second.skipped, [])
+        self.assertCountEqual(
+            [call.args[0] for call in run.call_args_list], ["shell.sh", "python.py", "other.py"]
+        )
 
     def sentinel_run(self, shard: str) -> None:
         """Check this shard, sharing the full hook's four workers across all shards."""
@@ -2417,9 +2463,10 @@ class GitFixtureIsolation(unittest.TestCase):
             results = run_sentinels(scripts)
         for script in scripts:
             with self.subTest(script=script):
-                self.assertEqual(
-                    results[script], [], f"{script} changed the hook's GIT_DIR repository"
-                )
+                result = results[script]
+                if isinstance(result, SkippedSentinel):
+                    self.skipTest(result.reason)
+                self.assertEqual(result, [], f"{script} changed the hook's GIT_DIR repository")
 
     @per_test_timeout(DEFAULT_MODEL_SHARD_TIMEOUT_SECONDS)
     def test_sentinel_shard_default_model(self) -> None:
