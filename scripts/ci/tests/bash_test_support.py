@@ -19,7 +19,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.lib.safe_subprocess import CommandTimedOut
+from scripts.lib.safe_subprocess import CommandOutputLimitExceeded, CommandTimedOut
 from scripts.lib.safe_subprocess import run as run_command
 
 PROBE_MARKER = "vmafx-bash-probe-ok"
@@ -54,6 +54,8 @@ def bash_probe_failure(candidate: str) -> str | None:
                 text=False,
                 timeout_seconds=PROBE_TIMEOUT_SECONDS,
             )
+        except CommandOutputLimitExceeded as error:
+            return f"{candidate} exceeded the probe output limit: {error}"
         except CommandTimedOut:
             return f"{candidate} did not run the probe script within {PROBE_TIMEOUT_SECONDS}s"
         except OSError as error:

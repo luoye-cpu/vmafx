@@ -15,7 +15,11 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from scripts.ci.tests import bash_test_support as shells
-from scripts.lib.safe_subprocess import BinaryCommandResult, CommandTimedOut
+from scripts.lib.safe_subprocess import (
+    BinaryCommandResult,
+    CommandOutputLimitExceeded,
+    CommandTimedOut,
+)
 from scripts.lib.safe_subprocess import run as run_command
 
 
@@ -119,6 +123,15 @@ class BashProbeSupportTest(unittest.TestCase):
         self.assertIsNotNone(failure)
         assert failure is not None
         self.assertIn(f"within {shells.PROBE_TIMEOUT_SECONDS}s", failure)
+
+    def test_probe_output_limit_returns_reason(self) -> None:
+        exceeded = CommandOutputLimitExceeded(("bash", "probe.sh"), 1024, b"", b"")
+        with mock.patch("scripts.ci.tests.bash_test_support.run_command", side_effect=exceeded):
+            failure = shells.bash_probe_failure("bash")
+        self.assertIsNotNone(failure)
+        assert failure is not None
+        self.assertIn("exceeded the probe output limit", failure)
+        self.assertIn("1024 captured bytes", failure)
 
     @unittest.skipUnless(os.name == "posix", "a real bash probe contract applies to POSIX hosts")
     def test_posix_bash_probe_is_not_a_skip_and_failures_propagate(self) -> None:

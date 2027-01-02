@@ -1309,6 +1309,8 @@ def run_sentinels(scripts: list[str]) -> dict[str, list[str]]:
         try:
             with tempfile.TemporaryDirectory(prefix="git-identity-sentinel-") as directory:
                 return sentinel_damage(script, Path(directory))
+        except unittest.SkipTest:
+            raise
         except Exception as error:
             return [f"did not finish: {type(error).__name__}: {str(error)[:200]}"]
 
@@ -1367,10 +1369,21 @@ class GitFixtureIsolation(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
 
     def check_helper(self, helper: str) -> None:
-        shells.usable_bash_or_skip()
         for variables in (*((variable,) for variable in VARIABLES), VARIABLES):
             with self.subTest(helper=helper, variables=variables):
                 self.exercise(helper, variables)
+
+    def test_python_helper_runs_without_a_bash_probe(self) -> None:
+        with (
+            patch.object(
+                shells,
+                "usable_bash_or_skip",
+                side_effect=AssertionError("Python helper probed bash"),
+            ),
+            patch.object(self, "exercise") as exercise,
+        ):
+            self.check_helper("scripts/ci/test_ffmpeg_patch_stack.py")
+        self.assertEqual(exercise.call_count, len(VARIABLES) + 1)
 
     def test_replay_fixture(self) -> None:
         self.check_helper("scripts/ci/test_ffmpeg_patch_stack.py")
@@ -2370,14 +2383,28 @@ class GitFixtureIsolation(unittest.TestCase):
             patch.object(module, "scratch_scripts", return_value=[]),
             patch.object(module, "sentinel_shards", return_value={"a": ["one"], "b": ["two"]}),
             patch.object(module, "FULL_HOOK", False, create=True),
+            patch.object(
+                shells,
+                "usable_bash_or_skip",
+                side_effect=AssertionError("probed bash before shard selection"),
+            ),
             patch.object(module, "sentinel_damage", return_value=[]) as inspect,
         ):
             self.sentinel_run("b")
             self.assertEqual([c.args[0] for c in inspect.call_args_list], ["two"])
 
+    def test_sentinel_skip_is_not_recorded_as_a_failure(self) -> None:
+        module = sys.modules[__name__]
+        with patch.object(
+            module,
+            "sentinel_damage",
+            side_effect=unittest.SkipTest("no usable bash"),
+        ):
+            with self.assertRaises(unittest.SkipTest):
+                run_sentinels(["one.sh"])
+
     def sentinel_run(self, shard: str) -> None:
         """Check this shard, sharing the full hook's four workers across all shards."""
-        shells.usable_bash_or_skip()
         shards = sentinel_shards(scratch_scripts())
         scripts = hook_scripts(shards[shard])
         self.assertTrue(scripts, f"shard {shard} holds no script")
